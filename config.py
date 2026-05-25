@@ -1,0 +1,90 @@
+"""App-wide constants and defaults."""
+from pathlib import Path
+
+# ── Paths ─────────────────────────────────────────────────────────────────────
+BASE_DIR = Path(__file__).parent
+CACHE_DIR_NAME = ".unshelve"
+PROJECT_FILE_NAME = "project.unshelve.json"
+
+# ── Server ────────────────────────────────────────────────────────────────────
+APP_TITLE = "Unshelve"
+PORT = 8050
+DEBUG = True
+
+# ── Pipeline ──────────────────────────────────────────────────────────────────
+STAGE_ORDER = ["orientation", "deskew", "dewarp", "crop", "enhance", "scale", "ocr"]
+
+DEFAULT_STAGE_CONFIGS = [
+    {"stage": "orientation",  "tool_name": "exif_tool",                "params": {}, "enabled": True},
+    {"stage": "deskew",       "tool_name": "hough_deskew",             "params": {}, "enabled": True},
+    {"stage": "dewarp",       "tool_name": "dnn_dewarp",               "params": {}, "enabled": False},
+    {"stage": "crop",         "tool_name": "contour_crop",             "params": {}, "enabled": True},
+    {"stage": "enhance",      "tool_name": "clahe_enhance",            "params": {}, "enabled": True},
+    {"stage": "scale",        "tool_name": "uniform_scale",            "params": {}, "enabled": True},
+    {"stage": "ocr",          "tool_name": "tesseract_tool",           "params": {}, "enabled": False},
+]
+
+STAGE_DISPLAY_NAMES = {
+    "orientation": "Orientation",
+    "deskew":      "Deskew",
+    "dewarp":      "Dewarp",
+    "crop":        "Crop",
+    "enhance":     "Enhance",
+    "scale":       "Scale",
+    "ocr":         "OCR",
+}
+
+STAGE_DESCRIPTIONS = {
+    "orientation": "Detect and correct 90°/180°/270° camera rotation using EXIF data or computer vision.",
+    "deskew":      "Correct slight angular skew (up to ~15°) caused by imprecise placement on the scanner bed.",
+    "dewarp":      "Correct perspective distortion (keystoning) and page curl from phone captures.",
+    "crop":        "Detect and trim non-page area: desk surface, scanner lid, dark borders, fingers.",
+    "enhance":     "Normalise illumination and contrast; optionally binarise to clean black-on-white.",
+    "scale":       "Normalise all pages to a consistent physical size and DPI for uniform PDF output.",
+    "ocr":         "Extract text and structural information. Required for text/EPUB export and the PDF text layer.",
+}
+
+# ── Image ─────────────────────────────────────────────────────────────────────
+THUMBNAIL_WIDTH = 150
+THUMBNAIL_QUALITY = 70
+SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tiff", ".tif", ".bmp", ".webp", ".heic", ".heif"}
+
+# ── Polling ───────────────────────────────────────────────────────────────────
+PIPELINE_POLL_MS = 500
+EXPORT_POLL_MS = 500
+
+# ── Default state dicts (used in app.py) ─────────────────────────────────────
+DEFAULT_PROJECT = {
+    "version": "1",
+    "input_dir": None,
+    "pages": [],
+    "stage_configs": DEFAULT_STAGE_CONFIGS,
+    "export_settings": {
+        "pdf": {
+            "output_path": None, "page_size": "A4",
+            "margin_top": 10, "margin_bottom": 10, "margin_left": 10, "margin_right": 10,
+            "symmetric_margins": True, "colour_mode": "Colour",
+            "jpeg_quality": 85, "lossless": False, "include_ocr_layer": True,
+            "custom_width_mm": 210, "custom_height_mm": 297,
+        },
+        "text": {"output_dir": None, "format": "Plain text", "granularity": "Single file"},
+        "epub": {
+            "output_path": None, "title": "", "author": "", "language": "en",
+            "isbn": "", "cover_image": None, "embed_images": "None",
+        },
+    },
+}
+
+DEFAULT_UI = {"selected_page_index": 0, "view_mode": "processed", "editor_zoom": "fit"}
+
+DEFAULT_STEP_THROUGH = {"active": False, "completed_stage_index": -1}
+
+DEFAULT_PIPELINE_STATUS = {
+    "running": False, "scope": None, "stage": None,
+    "progress": {"done": 0, "total": 0}, "errors": [],
+}
+
+DEFAULT_EXPORT_STATUS = {"running": False, "format": None, "output_path": None, "error": None}
+
+# ── Theme colours (also defined as CSS variables in assets/app.css) ───────────
+ACCENT = "#a07850"

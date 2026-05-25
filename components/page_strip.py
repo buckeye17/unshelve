@@ -1,0 +1,83 @@
+"""Page strip component — vertical scrollable filmstrip of page thumbnails."""
+from __future__ import annotations
+from dash import html, dcc
+import dash_mantine_components as dmc
+
+
+def build_page_strip_layout() -> html.Div:
+    """Returns the static page-strip shell.  The cards list is populated
+    by cb_render_page_strip (rendering callback)."""
+    return html.Div([
+        html.Div("PAGES", className="page-strip-header"),
+        html.Div(id="thumb-gen-indicator",
+                 style={"fontSize": "10px", "color": "var(--muted)",
+                        "padding": "0 8px 4px", "minHeight": "16px"}),
+        dcc.Loading(
+            id="loading-page-strip",
+            type="circle",
+            color="#a07850",
+            children=html.Div(
+                id="page-strip-scroll",
+                className="page-strip-scroll",
+                children=[],
+            ),
+        ),
+    ], className="page-strip-outer")
+
+
+def make_page_card(
+    page_index: int,
+    page_num: int,
+    thumb_src: str | None,
+    status: str = "pending",
+    selected: bool = False,
+    is_processing: bool = False,
+) -> html.Div:
+    """Build a single page thumbnail card.
+
+    The card intentionally contains no DMC portal components (dmc.Menu etc.)
+    because mounting many portals in a large list triggers a React crash in
+    DMC v0.14.  Page-level operations (reorder, delete, insert) should be
+    surfaced from the editor panel instead.
+
+    status ∈ 'pending' | 'done' | 'processing' | 'warning' | 'error'
+    """
+    sel_class    = " selected" if selected else ""
+    status_class = f"page-card-status {status}"
+
+    thumb = html.Img(
+        src=thumb_src or "",
+        className="page-card-thumb",
+        style={"display": "block" if thumb_src else "none"},
+    )
+    placeholder = html.Div(
+        style={
+            "width": "100%", "height": "100px",
+            "background": "var(--border-2)",
+            "display": "none" if thumb_src else "flex",
+            "alignItems": "center", "justifyContent": "center",
+            "color": "var(--muted)", "fontSize": "10px",
+        },
+        children="No preview",
+    )
+
+    # Use a simple CSS dot for status; swap to DMC Loader only while
+    # actively processing (just one component, no portal, no children).
+    if is_processing:
+        status_indicator = dmc.Loader(size="xs", color="#a07850")
+    else:
+        status_indicator = html.Div(className=status_class)
+
+    return html.Div(
+        id={"type": "page-card", "index": page_index},
+        className=f"page-card{sel_class}",
+        n_clicks=0,
+        children=[
+            thumb,
+            placeholder,
+            html.Div([
+                html.Span(f"p.{page_num}", className="page-card-num"),
+                status_indicator,
+            ], className="page-card-footer"),
+        ],
+    )

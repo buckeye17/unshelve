@@ -1,0 +1,87 @@
+"""Callback: render the page strip thumbnail list.
+
+Design
+------
+``cb_render_page_strip`` is triggered by store changes only — never by the
+500 ms poll interval.  While thumbnails are being generated (store-loading is
+True) it returns a plain-text placeholder with no DMC components.  Once the
+background thread finishes and store-loading flips to False, the callback fires
+once more and builds the complete card list (including dmc.Menu portals) with
+every thumbnail already on disk.
+
+This "generate first, render once" approach avoids mounting/unmounting DMC
+portal components on rapid interval ticks, which was the root cause of the
+React TypeError crashes.
+"""
+from __future__ import annotations
+from pathlib import Path
+
+from dash import callback, Output, Input
+from dash.exceptions import PreventUpdate
+
+
+@callback(
+    Output("page-strip-scroll", "children"),
+    Input("store-project",         "data"),
+    Input("store-ui",              "data"),
+    Input("store-pipeline-status", "data"),
+    Input("store-loading",         "data"),   # flips False→True→False on load
+)
+def cb_render_page_strip(project, ui, pipeline_status, loading):
+    from dash import html
+    from components.page_strip import make_page_card
+
+    pages = (project or {}).get("pages", [])
+    if not pages:
+        return [html.Div("No pages loaded.", style={
+            "color": "var(--muted)", "fontSize": "11px", "padding": "10px"})]
+
+    # While thumbnails are being generated show a lightweight placeholder.
+    # No dmc.Menu / portal components are created here, so React has nothing
+    # to mount/unmount on every poll tick.
+    if loading:
+        return [html.Div(
+            f"⏳ Generating previews for {len(pages)} pages…",
+            style={"color": "var(--muted)", "fontSize": "11px", "padding": "10px"},
+        )]
+
+    # store-loading just became False — all thumbnails are on disk.
+    # Build the full card list exactly once.
+    input_dir = project.get("input_dir")
+    cache = None
+    if input_dir:
+        from store.cache import ImageCache
+        cache = ImageCache(Path(input_dir) / ".unshelve")
+
+    sel        = (ui or {}).get("selected_page_index", 0)
+    running    = (pipeline_status or {}).get("running", False)
+    prog       = (pipeline_status or {}).get("progress", {})
+    done_count = prog.get("done", 0)
+
+    cards = []
+    for i, page in enumerate(pages):
+        filename = page.get("filename", "")
+        is_blank = page.get("is_blank", False)
+
+        thumb_src = None
+        if cache and not is_blank and cache.thumb_path(filename).exists():
+            thumb_src = f"/thumb/{filename}"
+
+        transforms = page.get("transforms", {})
+        if is_blank:
+            status = "pending"
+        elif transforms:
+            status = "done"
+        else:
+            status = "pending"
+
+        cards.append(make_page_card(
+            page_index=page.get("index", i),
+            page_num=i + 1,
+            thumb_src=thumb_src,
+            status=status,
+            selected=(i == sel),
+            is_processing=running and i >= done_count,
+        ))
+
+    return cards

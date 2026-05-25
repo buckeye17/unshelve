@@ -1,0 +1,107 @@
+"""Pydantic model for the project state (mirrors project.unshelve.json)."""
+from __future__ import annotations
+import json
+from pathlib import Path
+from typing import Optional
+from pydantic import BaseModel, Field
+
+
+class TransformEntry(BaseModel):
+    tool: Optional[str] = None
+    params: dict = Field(default_factory=dict)
+    confidence: Optional[float] = None
+    manual_override: bool = False
+    enabled: bool = True
+
+
+class PageTransforms(BaseModel):
+    orientation: Optional[TransformEntry] = None
+    deskew:      Optional[TransformEntry] = None
+    dewarp:      Optional[TransformEntry] = None
+    crop:        Optional[TransformEntry] = None
+    enhance:     Optional[TransformEntry] = None
+    scale:       Optional[TransformEntry] = None
+
+
+class OcrEntry(BaseModel):
+    tool: Optional[str] = None
+    result_cache_file: Optional[str] = None
+
+
+class Page(BaseModel):
+    index: int
+    filename: str
+    transforms: PageTransforms = Field(default_factory=PageTransforms)
+    ocr: OcrEntry = Field(default_factory=OcrEntry)
+    is_blank: bool = False
+
+
+class StageConfig(BaseModel):
+    stage: str
+    tool_name: str
+    params: dict = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class PdfExportSettings(BaseModel):
+    output_path: Optional[str] = None
+    page_size: str = "A4"
+    margin_top: float = 10.0
+    margin_bottom: float = 10.0
+    margin_left: float = 10.0
+    margin_right: float = 10.0
+    symmetric_margins: bool = True
+    colour_mode: str = "Colour"
+    jpeg_quality: int = 85
+    lossless: bool = False
+    include_ocr_layer: bool = True
+    custom_width_mm: float = 210.0
+    custom_height_mm: float = 297.0
+
+
+class TextExportSettings(BaseModel):
+    output_dir: Optional[str] = None
+    format: str = "Plain text"
+    granularity: str = "Single file"
+
+
+class EpubExportSettings(BaseModel):
+    output_path: Optional[str] = None
+    title: str = ""
+    author: str = ""
+    language: str = "en"
+    isbn: str = ""
+    cover_image: Optional[str] = None
+    embed_images: str = "None"
+
+
+class ExportSettings(BaseModel):
+    pdf: PdfExportSettings = Field(default_factory=PdfExportSettings)
+    text: TextExportSettings = Field(default_factory=TextExportSettings)
+    epub: EpubExportSettings = Field(default_factory=EpubExportSettings)
+
+
+class Project(BaseModel):
+    version: str = "1"
+    input_dir: Optional[str] = None
+    pages: list[Page] = Field(default_factory=list)
+    stage_configs: list[StageConfig] = Field(default_factory=list)
+    export_settings: ExportSettings = Field(default_factory=ExportSettings)
+
+    # ── Persistence ────────────────────────────────────────────────────────────
+
+    @classmethod
+    def load(cls, path: Path) -> "Project":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return cls.model_validate(data)
+
+    def save(self, path: Path) -> None:
+        path.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+
+    def to_dict(self) -> dict:
+        """Return a plain dict suitable for dcc.Store serialisation."""
+        return json.loads(self.model_dump_json())
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "Project":
+        return cls.model_validate(data)
