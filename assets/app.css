@@ -127,6 +127,7 @@ html, body {
 
 .page-strip-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
   padding: 6px 8px;
@@ -141,6 +142,7 @@ html, body {
 
 .page-card {
   position: relative;
+  flex-shrink: 0;
   border: 2px solid var(--border-2);
   border-radius: 3px;
   cursor: pointer;

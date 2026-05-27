@@ -16,6 +16,12 @@ def build_page_strip_layout() -> html.Div:
             id="loading-page-strip",
             type="circle",
             color="#a07850",
+            parent_style={
+                "flex": "1",
+                "minHeight": "0",
+                "display": "flex",
+                "flexDirection": "column",
+            },
             children=html.Div(
                 id="page-strip-scroll",
                 className="page-strip-scroll",
@@ -48,11 +54,15 @@ def make_page_card(
     thumb = html.Img(
         src=thumb_src or "",
         className="page-card-thumb",
-        style={"display": "block" if thumb_src else "none"},
+        style={
+            "display": "block" if thumb_src else "none",
+            "minHeight": "0",
+            "height": "80px",
+        },
     )
     placeholder = html.Div(
         style={
-            "width": "100%", "height": "100px",
+            "width": "100%", "height": "80px",
             "background": "var(--border-2)",
             "display": "none" if thumb_src else "flex",
             "alignItems": "center", "justifyContent": "center",
