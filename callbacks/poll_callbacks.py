@@ -62,7 +62,8 @@ def cb_poll_pipeline(n_intervals, status, project):
                         "tool": result.get("tool_name"),
                         "params": result.get("params", {}),
                         "confidence": result.get("confidence"),
-                        "manual_override": False,
+                        # True when a Settings-panel manual default was applied
+                        "manual_override": result.get("manual_override", False),
                     }
             done_count += 1
             any_update = True
@@ -78,10 +79,15 @@ def cb_poll_pipeline(n_intervals, status, project):
             done = True
             any_update = True
 
+    new_done = status.get("progress", {}).get("done", 0) + done_count
     if done_count > 0:
-        status_patch["progress"]["done"] = (status.get("progress", {}).get("done", 0) + done_count)
+        status_patch["progress"]["done"] = new_done
 
-    if done:
+    # Also stop on count completion: the "done" message is consumed from the
+    # queue before the HTTP response is applied client-side, so if that one
+    # response is lost the run would otherwise show "running" forever.
+    total = status.get("progress", {}).get("total", 0)
+    if done or (total and new_done >= total):
         status_patch["running"] = False
 
     if not any_update:

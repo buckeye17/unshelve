@@ -7,12 +7,27 @@ from __future__ import annotations
 import numpy as np
 import cv2
 
+from pipeline.stages.orientation import rotate_image
 from pipeline.stages.tool_spec import ToolSpec, ToolResult
 
 MODEL_ID = "microsoft/dit-base-finetuned-rvlcdip"   # future DL model placeholder
 _model = None  # lazy DL cache (unused in current classical implementation)
 
 PARAMETER_SCHEMA: list[dict] = []
+
+# Computed transform values the user can inspect/override in the UI.
+# "wrap" lets the UI fold stored values into range (e.g. 270 displays as -90);
+# apply() takes degrees % 360, so any representation rotates identically.
+RESULT_SCHEMA: list[dict] = [
+    {
+        "name": "rotation_degrees",
+        "type": "slider",
+        "label": "Rotation (°)",
+        "min": -180, "max": 180, "step": 0.1, "default": 0,
+        "wrap": 360,
+        "marks": {-180: "-180°", -90: "-90°", 0: "0°", 90: "90°", 180: "180°"},
+    },
+]
 
 
 def _variance_at_angle(gray: np.ndarray, angle: float) -> float:
@@ -55,11 +70,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
 
 
 def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
-    degrees = result["params"].get("rotation_degrees", 0)
-    if degrees == 0:
-        return image
-    k = {90: 3, 180: 2, 270: 1}.get(int(degrees) % 360, 0)
-    return np.rot90(image, k=k)
+    return rotate_image(image, result["params"].get("rotation_degrees", 0))
 
 
 TOOL: ToolSpec = {
@@ -67,6 +78,7 @@ TOOL: ToolSpec = {
     "name": "cv_orientation_tool",
     "display_name": "CV Orientation (Projection Profile)",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }

@@ -32,6 +32,15 @@ html, body {
 
 #react-entry-point, #_dash-app-content { height: 100%; }
 
+/* Mantine portal panels (Select/Combobox dropdowns, Menus, Popovers) render
+   on a light background; don't let their content inherit the app's cream
+   body color, or the text is barely visible.  (Tooltips have a dark panel
+   and their class has no "-dropdown" suffix, so they are unaffected.) */
+[class*="mantine-"][class*="-dropdown"],
+[class*="mantine-"][class*="-dropdown"] * {
+  color: #000;
+}
+
 /* ── App shell ──────────────────────────────────────────────────────────────── */
 .app-container {
   display: flex;

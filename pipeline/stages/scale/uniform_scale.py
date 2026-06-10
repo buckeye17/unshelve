@@ -26,6 +26,13 @@ PARAMETER_SCHEMA: list[dict] = [
     },
 ]
 
+# Computed transform values the user can inspect/override in the UI
+# (scale_factor is derived from the target width, so it is not exposed)
+RESULT_SCHEMA: list[dict] = [
+    {"name": "target_width_px",  "type": "number", "label": "Width (px)",  "min": 1},
+    {"name": "target_height_px", "type": "number", "label": "Height (px)", "min": 1},
+]
+
 # A4 at 300 DPI
 _A4_W = 2480
 _A4_H = 3508
@@ -78,6 +85,7 @@ TOOL: ToolSpec = {
     "name": "uniform_scale",
     "display_name": "Uniform Scale",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }

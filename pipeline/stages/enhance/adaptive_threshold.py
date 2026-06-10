@@ -23,6 +23,23 @@ PARAMETER_SCHEMA: list[dict] = [
     },
 ]
 
+# Computed transform values the user can inspect/override in the UI.
+# Note: k here is the actual Sauvola k (the input slider value × 0.05).
+RESULT_SCHEMA: list[dict] = [
+    {
+        "name": "window_size",
+        "type": "slider",
+        "label": "Window size (odd px)",
+        "min": 11, "max": 101, "step": 2, "default": 25,
+    },
+    {
+        "name": "k",
+        "type": "slider",
+        "label": "k (sensitivity)",
+        "min": 0.05, "max": 0.25, "step": 0.01, "default": 0.1,
+    },
+]
+
 
 def compute(image: np.ndarray, params: dict) -> ToolResult:
     window_size = int(params.get("window_size", 25))
@@ -52,6 +69,7 @@ TOOL: ToolSpec = {
     "name": "adaptive_threshold",
     "display_name": "Adaptive Threshold (Sauvola)",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }

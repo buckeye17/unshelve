@@ -3,7 +3,9 @@ from __future__ import annotations
 import numpy as np
 
 from pipeline.stages.tool_spec import ToolSpec, ToolResult
-from pipeline.stages.crop.contour_crop import compute as _contour_compute, apply as _contour_apply
+from pipeline.stages.crop.contour_crop import (
+    compute as _contour_compute, apply as _contour_apply, RESULT_SCHEMA,
+)
 
 MODEL_ID = "facebook/maskformer-swin-large-coco"  # placeholder
 _model = None
@@ -34,6 +36,7 @@ TOOL: ToolSpec = {
     "name": "dl_crop",
     "display_name": "DL Crop (Contour fallback)",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }

@@ -7,7 +7,9 @@ from __future__ import annotations
 import numpy as np
 
 from pipeline.stages.tool_spec import ToolSpec, ToolResult
-from pipeline.stages.deskew.hough_deskew import compute as _hough_compute, apply as _hough_apply
+from pipeline.stages.deskew.hough_deskew import (
+    compute as _hough_compute, apply as _hough_apply, RESULT_SCHEMA,
+)
 
 MODEL_ID = "mindee/doctr-db-resnet50"  # placeholder — not yet loaded
 _model = None
@@ -40,6 +42,7 @@ TOOL: ToolSpec = {
     "name": "dl_deskew",
     "display_name": "DL Deskew (Hough fallback)",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }

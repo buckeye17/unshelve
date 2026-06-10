@@ -20,6 +20,17 @@ PARAMETER_SCHEMA: list[dict] = [
     },
 ]
 
+# Computed transform values the user can inspect/override in the UI
+RESULT_SCHEMA: list[dict] = [
+    {
+        "name": "skew_angle_degrees",
+        "type": "slider",
+        "label": "Skew correction (°)",
+        "min": -20, "max": 20, "step": 0.1, "default": 0.0,
+        "marks": {-20: "-20°", -10: "-10°", 0: "0°", 10: "10°", 20: "20°"},
+    },
+]
+
 
 def _profile_variance(binary: np.ndarray, angle: float) -> float:
     h, w = binary.shape
@@ -78,6 +89,7 @@ TOOL: ToolSpec = {
     "name": "projection_profile_deskew",
     "display_name": "Projection Profile Deskew",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }

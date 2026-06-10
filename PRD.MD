@@ -494,7 +494,7 @@ def select_page(n_clicks_list):
     return p
 ```
 
-**Stage accordion controls** use `{"type": "<control-type>", "index": <stage_index>}` where control types include `"stage-tool-select"`, `"stage-param-<name>"`, `"stage-enable-toggle"`, `"run-page-btn"`, `"run-all-btn"`. The `index` is the stage's position in `stage_configs`.
+**Stage accordion controls** use `{"type": "<control-type>", "index": <stage_index>}` where control types include `"stage-tool-select"`, `"stage-param-<name>"`, `"stage-enable-toggle"` (there are no per-stage run buttons — the selected page re-runs automatically when the tool or a computed value changes, and project-wide defaults are applied to all pages from the Settings panel). The `index` is the stage's position in `stage_configs`.
 
 ---
 

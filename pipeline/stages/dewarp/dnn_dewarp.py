@@ -53,6 +53,9 @@ TOOL: ToolSpec = {
     "name": "dnn_dewarp",
     "display_name": "DNN Dewarp (identity stub)",
     "parameter_schema": PARAMETER_SCHEMA,
+    # Corner handles need an on-canvas editor; no simple control fits, so the
+    # stub exposes no adjustable computed values.
+    "result_schema": [],
     "compute": compute,
     "apply": apply,
 }

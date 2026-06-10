@@ -20,6 +20,22 @@ PARAMETER_SCHEMA: list[dict] = [
     },
 ]
 
+# Computed transform values the user can inspect/override in the UI
+RESULT_SCHEMA: list[dict] = [
+    {
+        "name": "clip_limit",
+        "type": "slider",
+        "label": "Clip limit",
+        "min": 1, "max": 10, "step": 0.5, "default": 2,
+    },
+    {
+        "name": "tile_grid_size",
+        "type": "slider",
+        "label": "Tile grid size",
+        "min": 4, "max": 32, "step": 4, "default": 8,
+    },
+]
+
 
 def compute(image: np.ndarray, params: dict) -> ToolResult:
     clip_limit = float(params.get("clip_limit", 2))
@@ -52,6 +68,7 @@ TOOL: ToolSpec = {
     "name": "clahe_enhance",
     "display_name": "CLAHE Enhancement",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }

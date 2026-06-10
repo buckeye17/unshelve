@@ -146,6 +146,25 @@ def cb_render_editor(ui, project, step_through):
     return (figure, counter, badge_text, badge_style, btn_raw, btn_proc, btn_diff)
 
 
+def _effective_processed_path(project: dict, cache, filename: str) -> Path | None:
+    """Path of the preview image honouring the currently enabled stages.
+
+    Expanding an accordion section temporarily disables the stages below it,
+    so the preview must show the cached output of the *last enabled*
+    image-altering stage, not the final processed image.  Falls back to the
+    processed image when that per-stage cache doesn't exist (older caches);
+    returns None when no image-altering stage is enabled (raw view)."""
+    stage_configs = project.get("stage_configs", [])
+    enabled = [c["stage"] for c in stage_configs
+               if c.get("enabled", True) and c["stage"] != "ocr"]
+    if not enabled:
+        return None
+    stage_p = cache.stage_path(filename, enabled[-1])
+    if stage_p.exists():
+        return stage_p
+    return cache.processed_path(filename)
+
+
 def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
     if not project.get("input_dir"):
         return None
@@ -170,7 +189,9 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
         return None
 
     elif view_mode == "processed":
-        src = cache.processed_b64(filename)
+        from store.cache import path_to_b64
+        path = _effective_processed_path(project, cache, filename)
+        src = path_to_b64(path) if path else None
         if src:
             return src
         # Fall back to raw
@@ -189,7 +210,8 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
         return _get_image_src(project, page, "processed")
 
     elif view_mode == "diff":
-        proc  = cache.load_image(cache.processed_path(filename))
+        path  = _effective_processed_path(project, cache, filename)
+        proc  = cache.load_image(path) if path else None
         raw_p = input_dir / filename
         if proc is not None and raw_p.exists():
             raw_img = load_image(raw_p)

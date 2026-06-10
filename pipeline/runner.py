@@ -54,9 +54,23 @@ def process_page(
         stage = cfg["stage"]
         tool_name = cfg["tool_name"]
         params = cfg.get("params", {})
+        manual_params = cfg.get("manual_params") or {}
 
         try:
-            current, result = apply_stage(current, stage, tool_name, params, file_path)
+            if manual_params and stage != "ocr":
+                # Project-wide manual values (Settings panel): merge them
+                # over the computed result before applying.
+                from pipeline.registry import get_tool
+                tool = get_tool(stage, tool_name)
+                augmented = dict(params)
+                if file_path:
+                    augmented["file_path"] = file_path
+                result = dict(tool["compute"](current, augmented))
+                result["params"] = {**result.get("params", {}), **manual_params}
+                result["manual_override"] = True
+                current = tool["apply"](current, result)
+            else:
+                current, result = apply_stage(current, stage, tool_name, params, file_path)
             transforms[stage] = result
             if cache and filename and stage != "ocr":
                 cache.save_image(cache.stage_path(filename, stage), current)
@@ -74,6 +88,95 @@ def process_page(
         cache.save_transforms(filename, transforms)
 
     return transforms
+
+
+def reapply_page_with_override(
+    input_dir: Path,
+    filename: str,
+    stage_configs: list[dict],
+    stored_transforms: dict,
+    override_stage: str,
+    override_params: dict | None,
+) -> dict:
+    """Re-run the pipeline for one page with manual values for one stage.
+
+    *stored_transforms* is the page's transforms in store format:
+    ``{stage: {"tool", "params", "confidence", "manual_override"}}``.
+
+    Stages before *override_stage* replay their stored params unchanged (no
+    recompute), the override stage applies its stored params merged with
+    *override_params*, and stages after it are recomputed since their input
+    image changed — unless they carry a manual override themselves, in which
+    case their stored params are replayed too.  OCR never re-runs here (it
+    does not alter the image).
+
+    ``override_params=None`` resets the stage to automatic: its values are
+    recomputed from the stage config and the manual_override flag cleared.
+
+    Saves per-stage caches, the processed image and thumbnail, and returns
+    the page's updated transforms in store format.
+    """
+    from pipeline.registry import get_tool
+    from store.cache import ImageCache, load_image
+
+    cache = ImageCache(input_dir / ".unshelve")
+    file_path = str(input_dir / filename)
+    current = load_image(Path(file_path))
+
+    out: dict[str, dict] = dict(stored_transforms or {})
+    before_override = True
+    for cfg in stage_configs:
+        stage = cfg["stage"]
+        if stage == override_stage:
+            before_override = False
+        if not cfg.get("enabled", True) or stage == "ocr":
+            continue
+
+        entry = (stored_transforms or {}).get(stage) or {}
+        tool_name = cfg["tool_name"]
+
+        if stage == override_stage:
+            if override_params is None:
+                # Reset to automatic: recompute from the stage config
+                tool = get_tool(stage, tool_name)
+                augmented = dict(cfg.get("params", {}))
+                augmented["file_path"] = file_path
+                result = tool["compute"](current, augmented)
+                tool_name = result.get("tool_name") or tool_name
+                manual = False
+            else:
+                params = {**(entry.get("params") or {}), **override_params}
+                result = {"stage": stage, "tool_name": tool_name, "params": params,
+                          "confidence": None, "warnings": []}
+                manual = True
+        elif entry.get("params") and (before_override or entry.get("manual_override")):
+            tool_name = entry.get("tool") or tool_name
+            result = {"stage": stage, "tool_name": tool_name,
+                      "params": entry["params"],
+                      "confidence": entry.get("confidence"), "warnings": []}
+            manual = bool(entry.get("manual_override"))
+        else:
+            tool = get_tool(stage, tool_name)
+            augmented = dict(cfg.get("params", {}))
+            augmented["file_path"] = file_path
+            result = tool["compute"](current, augmented)
+            tool_name = result.get("tool_name") or tool_name
+            manual = False
+
+        tool = get_tool(stage, tool_name)
+        current = tool["apply"](current, result)
+        cache.save_image(cache.stage_path(filename, stage), current)
+        out[stage] = {
+            "tool": tool_name,
+            "params": result.get("params", {}),
+            "confidence": result.get("confidence"),
+            "manual_override": manual,
+        }
+
+    cache.save_image(cache.processed_path(filename), current)
+    cache.save_thumbnail(filename, current)
+    cache.save_transforms(filename, out)
+    return out
 
 
 # ── Worker function (must be at module level for multiprocessing spawn) ────────
@@ -139,13 +242,3 @@ def process_all(
                 })
 
     progress_queue.put({"type": "done"})
-
-
-def process_stage_all(
-    project: dict,
-    stage_config: dict,
-    progress_queue,
-) -> None:
-    """Run a single stage on all pages in a background process pool."""
-    process_all(project, [stage_config], progress_queue,
-                scope="single_stage_all_pages")

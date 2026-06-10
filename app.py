@@ -18,6 +18,7 @@ from components.page_strip  import build_page_strip_layout
 from components.editor_panel import build_editor_layout
 from components.pipeline_panel import build_pipeline_layout
 from components.export_panel import build_export_modal
+from components.settings_panel import build_settings_modal
 
 # ── Create Dash app ───────────────────────────────────────────────────────────
 app = Dash(
@@ -44,6 +45,7 @@ def build_navbar() -> html.Div:
         html.Span("", id="navbar-path", className="navbar-path"),
         html.Button("Open…", id="btn-open",   className="btn btn-sm", n_clicks=0),
         html.Button("Save",  id="btn-save",   className="btn btn-sm", n_clicks=0),
+        html.Button("Settings", id="btn-settings", className="btn btn-sm", n_clicks=0),
         html.Span("",         id="save-confirm", className="save-confirm"),
         html.Button("Export ↗", id="btn-export", className="btn btn-sm btn-accent", n_clicks=0),
     ], className="navbar")
@@ -98,6 +100,7 @@ app.layout = dmc.MantineProvider(
         dcc.Store(id="store-pipeline-status", data=DEFAULT_PIPELINE_STATUS, storage_type="memory"),
         dcc.Store(id="store-export-status",   data=DEFAULT_EXPORT_STATUS,   storage_type="memory"),
         dcc.Store(id="store-loading",         data=False,                   storage_type="memory"),
+        dcc.Store(id="store-accordion",       data={"expanded": None, "saved_enabled": {}}, storage_type="memory"),
 
         # ── Polling intervals ─────────────────────────────────────────────────
         dcc.Interval(id="interval-pipeline",  interval=PIPELINE_POLL_MS, disabled=True, n_intervals=0),
@@ -115,6 +118,9 @@ app.layout = dmc.MantineProvider(
 
         # ── Export modal ──────────────────────────────────────────────────────
         build_export_modal(),
+
+        # ── Settings modal ────────────────────────────────────────────────────
+        build_settings_modal(),
 
         # ── Main app shell ────────────────────────────────────────────────────
         html.Div([
@@ -139,6 +145,7 @@ import callbacks.editor_callbacks      # noqa: E402, F401
 import callbacks.pipeline_callbacks    # noqa: E402, F401
 import callbacks.poll_callbacks        # noqa: E402, F401
 import callbacks.export_callbacks      # noqa: E402, F401
+import callbacks.settings_callbacks    # noqa: E402, F401
 
 
 # ── Update navbar path when project changes ───────────────────────────────────

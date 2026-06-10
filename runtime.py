@@ -74,8 +74,3 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
-
-
-def submit_stage_batch(project: dict, stage_config: dict) -> None:
-    """Submit a single-stage batch run."""
-    submit_pipeline(project, [stage_config], scope="single_stage_all_pages")

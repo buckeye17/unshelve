@@ -60,6 +60,7 @@ def cb_toggle_open_dialog(open_clicks, cancel_clicks, confirm_clicks):
     Output("store-loading",           "data",     allow_duplicate=True),
     Output("interval-thumb-poll",     "disabled", allow_duplicate=True),
     Output("store-pipeline-status",   "data",     allow_duplicate=True),
+    Output("store-accordion",         "data",     allow_duplicate=True),
     Input("btn-open-confirm", "n_clicks"),
     State("dir-input", "value"),
     prevent_initial_call=True,
@@ -72,7 +73,8 @@ def cb_load_project(n_clicks, dir_path):
     p = Path(dir_path)
     if not p.exists() or not p.is_dir():
         notify = _toast(f"Directory not found: {dir_path}", "error")
-        return no_update, no_update, no_update, notify, no_update, no_update, no_update
+        return (no_update, no_update, no_update, notify,
+                no_update, no_update, no_update, no_update)
 
     # Collect image files
     images = sorted(
@@ -121,6 +123,7 @@ def cb_load_project(n_clicks, dir_path):
     # executor + interval-pipeline polling as the "Apply all" button.
     from store.cache import ImageCache
     cache = ImageCache(p / CACHE_DIR_NAME)
+    _hydrate_transforms_from_cache(project_dict, cache)
     unprocessed = [
         pg for pg in project_dict["pages"]
         if not pg.get("is_blank") and not cache.processed_path(pg["filename"]).exists()
@@ -148,8 +151,43 @@ def cb_load_project(n_clicks, dir_path):
         notify = _toast(f"Loaded {len(project.pages)} pages from {p.name}", "success")
 
     ui = {**DEFAULT_UI, "selected_page_index": 0}
-    # store-loading=True, enable the poll interval
-    return project_dict, ui, {"display": "none"}, notify, True, False, pipeline_status
+    # store-loading=True, enable the poll interval; reset accordion expansion
+    # (a stale snapshot from another project must not alter this one's stages)
+    accordion = {"expanded": None, "saved_enabled": {}}
+    return (project_dict, ui, {"display": "none"}, notify,
+            True, False, pipeline_status, accordion)
+
+
+def _hydrate_transforms_from_cache(project_dict: dict, cache) -> None:
+    """Fill page transforms from cached *_transforms.json files.
+
+    Covers pages processed in a previous session whose project file was never
+    saved — without this, reopening shows "not yet run" in the pipeline panel
+    even though processed results exist.  Handles both formats found in the
+    cache: ToolResult dicts (from process_page, key "tool_name") and
+    store-format dicts (from manual overrides, key "tool")."""
+    for pg in project_dict["pages"]:
+        if pg.get("is_blank"):
+            continue
+        existing = pg.get("transforms") or {}
+        if any(existing.values()):
+            continue  # project file already has transforms for this page
+        try:
+            cached = cache.load_transforms(pg["filename"])
+        except Exception:
+            continue
+        if not cached:
+            continue
+        pg["transforms"] = {
+            stage: {
+                "tool": entry.get("tool") or entry.get("tool_name"),
+                "params": entry.get("params", {}),
+                "confidence": entry.get("confidence"),
+                "manual_override": entry.get("manual_override", False),
+            }
+            for stage, entry in cached.items()
+            if stage != "ocr" and isinstance(entry, dict)
+        }
 
 
 def _new_project(input_dir: str, images: list[Path]) -> Project:

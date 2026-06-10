@@ -40,6 +40,9 @@ class StageConfig(BaseModel):
     stage: str
     tool_name: str
     params: dict = Field(default_factory=dict)
+    # Project-wide manual values (from the Settings panel) merged over the
+    # tool's computed values on every page; empty = fully automatic.
+    manual_params: dict = Field(default_factory=dict)
     enabled: bool = True
 
 

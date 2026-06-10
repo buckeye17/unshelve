@@ -20,6 +20,16 @@ PARAMETER_SCHEMA: list[dict] = [
     },
 ]
 
+# Computed transform values the user can inspect/override in the UI
+RESULT_SCHEMA: list[dict] = [
+    {
+        "name": "crop_box",
+        "type": "box",
+        "label": "Crop box (px)",
+        "components": ["Left", "Top", "Right", "Bottom"],
+    },
+]
+
 
 def compute(image: np.ndarray, params: dict) -> ToolResult:
     pad = int(params.get("padding_px", 10))
@@ -82,6 +92,7 @@ TOOL: ToolSpec = {
     "name": "contour_crop",
     "display_name": "Contour Crop",
     "parameter_schema": PARAMETER_SCHEMA,
+    "result_schema": RESULT_SCHEMA,
     "compute": compute,
     "apply": apply,
 }
