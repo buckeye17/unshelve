@@ -59,6 +59,7 @@ def cb_toggle_open_dialog(open_clicks, cancel_clicks, confirm_clicks):
     Output("notify-area",             "children", allow_duplicate=True),
     Output("store-loading",           "data",     allow_duplicate=True),
     Output("interval-thumb-poll",     "disabled", allow_duplicate=True),
+    Output("store-pipeline-status",   "data",     allow_duplicate=True),
     Input("btn-open-confirm", "n_clicks"),
     State("dir-input", "value"),
     prevent_initial_call=True,
@@ -71,7 +72,7 @@ def cb_load_project(n_clicks, dir_path):
     p = Path(dir_path)
     if not p.exists() or not p.is_dir():
         notify = _toast(f"Directory not found: {dir_path}", "error")
-        return no_update, no_update, no_update, notify, no_update, no_update
+        return no_update, no_update, no_update, notify, no_update, no_update, no_update
 
     # Collect image files
     images = sorted(
@@ -113,10 +114,42 @@ def cb_load_project(n_clicks, dir_path):
     ).start()
 
     project_dict = project.to_dict()
+
+    # Auto-process: run the full pipeline (default settings) on every page
+    # that doesn't yet have a processed result, so thumbnails preview the
+    # final output without any manual step.  Reuses the same background
+    # executor + interval-pipeline polling as the "Apply all" button.
+    from store.cache import ImageCache
+    cache = ImageCache(p / CACHE_DIR_NAME)
+    unprocessed = [
+        pg for pg in project_dict["pages"]
+        if not pg.get("is_blank") and not cache.processed_path(pg["filename"]).exists()
+    ]
+    if unprocessed:
+        from runtime import submit_pipeline
+        submit_pipeline(
+            {**project_dict, "pages": unprocessed},
+            project_dict["stage_configs"],
+            scope="full_pipeline_all_pages",
+        )
+        pipeline_status = {
+            "running": True,
+            "scope": "full_pipeline_all_pages",
+            "stage": None,
+            "progress": {"done": 0, "total": len(unprocessed)},
+            "errors": [],
+        }
+        notify = _toast(
+            f"Loaded {len(project.pages)} pages from {p.name} — "
+            f"processing {len(unprocessed)}…", "success",
+        )
+    else:
+        pipeline_status = no_update
+        notify = _toast(f"Loaded {len(project.pages)} pages from {p.name}", "success")
+
     ui = {**DEFAULT_UI, "selected_page_index": 0}
-    notify = _toast(f"Loaded {len(project.pages)} pages from {p.name}", "success")
     # store-loading=True, enable the poll interval
-    return project_dict, ui, {"display": "none"}, notify, True, False
+    return project_dict, ui, {"display": "none"}, notify, True, False, pipeline_status
 
 
 def _new_project(input_dir: str, images: list[Path]) -> Project:

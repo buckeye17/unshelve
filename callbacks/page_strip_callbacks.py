@@ -64,8 +64,13 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
         is_blank = page.get("is_blank", False)
 
         thumb_src = None
-        if cache and not is_blank and cache.thumb_path(filename).exists():
-            thumb_src = f"/thumb/{filename}"
+        if cache and not is_blank:
+            tp = cache.thumb_path(filename)
+            if tp.exists():
+                # mtime cache-buster: the URL changes when the thumbnail is
+                # regenerated (e.g. raw preview replaced by processed result),
+                # forcing the browser to refetch it.
+                thumb_src = f"/thumb/{filename}?v={tp.stat().st_mtime_ns}"
 
         transforms = page.get("transforms", {})
         if is_blank:
