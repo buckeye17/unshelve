@@ -18,7 +18,7 @@ DEFAULT_STAGE_CONFIGS = [
     {"stage": "orientation",  "tool_name": "exif_tool",                "params": {}, "enabled": True},
     {"stage": "deskew",       "tool_name": "hough_deskew",             "params": {}, "enabled": True},
     {"stage": "dewarp",       "tool_name": "dnn_dewarp",               "params": {}, "enabled": False},
-    {"stage": "crop",         "tool_name": "contour_crop",             "params": {}, "enabled": True},
+    {"stage": "crop",         "tool_name": "tight_text_crop",          "params": {}, "enabled": True},
     {"stage": "enhance",      "tool_name": "clahe_enhance",            "params": {}, "enabled": True},
     {"stage": "scale",        "tool_name": "uniform_scale",            "params": {}, "enabled": True},
     {"stage": "ocr",          "tool_name": "tesseract_tool",           "params": {}, "enabled": False},
