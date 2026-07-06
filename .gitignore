@@ -1,2 +1,5 @@
 __pycache__/
 .venv/
+
+# Local test scans (book page images) — never commit
+tests/test_images/
