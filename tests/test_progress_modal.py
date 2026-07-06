@@ -1,0 +1,140 @@
+"""The pipeline progress modal opens with a progress bar while a batch run is
+active and closes itself when the run finishes."""
+from __future__ import annotations
+
+import pytest
+
+
+def _ids(component) -> set[str]:
+    """Collect all component ids in a Dash component tree."""
+    found = set()
+    stack = [component]
+    while stack:
+        node = stack.pop()
+        comp_id = getattr(node, "id", None)
+        if isinstance(comp_id, str):
+            found.add(comp_id)
+        children = getattr(node, "children", None)
+        if children is None:
+            continue
+        if isinstance(children, (list, tuple)):
+            stack.extend(children)
+        else:
+            stack.append(children)
+    return found
+
+
+def test_modal_contains_expected_ids():
+    from components.progress_modal import build_progress_modal
+    modal = build_progress_modal()
+    assert modal.id == "pipeline-progress-modal"
+    assert not modal.opened
+    ids = _ids(modal)
+    assert {"pipeline-progress-bar", "pipeline-progress-label",
+            "pipeline-progress-errors"} <= ids
+
+
+def test_modal_closed_when_idle():
+    from callbacks.poll_callbacks import cb_render_progress_modal
+    opened, value, label, errors = cb_render_progress_modal(
+        {"running": False, "progress": {"done": 0, "total": 0}, "errors": []})
+    assert opened is False
+    assert value == 0
+
+    # None status (initial render) must not open the modal either
+    opened, *_ = cb_render_progress_modal(None)
+    assert opened is False
+
+
+def test_modal_open_with_progress_while_running():
+    from callbacks.poll_callbacks import cb_render_progress_modal
+    status = {
+        "running": True,
+        "scope": "full_pipeline_all_pages",
+        "stage": None,
+        "progress": {"done": 3, "total": 12},
+        "errors": [],
+    }
+    opened, value, label, errors = cb_render_progress_modal(status)
+    assert opened is True
+    assert value == pytest.approx(25.0)
+    assert "3 / 12" in label
+    assert errors == ""
+
+
+def test_modal_handles_zero_total_and_errors():
+    from callbacks.poll_callbacks import cb_render_progress_modal
+    status = {
+        "running": True,
+        "scope": "full_pipeline_all_pages",
+        "stage": None,
+        "progress": {"done": 0, "total": 0},
+        "errors": ["Page 2: boom"],
+    }
+    opened, value, label, errors = cb_render_progress_modal(status)
+    assert opened is True
+    assert value == 0            # no division by zero
+    assert "1 page(s) failed" in errors
+
+
+# ── Server-side progress counting (runtime.poll_pipeline) ─────────────────────
+# Regression: progress used to be computed client-side by adding each tick's
+# drained count to the store's State.  Overlapping interval requests read a
+# stale State and wrote back an undercount, so the bar stalled (e.g. 4/8 with
+# all 8 pages done) and "running" could stay True forever.  The server-side
+# state must yield absolute, idempotent snapshots instead.
+
+@pytest.fixture
+def fake_queue(monkeypatch):
+    """Replace the Manager queue with a plain in-process queue and reset the
+    server-side progress state as submit_pipeline would."""
+    import queue as queue_mod
+    import runtime
+    q = queue_mod.Queue()
+    monkeypatch.setattr(runtime, "_pipeline_queue", q)
+    with runtime._pipeline_state_lock:
+        runtime._pipeline_state.update(
+            running=True, scope="full_pipeline_all_pages",
+            total=8, done=0, errors=[], pending_results=[],
+        )
+    return q
+
+
+def test_poll_pipeline_reports_absolute_progress(fake_queue):
+    import runtime
+
+    fake_queue.put({"type": "start", "total": 8, "scope": "full_pipeline_all_pages"})
+    for i in range(3):
+        fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
+
+    snapshot, results = runtime.poll_pipeline()
+    assert snapshot["done"] == 3 and snapshot["running"] is True
+    assert [r["page_index"] for r in results] == [0, 1, 2]
+
+    for i in range(3, 8):
+        fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
+    fake_queue.put({"type": "done"})
+
+    snapshot, results = runtime.poll_pipeline()
+    assert snapshot["done"] == 8 and snapshot["running"] is False
+    assert len(results) == 5
+
+    # Idempotent: a poll after a lost HTTP response re-reports the same truth
+    # (this is what un-sticks a client whose previous update never arrived).
+    snapshot, results = runtime.poll_pipeline()
+    assert snapshot["done"] == 8 and snapshot["running"] is False
+    assert results == []          # page results are delivered exactly once
+
+
+def test_poll_pipeline_counts_errors_and_ends_on_count(fake_queue):
+    import runtime
+
+    for i in range(7):
+        fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
+    fake_queue.put({"type": "page_error", "page_index": 7, "error": "boom"})
+    # No "done" message — completion must still be detected by count.
+
+    snapshot, _ = runtime.poll_pipeline()
+    assert snapshot["done"] == 8
+    assert snapshot["running"] is False
+    assert snapshot["errors"] == ["Page 7: boom"]

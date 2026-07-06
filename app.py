@@ -19,6 +19,7 @@ from components.editor_panel import build_editor_layout
 from components.pipeline_panel import build_pipeline_layout
 from components.export_panel import build_export_modal
 from components.settings_panel import build_settings_modal
+from components.progress_modal import build_progress_modal
 
 # ── Create Dash app ───────────────────────────────────────────────────────────
 app = Dash(
@@ -121,6 +122,9 @@ app.layout = dmc.MantineProvider(
 
         # ── Settings modal ────────────────────────────────────────────────────
         build_settings_modal(),
+
+        # ── Pipeline progress modal ───────────────────────────────────────────
+        build_progress_modal(),
 
         # ── Main app shell ────────────────────────────────────────────────────
         html.Div([

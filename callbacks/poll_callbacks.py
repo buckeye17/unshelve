@@ -31,69 +31,87 @@ def cb_toggle_pipeline_interval(status):
     prevent_initial_call=True,
 )
 def cb_poll_pipeline(n_intervals, status, project):
+    """Apply the server-side progress snapshot to the client stores.
+
+    runtime.poll_pipeline() owns the counting: it drains the queue into
+    server-side state under a lock and returns absolute values.  This callback
+    must never derive progress from its own (possibly stale) store State —
+    interval ticks overlap in flight, and read-modify-write through the store
+    silently loses completions."""
     if not (status or {}).get("running", False):
         raise PreventUpdate
 
-    from runtime import get_pipeline_queue
-    q = get_pipeline_queue()
+    from runtime import poll_pipeline
+    snapshot, results = poll_pipeline()
 
     proj_patch = Patch()
-    status_patch = Patch()
-    any_update = False
-    done = False
-    done_count = 0
+    for msg in results:
+        page_index = msg["page_index"]
+        transforms = msg.get("transforms", {})
+        pages = project.get("pages", [])
+        list_idx = next((i for i, p in enumerate(pages) if p["index"] == page_index), None)
+        if list_idx is None:
+            continue
+        for stage_name, result in transforms.items():
+            proj_patch["pages"][list_idx]["transforms"][stage_name] = {
+                "tool": result.get("tool_name"),
+                "params": result.get("params", {}),
+                "confidence": result.get("confidence"),
+                # True when a Settings-panel manual default was applied
+                "manual_override": result.get("manual_override", False),
+            }
 
-    while True:
-        try:
-            msg = q.get_nowait()
-        except Exception:
-            break
-
-        msg_type = msg.get("type")
-
-        if msg_type == "page_done":
-            page_index = msg["page_index"]
-            transforms = msg.get("transforms", {})
-            pages = project.get("pages", [])
-            list_idx = next((i for i, p in enumerate(pages) if p["index"] == page_index), None)
-            if list_idx is not None:
-                for stage_name, result in transforms.items():
-                    proj_patch["pages"][list_idx]["transforms"][stage_name] = {
-                        "tool": result.get("tool_name"),
-                        "params": result.get("params", {}),
-                        "confidence": result.get("confidence"),
-                        # True when a Settings-panel manual default was applied
-                        "manual_override": result.get("manual_override", False),
-                    }
-            done_count += 1
-            any_update = True
-
-        elif msg_type == "page_error":
-            status_patch["errors"].append(
-                f"Page {msg.get('page_index')}: {msg.get('error', 'unknown error')}"
-            )
-            done_count += 1
-            any_update = True
-
-        elif msg_type == "done":
-            done = True
-            any_update = True
-
-    new_done = status.get("progress", {}).get("done", 0) + done_count
-    if done_count > 0:
-        status_patch["progress"]["done"] = new_done
-
-    # Also stop on count completion: the "done" message is consumed from the
-    # queue before the HTTP response is applied client-side, so if that one
-    # response is lost the run would otherwise show "running" forever.
-    total = status.get("progress", {}).get("total", 0)
-    if done or (total and new_done >= total):
-        status_patch["running"] = False
-
-    if not any_update:
+    prog = status.get("progress", {})
+    status_changed = (
+        snapshot["done"] != prog.get("done", 0)
+        or snapshot["total"] != prog.get("total", 0)
+        or snapshot["running"] != status.get("running")
+        or snapshot["errors"] != status.get("errors", [])
+    )
+    if not results and not status_changed:
         raise PreventUpdate
 
+    status_patch = Patch()
+    status_patch["progress"]["done"] = snapshot["done"]
+    status_patch["progress"]["total"] = snapshot["total"]
+    status_patch["running"] = snapshot["running"]
+    status_patch["errors"] = snapshot["errors"]
+
     return proj_patch, status_patch
+
+
+# ── Pipeline progress modal (rendering callback — no prevent_initial_call) ────
+
+@callback(
+    Output("pipeline-progress-modal",  "opened"),
+    Output("pipeline-progress-bar",    "value"),
+    Output("pipeline-progress-label",  "children"),
+    Output("pipeline-progress-errors", "children"),
+    Input("store-pipeline-status", "data"),
+)
+def cb_render_progress_modal(status):
+    """Show a blocking progress modal while a batch pipeline run is active.
+    Re-fires on every poll tick (cb_poll_pipeline patches the status store)
+    and closes itself when running flips to False."""
+    ps = status or {}
+    if not ps.get("running"):
+        return False, 0, "", ""
+
+    prog = ps.get("progress", {})
+    done = prog.get("done", 0)
+    total = prog.get("total", 0)
+    pct = (done / total * 100) if total else 0
+
+    stage = ps.get("stage") or ""
+    scope = (ps.get("scope") or "").replace("_", " ")
+    label_prefix = stage.title() if stage else scope
+    label = f"{label_prefix}: {done} / {total} pages" if label_prefix \
+        else f"{done} / {total} pages"
+
+    errors = ps.get("errors") or []
+    error_txt = f"{len(errors)} page(s) failed" if errors else ""
+
+    return True, pct, label, error_txt
 
 
 # ── Render status bar (rendering callback — no prevent_initial_call) ──────────

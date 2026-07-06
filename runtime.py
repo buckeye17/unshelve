@@ -55,7 +55,17 @@ def poll_export() -> dict:
         return dict(_export_result)
 
 
-# ── Pipeline batch submission ──────────────────────────────────────────────────
+# ── Pipeline batch submission and progress tracking ───────────────────────────
+# The server-side state below is the single source of truth for batch progress.
+# Poll callbacks must NOT compute progress from client-side store state: interval
+# ticks can overlap in flight, so a callback may read a stale store snapshot and
+# write back an undercount, silently losing completions.
+_pipeline_state: dict = {
+    "running": False, "scope": None, "total": 0, "done": 0,
+    "errors": [], "pending_results": [],
+}
+_pipeline_state_lock = threading.Lock()
+
 
 def submit_pipeline(project: dict, stage_configs: list[dict],
                     scope: str = "full_pipeline_all_pages") -> None:
@@ -68,9 +78,61 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
         except Exception:
             break
 
+    total = len([p for p in project.get("pages", []) if not p.get("is_blank", False)])
+    with _pipeline_state_lock:
+        _pipeline_state.update(
+            running=True, scope=scope, total=total, done=0,
+            errors=[], pending_results=[],
+        )
+
     def _run():
         from pipeline.runner import process_all
         process_all(project, stage_configs, q, scope=scope)
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
+
+
+def poll_pipeline() -> tuple[dict, list[dict]]:
+    """Drain the progress queue into the server-side state and return
+    (progress snapshot, new page_done messages since the last poll).
+
+    The snapshot carries absolute values, so applying it client-side is
+    idempotent — overlapping poll requests or a lost HTTP response cannot
+    corrupt the count; the next poll simply reports the same truth again.
+    """
+    q = get_pipeline_queue()
+    with _pipeline_state_lock:
+        while True:
+            try:
+                msg = q.get_nowait()
+            except Exception:
+                break
+            msg_type = msg.get("type")
+            if msg_type == "start":
+                _pipeline_state["total"] = msg.get("total", _pipeline_state["total"])
+            elif msg_type == "page_done":
+                _pipeline_state["done"] += 1
+                _pipeline_state["pending_results"].append(msg)
+            elif msg_type == "page_error":
+                _pipeline_state["done"] += 1
+                _pipeline_state["errors"].append(
+                    f"Page {msg.get('page_index')}: {msg.get('error', 'unknown error')}"
+                )
+            elif msg_type == "done":
+                _pipeline_state["running"] = False
+
+        # Count completion also ends the run, in case "done" is never seen.
+        if _pipeline_state["total"] and _pipeline_state["done"] >= _pipeline_state["total"]:
+            _pipeline_state["running"] = False
+
+        results = _pipeline_state["pending_results"]
+        _pipeline_state["pending_results"] = []
+        snapshot = {
+            "running": _pipeline_state["running"],
+            "scope": _pipeline_state["scope"],
+            "done": _pipeline_state["done"],
+            "total": _pipeline_state["total"],
+            "errors": list(_pipeline_state["errors"]),
+        }
+    return snapshot, results
