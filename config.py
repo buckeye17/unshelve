@@ -12,7 +12,7 @@ PORT = 8050
 DEBUG = True
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
-STAGE_ORDER = ["orientation", "deskew", "dewarp", "crop", "enhance", "scale", "ocr"]
+STAGE_ORDER = ["orientation", "deskew", "dewarp", "crop", "enhance", "margin", "scale", "ocr"]
 
 DEFAULT_STAGE_CONFIGS = [
     {"stage": "orientation",  "tool_name": "exif_tool",                "params": {}, "enabled": True},
@@ -20,6 +20,7 @@ DEFAULT_STAGE_CONFIGS = [
     {"stage": "dewarp",       "tool_name": "dnn_dewarp",               "params": {}, "enabled": False},
     {"stage": "crop",         "tool_name": "tight_text_crop",          "params": {}, "enabled": True},
     {"stage": "enhance",      "tool_name": "clahe_enhance",            "params": {}, "enabled": True},
+    {"stage": "margin",       "tool_name": "reconstruct_margins",      "params": {}, "enabled": True},
     {"stage": "scale",        "tool_name": "uniform_scale",            "params": {}, "enabled": True},
     {"stage": "ocr",          "tool_name": "tesseract_tool",           "params": {}, "enabled": False},
 ]
@@ -30,6 +31,7 @@ STAGE_DISPLAY_NAMES = {
     "dewarp":      "Dewarp",
     "crop":        "Crop",
     "enhance":     "Enhance",
+    "margin":      "Margins",
     "scale":       "Scale",
     "ocr":         "OCR",
 }
@@ -40,6 +42,7 @@ STAGE_DESCRIPTIONS = {
     "dewarp":      "Correct perspective distortion (keystoning) and page curl from phone captures.",
     "crop":        "Detect and trim non-page area: desk surface, scanner lid, dark borders, fingers.",
     "enhance":     "Normalise illumination and contrast; optionally binarise to clean black-on-white.",
+    "margin":      "Rebuild clean, uniform page margins around the cropped text, preserving each page's original text placement.",
     "scale":       "Normalise all pages to a consistent physical size and DPI for uniform PDF output.",
     "ocr":         "Extract text and structural information. Required for text/EPUB export and the PDF text layer.",
 }

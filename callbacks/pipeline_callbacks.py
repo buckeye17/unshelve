@@ -498,11 +498,17 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
         if image is None:
             raise PreventUpdate
 
+    # Params of the stages already stepped through, for compute() context
+    prior = {
+        c["stage"]: (page.get("transforms", {}).get(c["stage"]) or {}).get("params", {})
+        for c in enabled[:next_idx]
+    }
     try:
         processed, result = apply_stage(
             image, cfg["stage"], cfg["tool_name"],
             cfg.get("params", {}),
             file_path=str(input_dir / page["filename"]),
+            prior_transforms=prior,
         )
     except Exception:
         raise PreventUpdate

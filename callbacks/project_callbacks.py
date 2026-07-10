@@ -13,7 +13,7 @@ _thumb_done.set()
 
 from config import (
     DEFAULT_PROJECT, DEFAULT_UI, SUPPORTED_EXTENSIONS,
-    CACHE_DIR_NAME, PROJECT_FILE_NAME, DEFAULT_STAGE_CONFIGS,
+    CACHE_DIR_NAME, PROJECT_FILE_NAME, DEFAULT_STAGE_CONFIGS, STAGE_ORDER,
 )
 from store.project import Project
 
@@ -87,6 +87,7 @@ def cb_load_project(n_clicks, dir_path):
     if proj_file.exists():
         try:
             project = Project.load(proj_file)
+            _merge_missing_stages(project)
         except Exception:
             project = _new_project(str(p), images)
     else:
@@ -188,6 +189,23 @@ def _hydrate_transforms_from_cache(project_dict: dict, cache) -> None:
             for stage, entry in cached.items()
             if stage != "ocr" and isinstance(entry, dict)
         }
+
+
+def _merge_missing_stages(project: Project) -> None:
+    """Projects saved before a stage existed lack its config entry; splice
+    missing stages in at their STAGE_ORDER position with default settings."""
+    from store.project import StageConfig
+    have = {c.stage for c in project.stage_configs}
+    for default in DEFAULT_STAGE_CONFIGS:
+        if default["stage"] in have:
+            continue
+        pos = STAGE_ORDER.index(default["stage"])
+        insert_at = next(
+            (i for i, c in enumerate(project.stage_configs)
+             if c.stage in STAGE_ORDER and STAGE_ORDER.index(c.stage) > pos),
+            len(project.stage_configs),
+        )
+        project.stage_configs.insert(insert_at, StageConfig(**default))
 
 
 def _new_project(input_dir: str, images: list[Path]) -> Project:

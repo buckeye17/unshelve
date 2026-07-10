@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 # Stage directories relative to pipeline/stages/
 _STAGES_PKG = "pipeline.stages"
-_STAGE_DIRS = ["orientation", "deskew", "dewarp", "crop", "enhance", "scale", "ocr"]
+_STAGE_DIRS = ["orientation", "deskew", "dewarp", "crop", "enhance", "margin", "scale", "ocr"]
 
 # Stage → list[ToolSpec]
 REGISTRY: dict[str, list["ToolSpec"]] = {}

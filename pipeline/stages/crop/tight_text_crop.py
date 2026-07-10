@@ -34,6 +34,12 @@ RESULT_SCHEMA: list[dict] = [
         "label": "Crop box (px)",
         "components": ["Left", "Top", "Right", "Bottom"],
     },
+    {
+        "name": "page_box",
+        "type": "box",
+        "label": "Paper box (px)",
+        "components": ["Left", "Top", "Right", "Bottom"],
+    },
 ]
 
 # A component may be dropped as a stray mark if it holds under 1% of the ink,
@@ -44,6 +50,91 @@ RESULT_SCHEMA: list[dict] = [
 _STRAY_INK_SHARE = 0.01
 _STRAY_GAP_RATIO = 0.03
 _STRAY_SPAN_SLACK = 0.02
+
+
+# Paper-edge detection: walking outward from the text box, a row/column ends
+# the paper when at least this fraction of its pixels (within the text box's
+# perpendicular span) is darker than the paper by the given delta, sustained
+# for a couple of consecutive rows/columns. Scanner-bed background, page-edge
+# shadows, and the dark rule beside a facing page all qualify; plain paper
+# (including a bright facing page beyond the edge line) does not.
+_PAGE_EDGE_DARK_DELTA = 50
+_PAGE_EDGE_DARK_FRAC = 0.55
+_PAGE_EDGE_STRONG_FRAC = 0.85
+_PAGE_EDGE_RUN = 2
+
+# A physical book page is taller than it is wide. A detected paper box wider
+# than this fraction of its height means an edge was missed (e.g. the crease
+# between two flush pages leaves no dark line), so the wider side falls back
+# to mirroring the opposite margin.
+_MAX_PAGE_ASPECT = 0.85
+
+
+def _first_edge(frac: np.ndarray) -> int | None:
+    """Index of the first paper-edge hit in *frac*: either a strongly dark
+    single row/column (a crisp 1-px edge line) or _PAGE_EDGE_RUN consecutive
+    moderately dark ones (a shadow band)."""
+    strong = np.flatnonzero(frac >= _PAGE_EDGE_STRONG_FRAC)
+    hit = frac >= _PAGE_EDGE_DARK_FRAC
+    sustained = None
+    if hit.size >= _PAGE_EDGE_RUN:
+        conv = np.convolve(hit.astype(np.int32),
+                           np.ones(_PAGE_EDGE_RUN, dtype=np.int32), mode="valid")
+        idx = np.flatnonzero(conv == _PAGE_EDGE_RUN)
+        sustained = int(idx[0]) if idx.size else None
+    candidates = [c for c in (int(strong[0]) if strong.size else None, sustained)
+                  if c is not None]
+    return min(candidates) if candidates else None
+
+
+def _detect_page_box(gray: np.ndarray, text_box: list[int],
+                     warnings: list[str]) -> list[int]:
+    """Locate the physical paper boundary around *text_box*.
+
+    Sides where no edge is found extend to the scan border (the paper is
+    clipped by, or fills, the scan there).
+    """
+    h, w = gray.shape
+    l, t, r, b = (int(v) for v in text_box)
+    # Paper brightness from the text box interior — a high percentile so a
+    # dense text block (or figure) cannot drag the estimate down to ink level
+    interior = gray[t:b, l:r]
+    paper = float(np.percentile(interior, 85)) if interior.size \
+        else float(np.median(gray))
+    dark = gray < paper - _PAGE_EDGE_DARK_DELTA
+
+    col_frac = dark[t:b, :].mean(axis=0) if b > t else np.zeros(w)
+    row_frac = dark[:, l:r].mean(axis=1) if r > l else np.zeros(h)
+
+    # Start each walk one pixel out: the box is measured on ink extents, so
+    # the adjacent row/column holds at most sparse antialiasing, never a
+    # mostly-dark profile.
+    hit_r = _first_edge(col_frac[min(w, r + 1):])
+    hit_l = _first_edge(col_frac[max(0, l - 1)::-1])
+    hit_b = _first_edge(row_frac[min(h, b + 1):])
+    hit_t = _first_edge(row_frac[max(0, t - 1)::-1])
+
+    box = [
+        0 if hit_l is None else max(0, l - 1 - hit_l + 1),
+        0 if hit_t is None else max(0, t - 1 - hit_t + 1),
+        w if hit_r is None else min(w, r + 1 + hit_r),
+        h if hit_b is None else min(h, b + 1 + hit_b),
+    ]
+
+    # Implausibly wide paper: an invisible edge (flush facing page) was
+    # missed. Pull the side with the larger text gap in to mirror the
+    # opposite side's margin.
+    for _ in range(2):
+        if box[2] - box[0] <= _MAX_PAGE_ASPECT * (box[3] - box[1]):
+            break
+        gap_l, gap_r = l - box[0], box[2] - r
+        if gap_l > gap_r:
+            box[0] = l - gap_r
+        else:
+            box[2] = r + gap_l
+        warnings.append("Paper box wider than a plausible page; "
+                        "assumed symmetric side margins.")
+    return box
 
 
 def _ink_mask(gray: np.ndarray) -> np.ndarray:
@@ -127,7 +218,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     if not comps:
         return ToolResult(
             stage="crop", tool_name="tight_text_crop",
-            params={"crop_box": full_box},
+            params={"crop_box": full_box, "page_box": full_box,
+                    "image_size": [w, h]},
             confidence=0.0,
             warnings=["No content detected; using full image."],
         )
@@ -146,11 +238,17 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     else:
         warnings.append("All content blobs touch the image border; kept them anyway.")
 
-    # Long hairline blobs are page-edge shadows or fold lines, not text
+    # Long hairline blobs are page-edge shadows or fold lines, not text.
+    # The width allowance scales with the scan so the soft shadow band that
+    # hugs a page-edge line (several px wide at 300 DPI) is caught too.
+    max_hair_w = max(3, int(0.004 * w))
+    max_hair_h = max(3, int(0.004 * h))
+
     def _is_hairline(c: dict) -> bool:
         bw = c["box"][2] - c["box"][0]
         bh = c["box"][3] - c["box"][1]
-        return (bh <= 3 and bw >= 20 * bh) or (bw <= 3 and bh >= 20 * bw)
+        return (bh <= max_hair_h and bw >= 15 * bh) or \
+               (bw <= max_hair_w and bh >= 15 * bw)
 
     solid = [c for c in comps if not _is_hairline(c)]
     if solid:
@@ -169,7 +267,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     if xs.size == 0:
         return ToolResult(
             stage="crop", tool_name="tight_text_crop",
-            params={"crop_box": full_box},
+            params={"crop_box": full_box, "page_box": full_box,
+                    "image_size": [w, h]},
             confidence=0.0,
             warnings=warnings + ["Kept components contained no ink; using full image."],
         )
@@ -188,9 +287,13 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         confidence = round(confidence * 0.5, 3)
         warnings.append("Content box covers under 5% of the scan; verify the crop.")
 
+    # Paper boundary around the text — the margin stage uses it to rebuild
+    # clean margins that preserve the text's placement on the physical page.
+    page_box = _detect_page_box(gray, box, warnings)
+
     return ToolResult(
         stage="crop", tool_name="tight_text_crop",
-        params={"crop_box": box},
+        params={"crop_box": box, "page_box": page_box, "image_size": [w, h]},
         confidence=confidence, warnings=warnings,
     )
 

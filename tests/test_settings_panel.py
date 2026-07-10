@@ -101,6 +101,9 @@ def test_settings_body_renders_tool_and_manual_inputs():
                     if i.id["stage"] == "orientation"
                     and i.id["param"] == "rotation_degrees")
     assert rotation.value == 90
-    # crop_box renders one input per box element
+    # box params render one input per box element (crop_box and page_box)
     crop_inputs = [i for i in inputs if i.id["stage"] == "crop"]
-    assert len(crop_inputs) == 4
+    assert len([i for i in crop_inputs
+                if i.id["param"].startswith("crop_box:")]) == 4
+    assert len([i for i in crop_inputs
+                if i.id["param"].startswith("page_box:")]) == 4

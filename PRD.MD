@@ -129,6 +129,8 @@ unshelve/
 │   │   ├── enhance/         # Brightness, contrast, binarisation
 │   │   │   ├── adaptive_threshold.py
 │   │   │   └── clahe_enhance.py
+│   │   ├── margin/          # Rebuild clean page margins around the crop
+│   │   │   └── reconstruct_margins.py
 │   │   ├── scale/           # Normalise resolution across pages
 │   │   │   └── uniform_scale.py
 │   │   └── ocr/             # Text extraction tools
@@ -252,8 +254,9 @@ Displayed below the step-through runner, top-to-bottom in execution order:
 3. **Dewarp** — correct perspective distortion / page curl
 4. **Crop** — detect and trim page boundary
 5. **Enhance** — brightness/contrast normalisation, optional binarisation
-6. **Scale** — normalise all pages to a consistent DPI / physical size
-7. **OCR** *(only relevant for text/EPUB exports; can be skipped for PDF-only)*
+6. **Margins** — rebuild clean, uniform page margins around the cropped text
+7. **Scale** — normalise all pages to a consistent DPI / physical size
+8. **OCR** *(only relevant for text/EPUB exports; can be skipped for PDF-only)*
 
 Each stage row contains:
 
@@ -280,13 +283,13 @@ Opened from the top nav "Export ↗" button. Contains three tabs:
 - Margin: top / bottom / left / right (mm), with a "symmetric" checkbox
 - Colour mode: Colour | Greyscale | Black & White (binarised)
 - Image compression: JPEG quality (slider 1–100) or lossless PNG
-- Include OCR text layer (invisible text for searchability): Yes / No *(only enabled when the selected OCR tool provides block location data; greyed out otherwise — see §9.10)*
+- Include OCR text layer (invisible text for searchability): Yes / No *(only enabled when the selected OCR tool provides block location data; greyed out otherwise — see §9.11)*
 - **Export PDF** button
 
 #### Tab 2 — Text
 - Output path (directory)
 - Granularity: Single file *(chapter/section splitting is a backlog item — see BACKLOG.md)*
-- Format: Plain text | Markdown | HTML *(Markdown and HTML are only enabled when Docling is the selected OCR tool, as it is the only tool that natively produces document structure. Other tools produce plain text only — see §9.10)*
+- Format: Plain text | Markdown | HTML *(Markdown and HTML are only enabled when Docling is the selected OCR tool, as it is the only tool that natively produces document structure. Other tools produce plain text only — see §9.11)*
 - Encoding: UTF-8 (fixed)
 - **Export Text** button
 
@@ -930,7 +933,17 @@ def process_all(
 
 **Output parameters:** `method`, `clip_limit`, `tile_grid_size`, `block_size`, `k` (binarisation constant)
 
-### 9.9 Stage: Scale
+### 9.9 Stage: Margin
+
+**Purpose:** Re-introduce clean, synthetic page margins around the tightly-cropped text so every page of a document comes out with consistent, artefact-free margins.
+
+| Tool | Method |
+|------|--------|
+| `reconstruct_margins` | Pads the cropped text block onto a paper-coloured canvas the size of the physical page (the crop stage's detected `page_box`). The text keeps its original placement on the page: full pages get near-identical margins, short pages stay floated to the top/centre/bottom exactly as the original did, and pages that omit a running header or footer keep the correspondingly larger margin. Horizontal placement defaults to centred (binding offsets are discarded). Sides where the paper was clipped by the scan mirror the opposite margin; without any paper geometry (a different crop tool selected) a uniform fallback margin is used. |
+
+**Output parameters:** `pad_px` (left, top, right, bottom padding in pixels), `fill_rgb` (sampled paper colour)
+
+### 9.10 Stage: Scale
 
 **Purpose:** Ensure all pages land at the same physical dimensions and DPI so the PDF has consistent page sizes.
 
@@ -940,7 +953,7 @@ def process_all(
 
 **Output parameters:** `scale_factor`, `target_width_px`, `target_height_px`
 
-### 9.10 Stage: OCR
+### 9.11 Stage: OCR
 
 **Purpose:** Extract text and structural information (headings, paragraphs, tables, figures) from each page.
 

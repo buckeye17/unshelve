@@ -18,13 +18,20 @@ if TYPE_CHECKING:
 # ── Single-page helpers ────────────────────────────────────────────────────────
 
 def apply_stage(image: np.ndarray, stage: str, tool_name: str, params: dict,
-                file_path: str | None = None) -> tuple[np.ndarray, dict]:
-    """Run one stage on *image*.  Returns (processed_image, tool_result_dict)."""
+                file_path: str | None = None,
+                prior_transforms: dict | None = None) -> tuple[np.ndarray, dict]:
+    """Run one stage on *image*.  Returns (processed_image, tool_result_dict).
+
+    *prior_transforms* maps already-run stage names to their computed params
+    (e.g. the margin stage reads the crop stage's text/paper boxes).
+    """
     from pipeline.registry import get_tool
     tool = get_tool(stage, tool_name)
     augmented_params = dict(params)
     if file_path:
         augmented_params["file_path"] = file_path
+    if prior_transforms:
+        augmented_params["prior_transforms"] = prior_transforms
     result = tool["compute"](image, augmented_params)
     processed = tool["apply"](image, result)
     return processed, dict(result)
@@ -56,6 +63,7 @@ def process_page(
         params = cfg.get("params", {})
         manual_params = cfg.get("manual_params") or {}
 
+        prior = {s: r.get("params", {}) for s, r in transforms.items()}
         try:
             if manual_params and stage != "ocr":
                 # Project-wide manual values (Settings panel): merge them
@@ -65,12 +73,15 @@ def process_page(
                 augmented = dict(params)
                 if file_path:
                     augmented["file_path"] = file_path
+                if prior:
+                    augmented["prior_transforms"] = prior
                 result = dict(tool["compute"](current, augmented))
                 result["params"] = {**result.get("params", {}), **manual_params}
                 result["manual_override"] = True
                 current = tool["apply"](current, result)
             else:
-                current, result = apply_stage(current, stage, tool_name, params, file_path)
+                current, result = apply_stage(current, stage, tool_name, params,
+                                              file_path, prior_transforms=prior)
             transforms[stage] = result
             if cache and filename and stage != "ocr":
                 cache.save_image(cache.stage_path(filename, stage), current)
@@ -124,6 +135,7 @@ def reapply_page_with_override(
     current = load_image(Path(file_path))
 
     out: dict[str, dict] = dict(stored_transforms or {})
+    prior: dict[str, dict] = {}   # params of stages run so far, for compute()
     before_override = True
     for cfg in stage_configs:
         stage = cfg["stage"]
@@ -141,6 +153,7 @@ def reapply_page_with_override(
                 tool = get_tool(stage, tool_name)
                 augmented = dict(cfg.get("params", {}))
                 augmented["file_path"] = file_path
+                augmented["prior_transforms"] = prior
                 result = tool["compute"](current, augmented)
                 tool_name = result.get("tool_name") or tool_name
                 manual = False
@@ -159,12 +172,14 @@ def reapply_page_with_override(
             tool = get_tool(stage, tool_name)
             augmented = dict(cfg.get("params", {}))
             augmented["file_path"] = file_path
+            augmented["prior_transforms"] = prior
             result = tool["compute"](current, augmented)
             tool_name = result.get("tool_name") or tool_name
             manual = False
 
         tool = get_tool(stage, tool_name)
         current = tool["apply"](current, result)
+        prior[stage] = result.get("params", {})
         cache.save_image(cache.stage_path(filename, stage), current)
         out[stage] = {
             "tool": tool_name,

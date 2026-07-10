@@ -20,6 +20,7 @@ class PageTransforms(BaseModel):
     dewarp:      Optional[TransformEntry] = None
     crop:        Optional[TransformEntry] = None
     enhance:     Optional[TransformEntry] = None
+    margin:      Optional[TransformEntry] = None
     scale:       Optional[TransformEntry] = None
 
 

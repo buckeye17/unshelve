@@ -181,27 +181,27 @@ def test_expansion_disables_below_and_collapse_restores():
     from callbacks.pipeline_callbacks import _expansion_update
 
     configs = [dict(c) for c in DEFAULT_STAGE_CONFIGS]
-    # defaults: dewarp (idx 2) and ocr (idx 6) are disabled
+    # defaults: dewarp (idx 2) and ocr (idx 7) are disabled
 
-    # Expand Deskew (idx 1): stages 2-6 disabled, prior flags snapshotted
+    # Expand Deskew (idx 1): stages 2-7 disabled, prior flags snapshotted
     state, updates = _expansion_update(1, {"expanded": None}, configs)
     assert state["expanded"] == 1
-    assert updates == {2: False, 3: False, 4: False, 5: False, 6: False}
+    assert updates == {2: False, 3: False, 4: False, 5: False, 6: False, 7: False}
     assert state["saved_enabled"] == {
-        "2": False, "3": True, "4": True, "5": True, "6": False}
+        "2": False, "3": True, "4": True, "5": True, "6": True, "7": False}
 
-    # Switch to Crop (idx 3): below-Deskew flags restored first, then 4-6
+    # Switch to Crop (idx 3): below-Deskew flags restored first, then 4-7
     # disabled with their *restored* values snapshotted
     state2, updates2 = _expansion_update(3, state, configs)
     assert state2["expanded"] == 3
     assert updates2[2] is False   # dewarp restored to its original (disabled)
-    assert updates2 == {2: False, 3: True, 4: False, 5: False, 6: False}
-    assert state2["saved_enabled"] == {"4": True, "5": True, "6": False}
+    assert updates2 == {2: False, 3: True, 4: False, 5: False, 6: False, 7: False}
+    assert state2["saved_enabled"] == {"4": True, "5": True, "6": True, "7": False}
 
-    # Collapse Crop: stages 4-6 restored exactly as before it was expanded
+    # Collapse Crop: stages 4-7 restored exactly as before it was expanded
     state3, updates3 = _expansion_update(3, state2, configs)
     assert state3 == {"expanded": None, "saved_enabled": {}}
-    assert updates3 == {4: True, 5: True, 6: False}
+    assert updates3 == {4: True, 5: True, 6: True, 7: False}
 
 
 def test_editor_preview_reflects_only_enabled_stages(processed_page):
@@ -225,7 +225,7 @@ def test_editor_preview_reflects_only_enabled_stages(processed_page):
     # Disable everything after deskew (what expanding Deskew does)
     configs = [dict(c) for c in stage_configs]
     for c in configs:
-        if c["stage"] in ("dewarp", "crop", "enhance", "scale", "ocr"):
+        if c["stage"] in ("dewarp", "crop", "enhance", "margin", "scale", "ocr"):
             c["enabled"] = False
     project["stage_configs"] = configs
 
