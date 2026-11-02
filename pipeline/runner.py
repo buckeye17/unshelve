@@ -43,11 +43,14 @@ def process_page(
     file_path: str | None = None,
     cache_dir: Path | None = None,
     filename: str | None = None,
+    on_stage=None,
 ) -> dict:
     """Run the full (enabled) pipeline on a single page image.
 
     Returns a dict of {stage_name: ToolResult} for all processed stages.
     Also writes per-stage cached images to *cache_dir* if provided.
+    *on_stage(stage_name)* is called after each stage completes, for
+    per-stage batch progress.
     """
     from store.cache import ImageCache
 
@@ -85,6 +88,8 @@ def process_page(
             transforms[stage] = result
             if cache and filename and stage != "ocr":
                 cache.save_image(cache.stage_path(filename, stage), current)
+            if on_stage:
+                on_stage(stage)
         except Exception as exc:
             tb = traceback.format_exc()
             transforms[stage] = {
@@ -198,9 +203,22 @@ def reapply_page_with_override(
 # ── Worker function (must be at module level for multiprocessing spawn) ────────
 
 def _worker(args: tuple) -> dict:
-    """Top-level worker called by ProcessPoolExecutor."""
-    (page_index, image_path, filename, stage_configs, cache_dir_str) = args
+    """Top-level worker called by ProcessPoolExecutor.
+
+    *progress_queue* is a Manager queue proxy (picklable); each completed
+    stage is reported on it so the progress modal can show per-stage bars.
+    """
+    (page_index, image_path, filename, stage_configs, cache_dir_str,
+     progress_queue) = args
     from store.cache import load_image
+
+    def _on_stage(stage: str) -> None:
+        if progress_queue is not None:
+            try:
+                progress_queue.put({"type": "stage_done", "stage": stage,
+                                    "page_index": page_index})
+            except Exception:
+                pass  # progress is best-effort
 
     cache_dir = Path(cache_dir_str)
     image = load_image(Path(image_path))
@@ -209,6 +227,7 @@ def _worker(args: tuple) -> dict:
         file_path=image_path,
         cache_dir=cache_dir,
         filename=filename,
+        on_stage=_on_stage,
     )
     return {"page_index": page_index, "filename": filename, "transforms": transforms}
 
@@ -244,6 +263,7 @@ def process_all(
             page["filename"],
             stage_configs,
             str(cache_dir),
+            progress_queue,
         )
         for page in pages
         if not page.get("is_blank", False)

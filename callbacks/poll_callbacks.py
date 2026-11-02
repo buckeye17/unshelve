@@ -63,6 +63,9 @@ def cb_poll_pipeline(n_intervals, status, project):
             }
 
     toast = no_update
+    pn_applied = status.get("page_numbers_applied", False)
+    if page_numbers and pn_applied:
+        page_numbers = None   # already in the store; don't re-patch or re-toast
     if page_numbers:
         from callbacks.project_callbacks import _toast
         by_index = {p["index"]: i for i, p in enumerate(pages)}
@@ -92,6 +95,7 @@ def cb_poll_pipeline(n_intervals, status, project):
         or snapshot["errors"] != status.get("errors", [])
         or snapshot["phase"] != status.get("phase", "pages")
         or snapshot["verify_done"] != status.get("verify_done", 0)
+        or snapshot["stage_done"] != status.get("stage_done", {})
     )
     if not results and not status_changed and page_numbers is None:
         raise PreventUpdate
@@ -104,50 +108,75 @@ def cb_poll_pipeline(n_intervals, status, project):
     status_patch["phase"] = snapshot["phase"]
     status_patch["verify_done"] = snapshot["verify_done"]
     status_patch["verify_total"] = snapshot["verify_total"]
+    status_patch["stages"] = snapshot["stages"]
+    status_patch["stage_done"] = snapshot["stage_done"]
+    if page_numbers:
+        # Acknowledge delivery: runtime re-reports the payload every poll
+        # until a tick that applied it lands (responses can be aborted).
+        status_patch["page_numbers_applied"] = True
 
     return proj_patch, status_patch, toast
 
 
 # ── Pipeline progress modal (rendering callback — no prevent_initial_call) ────
 
+def _progress_row(name: str, pct: float, active: bool):
+    import dash_mantine_components as dmc
+    return html.Div([
+        html.Div(name, style={"width": "110px", "fontSize": "11px",
+                              "color": "var(--muted)", "flexShrink": 0}),
+        html.Div(dmc.Progress(value=pct, size="md",
+                              striped=active, animated=active),
+                 style={"flex": 1}),
+    ], style={"display": "flex", "alignItems": "center", "gap": "10px",
+              "marginBottom": "6px"})
+
+
 @callback(
     Output("pipeline-progress-modal",  "opened"),
-    Output("pipeline-progress-bar",    "value"),
+    Output("pipeline-progress-bars",   "children"),
     Output("pipeline-progress-label",  "children"),
     Output("pipeline-progress-errors", "children"),
     Input("store-pipeline-status", "data"),
 )
 def cb_render_progress_modal(status):
-    """Show a blocking progress modal while a batch pipeline run is active.
+    """Show a blocking progress modal while a batch pipeline run is active:
+    one bar per pipeline stage, plus one for the page-number verification.
     Re-fires on every poll tick (cb_poll_pipeline patches the status store)
     and closes itself when running flips to False."""
+    from config import STAGE_DISPLAY_NAMES
+
     ps = status or {}
     if not ps.get("running"):
-        return False, 0, "", ""
+        return False, [], "", ""
 
     prog = ps.get("progress", {})
     done = prog.get("done", 0)
     total = prog.get("total", 0)
-    pct = (done / total * 100) if total else 0
+    verifying = ps.get("phase") == "verifying"
+    v_done = ps.get("verify_done", 0)
+    v_total = ps.get("verify_total", 0)
 
-    if ps.get("phase") == "verifying":
-        v_done = ps.get("verify_done", 0)
-        v_total = ps.get("verify_total", 0)
-        pct = (v_done / v_total * 100) if v_total else 0
+    stages = ps.get("stages") or []
+    stage_done = ps.get("stage_done") or {}
+    bars = []
+    for s in stages:
+        pct = (stage_done.get(s, 0) / total * 100) if total else 0
+        bars.append(_progress_row(
+            STAGE_DISPLAY_NAMES.get(s, s.title()), pct,
+            active=not verifying and 0 < pct < 100))
+    v_pct = (v_done / v_total * 100) if v_total else 0
+    bars.append(_progress_row("Page numbers", v_pct, active=verifying))
+
+    if verifying:
         label = f"Verifying page numbers: {v_done} / {v_total} pages"
-        errors = ps.get("errors") or []
-        return True, pct, label, f"{len(errors)} page(s) failed" if errors else ""
-
-    stage = ps.get("stage") or ""
-    scope = (ps.get("scope") or "").replace("_", " ")
-    label_prefix = stage.title() if stage else scope
-    label = f"{label_prefix}: {done} / {total} pages" if label_prefix \
-        else f"{done} / {total} pages"
+    else:
+        label = f"Processing: {done} / {total} pages"
 
     errors = ps.get("errors") or []
     error_txt = f"{len(errors)} page(s) failed" if errors else ""
 
-    return True, pct, label, error_txt
+    return True, bars, label, error_txt
 
 
 # ── Render status bar (rendering callback — no prevent_initial_call) ──────────

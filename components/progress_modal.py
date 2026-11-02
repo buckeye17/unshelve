@@ -1,6 +1,7 @@
 """Pipeline progress modal component."""
 from __future__ import annotations
 import dash_mantine_components as dmc
+from dash import html
 
 
 def build_progress_modal() -> dmc.Modal:
@@ -20,13 +21,9 @@ def build_progress_modal() -> dmc.Modal:
         closeOnEscape=False,
         children=[
             dmc.Text("", id="pipeline-progress-label", size="sm", mb=8),
-            dmc.Progress(
-                id="pipeline-progress-bar",
-                value=0,
-                size="xl",
-                striped=True,
-                animated=True,
-            ),
+            # One row per pipeline stage (plus page-number verification),
+            # built by cb_render_progress_modal.
+            html.Div(id="pipeline-progress-bars"),
             dmc.Text("", id="pipeline-progress-errors", size="xs", c="red", mt=8),
         ],
     )

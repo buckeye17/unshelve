@@ -65,6 +65,7 @@ _pipeline_state: dict = {
     "errors": [], "pending_results": [],
     "phase": "pages", "verify_done": 0, "verify_total": 0,
     "pending_page_numbers": None,
+    "stages": [], "stage_done": {},
 }
 _pipeline_state_lock = threading.Lock()
 
@@ -86,12 +87,15 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
             break
 
     total = len([p for p in project.get("pages", []) if not p.get("is_blank", False)])
+    stages = [c["stage"] for c in stage_configs
+              if c.get("enabled", True) and c["stage"] != "ocr"]
     with _pipeline_state_lock:
         _pipeline_state.update(
             running=True, scope=scope, total=total, done=0,
             errors=[], pending_results=[],
             phase="pages", verify_done=0, verify_total=0,
             pending_page_numbers=None,
+            stages=stages, stage_done={},
         )
 
     def _run():
@@ -109,8 +113,9 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
 
 def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
     """Drain the progress queue into the server-side state and return
-    (progress snapshot, new page_done messages, page-number entries — once,
-    when the verification pass finishes).
+    (progress snapshot, new page_done messages, page-number entries — set
+    when the verification pass finishes, and repeated on every later poll
+    of the run: the client marks them applied in its own store).
 
     The snapshot carries absolute values, so applying it client-side is
     idempotent — overlapping poll requests or a lost HTTP response cannot
@@ -134,6 +139,10 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
                 _pipeline_state["errors"].append(
                     f"Page {msg.get('page_index')}: {msg.get('error', 'unknown error')}"
                 )
+            elif msg_type == "stage_done":
+                stage = msg.get("stage")
+                _pipeline_state["stage_done"][stage] = \
+                    _pipeline_state["stage_done"].get(stage, 0) + 1
             elif msg_type == "verify_start":
                 _pipeline_state["phase"] = "verifying"
                 _pipeline_state["verify_total"] = msg.get("total", 0)
@@ -155,8 +164,10 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
 
         results = _pipeline_state["pending_results"]
         _pipeline_state["pending_results"] = []
+        # NOT popped: the page-number payload is re-reported on every poll
+        # until a callback acknowledges applying it (its carrying HTTP
+        # response can be aborted mid-flight, like any other tick).
         page_numbers = _pipeline_state["pending_page_numbers"]
-        _pipeline_state["pending_page_numbers"] = None
         snapshot = {
             "running": _pipeline_state["running"],
             "scope": _pipeline_state["scope"],
@@ -166,5 +177,7 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
             "phase": _pipeline_state["phase"],
             "verify_done": _pipeline_state["verify_done"],
             "verify_total": _pipeline_state["verify_total"],
+            "stages": list(_pipeline_state["stages"]),
+            "stage_done": dict(_pipeline_state["stage_done"]),
         }
     return snapshot, results, page_numbers

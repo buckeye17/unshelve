@@ -30,23 +30,28 @@ def test_modal_contains_expected_ids():
     assert modal.id == "pipeline-progress-modal"
     assert not modal.opened
     ids = _ids(modal)
-    assert {"pipeline-progress-bar", "pipeline-progress-label",
+    assert {"pipeline-progress-bars", "pipeline-progress-label",
             "pipeline-progress-errors"} <= ids
 
 
 def test_modal_closed_when_idle():
     from callbacks.poll_callbacks import cb_render_progress_modal
-    opened, value, label, errors = cb_render_progress_modal(
+    opened, bars, label, errors = cb_render_progress_modal(
         {"running": False, "progress": {"done": 0, "total": 0}, "errors": []})
     assert opened is False
-    assert value == 0
+    assert bars == []
 
     # None status (initial render) must not open the modal either
     opened, *_ = cb_render_progress_modal(None)
     assert opened is False
 
 
-def test_modal_open_with_progress_while_running():
+def _bar_values(bars) -> list[float]:
+    """Progress value of each row (label div, progress div)."""
+    return [row.children[1].children.value for row in bars]
+
+
+def test_modal_shows_one_bar_per_stage_plus_verify():
     from callbacks.poll_callbacks import cb_render_progress_modal
     status = {
         "running": True,
@@ -54,12 +59,35 @@ def test_modal_open_with_progress_while_running():
         "stage": None,
         "progress": {"done": 3, "total": 12},
         "errors": [],
+        "stages": ["deskew", "crop", "margin"],
+        "stage_done": {"deskew": 6, "crop": 3},
+        "phase": "pages",
     }
-    opened, value, label, errors = cb_render_progress_modal(status)
+    opened, bars, label, errors = cb_render_progress_modal(status)
     assert opened is True
-    assert value == pytest.approx(25.0)
+    assert len(bars) == 4        # three stages + page-number verification
+    assert _bar_values(bars) == [pytest.approx(50.0), pytest.approx(25.0), 0, 0]
     assert "3 / 12" in label
     assert errors == ""
+
+
+def test_modal_verifying_phase_fills_verify_bar():
+    from callbacks.poll_callbacks import cb_render_progress_modal
+    status = {
+        "running": True,
+        "scope": "full_pipeline_all_pages",
+        "progress": {"done": 12, "total": 12},
+        "errors": [],
+        "stages": ["crop"],
+        "stage_done": {"crop": 12},
+        "phase": "verifying",
+        "verify_done": 5,
+        "verify_total": 20,
+    }
+    opened, bars, label, errors = cb_render_progress_modal(status)
+    assert opened is True
+    assert _bar_values(bars)[-1] == pytest.approx(25.0)
+    assert "Verifying page numbers: 5 / 20" in label
 
 
 def test_modal_handles_zero_total_and_errors():
@@ -70,10 +98,12 @@ def test_modal_handles_zero_total_and_errors():
         "stage": None,
         "progress": {"done": 0, "total": 0},
         "errors": ["Page 2: boom"],
+        "stages": ["crop"],
+        "stage_done": {},
     }
-    opened, value, label, errors = cb_render_progress_modal(status)
+    opened, bars, label, errors = cb_render_progress_modal(status)
     assert opened is True
-    assert value == 0            # no division by zero
+    assert _bar_values(bars) == [0, 0]   # no division by zero
     assert "1 page(s) failed" in errors
 
 
@@ -171,6 +201,7 @@ def test_poll_pipeline_verify_phase_and_page_numbers(fake_queue):
     assert snapshot["running"] is False
     assert page_numbers == entries
 
-    # Delivered exactly once
+    # Re-reported on later polls: the carrying HTTP response can be aborted,
+    # so delivery is at-least-once and the client acknowledges in its store.
     _, _, page_numbers = runtime.poll_pipeline()
-    assert page_numbers is None
+    assert page_numbers == entries

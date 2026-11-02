@@ -154,10 +154,9 @@ def cb_load_project(n_clicks, dir_path):
             "progress": {"done": 0, "total": len(unprocessed)},
             "errors": [],
         }
-        notify = _toast(
-            f"Loaded {len(project.pages)} pages from {p.name} — "
-            f"processing {len(unprocessed)}…", "success",
-        )
+        # No toast here: the centred progress modal opens immediately and
+        # already says what is happening.
+        notify = no_update
     else:
         pipeline_status = no_update
         notify = _toast(f"Loaded {len(project.pages)} pages from {p.name}", "success")

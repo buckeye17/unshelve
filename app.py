@@ -71,6 +71,7 @@ def build_status_bar() -> html.Div:
 def build_open_dialog() -> html.Div:
     return html.Div(
         id="open-dialog",
+        className="open-dialog",
         style={"display": "none"},
         children=html.Div([
             html.Div("Open project directory", className="open-dialog-title"),
