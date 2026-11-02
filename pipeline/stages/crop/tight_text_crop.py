@@ -69,6 +69,23 @@ _PAGE_EDGE_RUN = 2
 # to mirroring the opposite margin.
 _MAX_PAGE_ASPECT = 0.85
 
+# Blank-page detection. Printed ink is far darker than paper (~170+ grey
+# levels on the sample library), while the show-through and edge shadows
+# that survive filtering on a blank page are not (~50-60). A tiny box whose
+# interior is mostly far darker than paper (a sliver inside the scanner-bed
+# band) is equally implausible as content. Only a scan that is mostly
+# paper-bright can be blank at all: covers (light text on dark art, where
+# no dark-ink box exists either) must never take this path, since the
+# paper-edge walk has no paper to find on them.
+_MIN_INK_DELTA = 90
+_BLANK_CONFIDENCE = 0.5
+_BLANK_BRIGHT_LEVEL = 170
+_BLANK_BRIGHT_FRAC = 0.6
+
+
+def _is_paperish(gray: np.ndarray) -> bool:
+    return float((gray > _BLANK_BRIGHT_LEVEL).mean()) >= _BLANK_BRIGHT_FRAC
+
 
 def _first_edge(frac: np.ndarray) -> int | None:
     """Index of the first paper-edge hit in *frac*: either a strongly dark
@@ -192,12 +209,28 @@ def _trim_stray_marks(comps: list[dict], w: int, h: int,
     return kept
 
 
+def _blank_page_result(gray: np.ndarray, warnings: list[str],
+                       message: str) -> ToolResult:
+    """Fallback for pages with no printed content: crop to the physical
+    paper (walked outward from a central seed) so the margin stage still
+    emits a properly-sized blank page instead of a crop of a shadow."""
+    h, w = gray.shape
+    seed = [w // 4, h // 4, 3 * w // 4, 3 * h // 4]
+    page_box = _detect_page_box(gray, seed, warnings)
+    return ToolResult(
+        stage="crop", tool_name="tight_text_crop",
+        params={"crop_box": list(page_box), "page_box": list(page_box),
+                "image_size": [w, h]},
+        confidence=_BLANK_CONFIDENCE,
+        warnings=warnings + [message],
+    )
+
+
 def compute(image: np.ndarray, params: dict) -> ToolResult:
     margin = int(params.get("margin_px", 0))
     min_blob = int(params.get("min_blob_area_px", 80))
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 else image.copy()
     h, w = gray.shape
-    full_box = [0, 0, w, h]
     warnings: list[str] = []
 
     ink = _ink_mask(gray)
@@ -216,12 +249,15 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
             comps.append({"id": i, "box": (x, y, x + bw, y + bh), "area": area})
 
     if not comps:
+        if _is_paperish(gray):
+            return _blank_page_result(
+                gray, warnings, "No content detected; cropped to the paper.")
         return ToolResult(
             stage="crop", tool_name="tight_text_crop",
-            params={"crop_box": full_box, "page_box": full_box,
+            params={"crop_box": [0, 0, w, h], "page_box": [0, 0, w, h],
                     "image_size": [w, h]},
             confidence=0.0,
-            warnings=["No content detected; using full image."],
+            warnings=warnings + ["No content detected; using full image."],
         )
     total_ink_all = sum(c["area"] for c in comps)
 
@@ -265,9 +301,13 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     keep_mask = np.isin(labels, [c["id"] for c in comps])
     ys, xs = np.nonzero((ink > 0) & keep_mask)
     if xs.size == 0:
+        if _is_paperish(gray):
+            return _blank_page_result(
+                gray, warnings,
+                "Kept components contained no ink; cropped to the paper.")
         return ToolResult(
             stage="crop", tool_name="tight_text_crop",
-            params={"crop_box": full_box, "page_box": full_box,
+            params={"crop_box": [0, 0, w, h], "page_box": [0, 0, w, h],
                     "image_size": [w, h]},
             confidence=0.0,
             warnings=warnings + ["Kept components contained no ink; using full image."],
@@ -280,9 +320,24 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         min(h, int(ys.max()) + 1 + margin),
     ]
 
+    area_ratio = ((box[2] - box[0]) * (box[3] - box[1])) / float(h * w)
+
+    # Blank-page guard: when the surviving "ink" is barely darker than paper
+    # it is show-through or shadow, not print; a tiny box whose interior is
+    # mostly non-paper sits in the scanner-bed band or gutter, not on text.
+    paper = float(np.percentile(gray, 75))
+    ink_delta = paper - float(np.median(gray[ys, xs]))
+    region_delta = paper - float(np.median(gray[box[1]:box[3], box[0]:box[2]]))
+    if _is_paperish(gray) and \
+            (ink_delta < _MIN_INK_DELTA or
+             (area_ratio < 0.05 and region_delta > _MIN_INK_DELTA)):
+        return _blank_page_result(
+            gray, warnings,
+            "No printed content found (blank page or scan artefacts); "
+            "cropped to the paper.")
+
     kept_share = sum(c["area"] for c in comps) / float(total_ink_all)
     confidence = round(min(1.0, kept_share), 3)
-    area_ratio = ((box[2] - box[0]) * (box[3] - box[1])) / float(h * w)
     if area_ratio < 0.05:
         confidence = round(confidence * 0.5, 3)
         warnings.append("Content box covers under 5% of the scan; verify the crop.")

@@ -186,6 +186,78 @@ def test_tight_text_crop_keeps_page_number():
         f"page number was cropped away: box {box}, ink bbox {expected}"
 
 
+def test_tight_text_crop_blank_page_with_show_through():
+    """A blank page showing the backside text faintly through the paper is
+    blank: crop to the paper, never to the show-through or edge shadows."""
+    from pipeline.registry import get_tool
+
+    tool = get_tool("crop", "tight_text_crop")
+    page = np.full((400, 300, 3), 225, dtype=np.uint8)
+    for y in range(60, 340, 24):            # faint show-through "text"
+        page[y:y + 8, 40:260] = 205
+    result = tool["compute"](page, {})
+
+    assert result["params"]["crop_box"] == result["params"]["page_box"]
+    assert any("blank" in w.lower() or "no printed content" in w.lower()
+               or "no content" in w.lower() for w in result["warnings"]), \
+        result["warnings"]
+    processed = tool["apply"](page, result)
+    assert processed.shape[0] >= 390 and processed.shape[1] >= 290, \
+        f"blank page cropped to {processed.shape}"
+
+
+def test_tight_text_crop_blank_page_ignores_scanner_band():
+    """A blank page bordered by the dark scanner bed must crop to the paper,
+    not to a sliver of texture inside the dark band."""
+    from pipeline.registry import get_tool
+
+    tool = get_tool("crop", "tight_text_crop")
+    page = np.full((400, 300, 3), 225, dtype=np.uint8)
+    page[:, :70] = 60                       # scanner-bed band, left edge
+    page[150:310, 30:45] = 0                # dark streak inside the band
+    result = tool["compute"](page, {})
+
+    box = result["params"]["crop_box"]
+    assert box == result["params"]["page_box"]
+    assert box[0] >= 60, f"crop {box} still inside the scanner band"
+    assert box[2] - box[0] >= 200 and box[3] - box[1] >= 380, \
+        f"blank page cropped to a sliver: {box}"
+
+
+def test_tight_text_crop_cover_is_not_blank():
+    """A book cover (light text on dark art) has no dark-ink box, but it is
+    not a blank page: the blank fallback must never fire on a dark scan."""
+    from pipeline.registry import get_tool
+
+    tool = get_tool("crop", "tight_text_crop")
+    cover = np.full((400, 300, 3), 80, dtype=np.uint8)   # dark background
+    cover[100:140, 60:240] = 230                         # light title text
+    cover[200:220, 90:210] = 220
+    result = tool["compute"](cover, {})
+
+    assert not any("cropped to the paper" in w for w in result["warnings"]), \
+        result["warnings"]
+
+
+def test_tight_text_crop_keeps_sparse_dark_content():
+    """A near-blank page with one real (dark) line of text is NOT blank:
+    the box must hug that line, not fall back to the paper."""
+    from pipeline.registry import get_tool
+
+    tool = get_tool("crop", "tight_text_crop")
+    page = np.full((400, 300, 3), 225, dtype=np.uint8)
+    for x0 in (80, 150, 220):               # three word blocks, one line
+        page[180:188, x0:x0 + 20] = 20
+    result = tool["compute"](page, {"margin_px": 0})
+
+    box = result["params"]["crop_box"]
+    expected = [80, 180, 240, 188]
+    for got, want in zip(box, expected):
+        assert abs(got - want) <= 3, f"crop_box {box} vs line bounds {expected}"
+    assert not any("blank" in w.lower() for w in result["warnings"]), \
+        result["warnings"]
+
+
 NEW_TOOLS = ["edge_profile_crop", "text_region_crop", "page_quad_crop",
              "tight_text_crop"]
 
