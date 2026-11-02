@@ -12,11 +12,32 @@ from dash.exceptions import PreventUpdate
 _BG      = "#0c0a07"   # --bg
 _MUTED   = "#8a7d68"   # --muted
 _BORDER  = "#332e20"   # --border
+_ACCENT  = "#a07850"   # --accent
 _FONT    = "Special Elite, Georgia, serif"
 
+_GRAPH_CONFIG = {
+    "scrollZoom": True,
+    "displayModeBar": True,
+    "modeBarButtonsToRemove": ["toImage", "sendDataToCloud"],
+    "displaylogo": False,
+}
+# Manual crop mode adds the shape-drawing tools to the modebar so the user
+# can switch between drawing a fresh box and panning.
+_GRAPH_CONFIG_DRAW = {**_GRAPH_CONFIG,
+                      "modeBarButtonsToAdd": ["drawrect", "eraseshape"]}
 
-def _build_figure(img_src: str | None, placeholder: str = "No preview") -> go.Figure:
-    """Wrap a base64 image in a Plotly figure, or show placeholder text."""
+
+def _build_figure(img_src: str | None, placeholder: str = "No preview",
+                  crop_box: list | None = None,
+                  manual_crop: bool = False,
+                  uirevision: str | None = None) -> go.Figure:
+    """Wrap a base64 image in a Plotly figure, or show placeholder text.
+
+    *manual_crop* turns the figure into a crop editor: dragmode is
+    "drawrect", *crop_box* ([left, top, right, bottom] in image pixels) is
+    overlaid as an editable rectangle, and layout.meta records the image
+    size so cb_manual_crop_draw can map shape coordinates back to pixels.
+    """
     fig = go.Figure()
 
     if img_src is None:
@@ -81,6 +102,27 @@ def _build_figure(img_src: str | None, placeholder: str = "No preview") -> go.Fi
         margin=dict(l=0, r=0, t=0, b=0),
         dragmode="pan",
     )
+
+    if manual_crop:
+        if crop_box:
+            left, top, right, bottom = (float(v) for v in crop_box)
+            fig.add_shape(
+                type="rect",
+                x0=left, x1=right,
+                y0=h - bottom, y1=h - top,   # figure y runs bottom-up
+                line=dict(color=_ACCENT, width=2),
+                fillcolor="rgba(160, 120, 80, 0.10)",
+                editable=True,
+            )
+        fig.update_layout(
+            dragmode="drawrect",
+            newshape=dict(line=dict(color=_ACCENT, width=2),
+                          fillcolor="rgba(160, 120, 80, 0.10)"),
+            meta={"manual_crop": True, "img_w": w, "img_h": h},
+            # Keep the user's zoom/pan while they tweak the box — the
+            # underlying (pre-crop) image doesn't change between tweaks.
+            uirevision=uirevision,
+        )
     return fig
 
 
@@ -88,6 +130,7 @@ def _build_figure(img_src: str | None, placeholder: str = "No preview") -> go.Fi
 
 @callback(
     Output("editor-graph",        "figure"),
+    Output("editor-graph",        "config"),
     Output("page-counter",        "children"),
     Output("step-through-badge",  "children"),
     Output("step-through-badge",  "style"),
@@ -97,12 +140,14 @@ def _build_figure(img_src: str | None, placeholder: str = "No preview") -> go.Fi
     Input("store-ui",             "data"),
     Input("store-project",        "data"),
     Input("store-step-through",   "data"),
+    Input("store-accordion",      "data"),
 )
-def cb_render_editor(ui, project, step_through):
+def cb_render_editor(ui, project, step_through, accordion_state):
     pages = (project or {}).get("pages", [])
     if not pages:
         return (
             _build_figure(None, "Open a project to begin."),
+            _GRAPH_CONFIG,
             "— / —",
             "", {"display": "none"},
             "btn btn-sm", "btn btn-sm active", "btn btn-sm",
@@ -132,9 +177,27 @@ def cb_render_editor(ui, project, step_through):
         badge_text  = "Viewing: raw"
         badge_style = {"display": "inline-block"}
 
-    img_src = _get_image_src(project, page, view_mode)
+    # Manual crop editing: the Crop section is expanded with the Manual Crop
+    # tool selected — show the crop stage's INPUT image with the current box
+    # as an editable rectangle (what's inside the box is what gets kept).
+    manual_crop = (not st_active and view_mode == "processed"
+                   and not page.get("is_blank")
+                   and _manual_crop_expanded(project, accordion_state))
+    crop_box = None
+    if manual_crop:
+        entry = (page.get("transforms") or {}).get("crop") or {}
+        crop_box = (entry.get("params") or {}).get("crop_box")
+        img_src = _crop_input_src(project, page)
+        badge_text  = "Manual crop — drag a box on the image"
+        badge_style = {"display": "inline-block"}
+    else:
+        img_src = _get_image_src(project, page, view_mode)
+
     placeholder = f"No preview for p.{sel + 1}"
-    figure = _build_figure(img_src, placeholder)
+    figure = _build_figure(img_src, placeholder,
+                           crop_box=crop_box, manual_crop=manual_crop,
+                           uirevision=f"manual-crop:{sel}")
+    config = _GRAPH_CONFIG_DRAW if manual_crop else _GRAPH_CONFIG
 
     counter = f"{sel + 1} / {len(pages)}"
 
@@ -143,7 +206,44 @@ def cb_render_editor(ui, project, step_through):
     btn_proc = "btn btn-sm" + (" active" if view_mode == "processed" else "")
     btn_diff = "btn btn-sm" + (" active" if view_mode == "diff"      else "")
 
-    return (figure, counter, badge_text, badge_style, btn_raw, btn_proc, btn_diff)
+    return (figure, config, counter, badge_text, badge_style,
+            btn_raw, btn_proc, btn_diff)
+
+
+def _manual_crop_expanded(project: dict, accordion_state: dict | None) -> bool:
+    """True when the expanded accordion section is the crop stage and its
+    selected tool is manual_crop (and the stage is enabled)."""
+    expanded = (accordion_state or {}).get("expanded")
+    if expanded is None:
+        return False
+    configs = (project or {}).get("stage_configs", [])
+    if not (0 <= expanded < len(configs)):
+        return False
+    cfg = configs[expanded]
+    return (cfg.get("stage") == "crop"
+            and cfg.get("tool_name") == "manual_crop"
+            and cfg.get("enabled", True))
+
+
+def _crop_input_src(project: dict, page: dict) -> str | None:
+    """Image the crop stage receives: the cached output of the last enabled
+    image-altering stage before crop, falling back to the raw scan."""
+    if not project.get("input_dir"):
+        return None
+    from store.cache import ImageCache
+    input_dir = Path(project["input_dir"])
+    cache = ImageCache(input_dir / ".unshelve")
+    prior = []
+    for cfg in project.get("stage_configs", []):
+        if cfg["stage"] == "crop":
+            break
+        if cfg.get("enabled", True) and cfg["stage"] != "ocr":
+            prior.append(cfg["stage"])
+    for stage in reversed(prior):
+        src = cache.stage_b64(page.get("filename", ""), stage)
+        if src:
+            return src
+    return _get_image_src(project, page, "raw")
 
 
 def _effective_processed_path(project: dict, cache, filename: str) -> Path | None:
@@ -245,3 +345,110 @@ def cb_set_view_mode(raw, proc, diff):
     p = Patch()
     p["view_mode"] = mode_map.get(trigger, "processed")
     return p
+
+
+# ── Manual crop: drawn/dragged rectangle → crop box ────────────────────────────
+
+_SHAPE_COORD_KEYS = ("x0", "x1", "y0", "y1")
+
+
+def _shape_to_box(relayout: dict, figure: dict) -> list[int] | None:
+    """Extract [left, top, right, bottom] image pixels from a shape relayout.
+
+    Handles both event forms: a full "shapes" list (new rectangle drawn or
+    erased) and per-coordinate "shapes[i].x0" keys (existing rectangle
+    dragged/resized). Returns None for non-shape relayouts (zoom/pan) or
+    when the figure is not in manual crop mode.
+    """
+    layout = (figure or {}).get("layout") or {}
+    meta = layout.get("meta")
+    if not (isinstance(meta, dict) and meta.get("manual_crop")):
+        return None
+    w, h = meta.get("img_w"), meta.get("img_h")
+    if not w or not h:
+        return None
+
+    if "shapes" in relayout:
+        shapes = relayout["shapes"] or []
+        if not shapes:
+            # Box erased via the modebar → keep the whole image
+            return [0, 0, int(w), int(h)]
+        coords = {k: shapes[-1].get(k) for k in _SHAPE_COORD_KEYS}
+    else:
+        edits = {k: v for k, v in relayout.items()
+                 if k.startswith("shapes[")
+                 and k.rsplit(".", 1)[-1] in _SHAPE_COORD_KEYS}
+        if not edits:
+            return None
+        idx = int(next(iter(edits)).split("[", 1)[1].split("]", 1)[0])
+        existing = layout.get("shapes") or []
+        base = existing[idx] if idx < len(existing) else {}
+        coords = {k: base.get(k) for k in _SHAPE_COORD_KEYS}
+        for k, v in edits.items():
+            coords[k.rsplit(".", 1)[-1]] = v
+
+    if any(coords.get(k) is None for k in _SHAPE_COORD_KEYS):
+        return None
+    left   = min(coords["x0"], coords["x1"])
+    right  = max(coords["x0"], coords["x1"])
+    top    = h - max(coords["y0"], coords["y1"])   # figure y runs bottom-up
+    bottom = h - min(coords["y0"], coords["y1"])
+    box = [
+        max(0, min(int(w), round(left))),
+        max(0, min(int(h), round(top))),
+        max(0, min(int(w), round(right))),
+        max(0, min(int(h), round(bottom))),
+    ]
+    if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+        return None
+    return box
+
+
+@callback(
+    Output("store-project", "data",     allow_duplicate=True),
+    Output("notify-area",   "children", allow_duplicate=True),
+    Input("editor-graph",  "relayoutData"),
+    State("editor-graph",  "figure"),
+    State("store-project", "data"),
+    State("store-ui",      "data"),
+    prevent_initial_call=True,
+)
+def cb_manual_crop_draw(relayout, figure, project, ui):
+    """A rectangle drawn or dragged on the editor while Manual Crop is being
+    edited becomes the page's crop box (a per-page manual override, same
+    path as editing the Left/Top/Right/Bottom inputs)."""
+    if not relayout or not project or not project.get("pages") \
+            or not project.get("input_dir"):
+        raise PreventUpdate
+    box = _shape_to_box(relayout, figure)
+    if box is None:
+        raise PreventUpdate
+
+    sel = (ui or {}).get("selected_page_index", 0)
+    pages = project["pages"]
+    if not (0 <= sel < len(pages)):
+        raise PreventUpdate
+    page = pages[sel]
+    if page.get("is_blank"):
+        raise PreventUpdate
+
+    stored = (((page.get("transforms") or {}).get("crop") or {})
+              .get("params") or {}).get("crop_box")
+    if stored is not None and [int(round(v)) for v in stored] == box:
+        raise PreventUpdate   # re-render echo, not a user change
+
+    from pipeline.runner import reapply_page_with_override
+    from callbacks.project_callbacks import _toast
+    try:
+        new_transforms = reapply_page_with_override(
+            Path(project["input_dir"]), page["filename"],
+            project.get("stage_configs", []),
+            page.get("transforms") or {},
+            "crop", {"crop_box": box},
+        )
+    except Exception as exc:
+        return no_update, _toast(f"Manual crop failed: {exc}", "error")
+
+    p = Patch()
+    p["pages"][sel]["transforms"] = new_transforms
+    return p, no_update

@@ -5,7 +5,8 @@
       "name": "unshelve",
       "runtimeExecutable": "uv",
       "runtimeArgs": ["run", "python", "app.py"],
-      "port": 8050
+      "port": 8050,
+      "autoPort": true
     }
   ]
 }

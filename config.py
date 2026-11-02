@@ -1,4 +1,5 @@
 """App-wide constants and defaults."""
+import os
 from pathlib import Path
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
@@ -8,7 +9,7 @@ PROJECT_FILE_NAME = "project.unshelve.json"
 
 # ── Server ────────────────────────────────────────────────────────────────────
 APP_TITLE = "Unshelve"
-PORT = 8050
+PORT = int(os.environ.get("PORT", 8050))
 DEBUG = True
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
