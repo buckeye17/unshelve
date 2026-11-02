@@ -44,14 +44,20 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
             style={"color": "var(--muted)", "fontSize": "11px", "padding": "10px"},
         )]
 
+    # Same while a batch run is active: the blocking progress modal covers
+    # the app, and rebuilding hundreds of cards on every poll tick is wasted
+    # work. When running flips False, the final tick re-renders the full list.
+    if (pipeline_status or {}).get("running"):
+        return [html.Div(
+            f"⏳ Processing {len(pages)} pages…",
+            style={"color": "var(--muted)", "fontSize": "11px", "padding": "10px"},
+        )]
+
     # store-loading just became False — all thumbnails are on disk.
     # Build the full card list exactly once.
     input_dir = project.get("input_dir")
 
-    sel        = (ui or {}).get("selected_page_index", 0)
-    running    = (pipeline_status or {}).get("running", False)
-    prog       = (pipeline_status or {}).get("progress", {})
-    done_count = prog.get("done", 0)
+    sel = (ui or {}).get("selected_page_index", 0)
 
     cards = []
     for i, page in enumerate(pages):
@@ -95,7 +101,6 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
             thumb_src=thumb_src,
             status=status,
             selected=(i == sel),
-            is_processing=running and i >= done_count,
             page_number_label=pn_label,
         ))
 

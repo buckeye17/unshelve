@@ -141,8 +141,16 @@ def _build_figure(img_src: str | None, placeholder: str = "No preview",
     Input("store-project",        "data"),
     Input("store-step-through",   "data"),
     Input("store-accordion",      "data"),
+    Input("store-pipeline-status","data"),
 )
-def cb_render_editor(ui, project, step_through, accordion_state):
+def cb_render_editor(ui, project, step_through, accordion_state, pipeline_status):
+    # A batch run patches store-project on every 500 ms poll tick; re-encoding
+    # the page image behind the blocking progress modal is wasted work. When
+    # running flips False this Input fires once more for the final render.
+    if (pipeline_status or {}).get("running"):
+        from dash.exceptions import PreventUpdate
+        raise PreventUpdate
+
     pages = (project or {}).get("pages", [])
     if not pages:
         return (

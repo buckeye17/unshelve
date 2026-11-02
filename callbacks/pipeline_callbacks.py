@@ -21,6 +21,12 @@ from config import STAGE_ORDER, DEFAULT_PIPELINE_STATUS, DEFAULT_STEP_THROUGH
     State("store-accordion",      "data"),
 )
 def cb_render_pipeline_panel(project, step_through, pipeline_status, ui, accordion_state):
+    # A batch run patches the stores on every 500 ms poll tick; rebuilding
+    # the whole accordion behind the blocking progress modal is wasted work.
+    # When running flips False this Input fires once more for the final
+    # render.
+    if (pipeline_status or {}).get("running"):
+        raise PreventUpdate
     from components.pipeline_panel import make_stage_accordion, make_step_track
     from pipeline.registry import display_names_for_stage, get_tool
 
