@@ -181,27 +181,31 @@ def test_expansion_disables_below_and_collapse_restores():
     from callbacks.pipeline_callbacks import _expansion_update
 
     configs = [dict(c) for c in DEFAULT_STAGE_CONFIGS]
-    # defaults: dewarp (idx 2) and ocr (idx 7) are disabled
+    # defaults: dewarp (idx 2) and ocr (idx 8) are disabled
 
-    # Expand Deskew (idx 1): stages 2-7 disabled, prior flags snapshotted
+    # Expand Deskew (idx 1): stages 2-8 disabled, prior flags snapshotted
     state, updates = _expansion_update(1, {"expanded": None}, configs)
     assert state["expanded"] == 1
-    assert updates == {2: False, 3: False, 4: False, 5: False, 6: False, 7: False}
+    assert updates == {2: False, 3: False, 4: False, 5: False, 6: False,
+                       7: False, 8: False}
     assert state["saved_enabled"] == {
-        "2": False, "3": True, "4": True, "5": True, "6": True, "7": False}
+        "2": False, "3": True, "4": True, "5": True, "6": True,
+        "7": True, "8": False}
 
-    # Switch to Crop (idx 3): below-Deskew flags restored first, then 4-7
+    # Switch to Crop (idx 3): below-Deskew flags restored first, then 4-8
     # disabled with their *restored* values snapshotted
     state2, updates2 = _expansion_update(3, state, configs)
     assert state2["expanded"] == 3
     assert updates2[2] is False   # dewarp restored to its original (disabled)
-    assert updates2 == {2: False, 3: True, 4: False, 5: False, 6: False, 7: False}
-    assert state2["saved_enabled"] == {"4": True, "5": True, "6": True, "7": False}
+    assert updates2 == {2: False, 3: True, 4: False, 5: False, 6: False,
+                        7: False, 8: False}
+    assert state2["saved_enabled"] == {"4": True, "5": True, "6": True,
+                                       "7": True, "8": False}
 
-    # Collapse Crop: stages 4-7 restored exactly as before it was expanded
+    # Collapse Crop: stages 4-8 restored exactly as before it was expanded
     state3, updates3 = _expansion_update(3, state2, configs)
     assert state3 == {"expanded": None, "saved_enabled": {}}
-    assert updates3 == {4: True, 5: True, 6: True, 7: False}
+    assert updates3 == {4: True, 5: True, 6: True, 7: True, 8: False}
 
 
 def test_editor_preview_reflects_only_enabled_stages(processed_page):
@@ -216,16 +220,17 @@ def test_editor_preview_reflects_only_enabled_stages(processed_page):
     cache = ImageCache(input_dir / ".unshelve")
     page = {"filename": filename, "is_blank": False}
 
-    # All stages enabled → last enabled is scale → same as final processed
+    # All stages enabled → last enabled is binarize → same as final processed
     project = {"input_dir": str(input_dir), "stage_configs": stage_configs,
                "pages": [page]}
     assert _effective_processed_path(project, cache, filename) == \
-        cache.stage_path(filename, "scale")
+        cache.stage_path(filename, "binarize")
 
     # Disable everything after deskew (what expanding Deskew does)
     configs = [dict(c) for c in stage_configs]
     for c in configs:
-        if c["stage"] in ("dewarp", "crop", "enhance", "margin", "scale", "ocr"):
+        if c["stage"] in ("dewarp", "crop", "enhance", "margin", "scale",
+                          "binarize", "ocr"):
             c["enabled"] = False
     project["stage_configs"] = configs
 

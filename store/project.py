@@ -22,6 +22,7 @@ class PageTransforms(BaseModel):
     enhance:     Optional[TransformEntry] = None
     margin:      Optional[TransformEntry] = None
     scale:       Optional[TransformEntry] = None
+    binarize:    Optional[TransformEntry] = None
 
 
 class OcrEntry(BaseModel):

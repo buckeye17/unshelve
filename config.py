@@ -47,7 +47,8 @@ PORT = int(os.environ.get("PORT", 8050))
 DEBUG = True
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
-STAGE_ORDER = ["orientation", "deskew", "dewarp", "crop", "enhance", "margin", "scale", "ocr"]
+STAGE_ORDER = ["orientation", "deskew", "dewarp", "crop", "enhance", "margin",
+               "scale", "binarize", "ocr"]
 
 DEFAULT_STAGE_CONFIGS = [
     {"stage": "orientation",  "tool_name": "exif_tool",                "params": {}, "enabled": True},
@@ -57,6 +58,7 @@ DEFAULT_STAGE_CONFIGS = [
     {"stage": "enhance",      "tool_name": "clahe_enhance",            "params": {}, "enabled": True},
     {"stage": "margin",       "tool_name": "reconstruct_margins",      "params": {}, "enabled": True},
     {"stage": "scale",        "tool_name": "uniform_scale",            "params": {}, "enabled": True},
+    {"stage": "binarize",     "tool_name": "auto_binarize",            "params": {}, "enabled": True},
     {"stage": "ocr",          "tool_name": "tesseract_tool",           "params": {}, "enabled": False},
 ]
 
@@ -68,6 +70,7 @@ STAGE_DISPLAY_NAMES = {
     "enhance":     "Enhance",
     "margin":      "Margins",
     "scale":       "Scale",
+    "binarize":    "Binarize",
     "ocr":         "OCR",
 }
 
@@ -79,6 +82,7 @@ STAGE_DESCRIPTIONS = {
     "enhance":     "Normalise illumination and contrast; optionally binarise to clean black-on-white.",
     "margin":      "Rebuild clean, uniform page margins around the cropped text, preserving each page's original text placement.",
     "scale":       "Normalise all pages to a consistent physical size and DPI for uniform PDF output.",
+    "binarize":    "Convert largely black-and-white pages to crisp black-on-white; pages with colour or photographs pass through unchanged.",
     "ocr":         "Extract text and structural information. Required for text/EPUB export and the PDF text layer.",
 }
 
