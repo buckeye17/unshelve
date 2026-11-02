@@ -7,6 +7,13 @@ threshold); pages with photographs, halftones or colour are passed through
 unchanged so their content survives. Near-blank pages binarise to clean
 white. The decision is exposed as ``apply_binarization`` (0/1) for manual
 override.
+
+Yellow highlighter marks are preserved (optional): highlight pixels are
+ignored by the colour/midtone tests so a highlighted text page still
+binarises, and the highlighted regions are mapped to a clean light yellow
+in the binarised output (the text inside stays black). With preservation
+disabled, highlighting counts as colour again and such pages pass through
+unbinarised.
 """
 from __future__ import annotations
 import numpy as np
@@ -28,6 +35,12 @@ PARAMETER_SCHEMA: list[dict] = [
         "label": "Window size (odd px)",
         "min": 11, "max": 101, "step": 10, "default": 41,
     },
+    {
+        "name": "preserve_highlights",
+        "type": "checkbox",
+        "label": "Preserve yellow highlighting",
+        "default": True,
+    },
 ]
 
 RESULT_SCHEMA: list[dict] = [
@@ -47,33 +60,62 @@ _BLANK_STD = 10.0            # near-constant page → binarise to clean white
 _ANALYSIS_MAX_DIM = 1200
 _SAUVOLA_K = 0.2
 
+# Yellow highlighter, measured on real scans: OpenCV HSV hue ≈ 37-41
+# (chartreuse marker), saturation 55-100 (cream paper stays under ~30),
+# bright. The range below covers it with margin while excluding paper.
+_HL_HUE = (25, 50)
+_HL_MIN_SAT = 45
+_HL_MIN_VAL = 150
+_HIGHLIGHT_RGB = (255, 249, 196)   # clean light yellow in the binarised output
 
-def _measure(image: np.ndarray) -> tuple[float, float, float]:
-    """(colour_frac, midtone_frac, grey_std) on a downscaled copy."""
+
+def _highlight_mask(image: np.ndarray) -> np.ndarray:
+    """Boolean mask of yellow-highlighter pixels (RGB input)."""
+    hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
+    mask = ((hsv[..., 0] >= _HL_HUE[0]) & (hsv[..., 0] <= _HL_HUE[1])
+            & (hsv[..., 1] >= _HL_MIN_SAT) & (hsv[..., 2] >= _HL_MIN_VAL))
+    return mask
+
+
+def _measure(image: np.ndarray,
+             preserve_highlights: bool) -> tuple[float, float, float, float]:
+    """(colour_frac, midtone_frac, grey_std, highlight_frac) on a downscaled
+    copy. With *preserve_highlights*, highlighter pixels are excluded from
+    every metric so a highlighted text page still reads as black-and-white."""
     h, w = image.shape[:2]
     s = min(1.0, _ANALYSIS_MAX_DIM / max(h, w))
     small = cv2.resize(image, (max(1, int(w * s)), max(1, int(h * s)))) \
         if s < 1.0 else image
     gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY) if small.ndim == 3 \
         else small
+
+    highlight_frac = 0.0
+    keep = np.ones(gray.shape, dtype=bool)
     if small.ndim == 3:
+        hl = _highlight_mask(small)
+        highlight_frac = float(hl.mean())
+        if preserve_highlights:
+            keep = ~hl
         sat = small.max(axis=2).astype(np.int16) - small.min(axis=2)
-        colour_frac = float((sat > _SATURATION_LEVEL).mean())
+        colour_frac = float((sat[keep] > _SATURATION_LEVEL).mean()) \
+            if keep.any() else 0.0
     else:
         colour_frac = 0.0
+
+    grays = gray[keep] if keep.any() else gray.reshape(-1)
     # Midtones measured between the two Otsu classes' means, not around the
     # threshold itself: on a perfectly bimodal page Otsu can land ON a mode,
     # which would wrongly count that whole mode as midtone.
-    t, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    dark, light = gray[gray <= t], gray[gray > t]
+    t, _ = cv2.threshold(grays, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    dark, light = grays[grays <= t], grays[grays > t]
     if dark.size == 0 or light.size == 0:
         midtone_frac = 0.0
     else:
         span = float(light.mean()) - float(dark.mean())
         lo = float(dark.mean()) + 0.3 * span
         hi = float(dark.mean()) + 0.7 * span
-        midtone_frac = float(((gray > lo) & (gray < hi)).mean())
-    return colour_frac, midtone_frac, float(gray.std())
+        midtone_frac = float(((grays > lo) & (grays < hi)).mean())
+    return colour_frac, midtone_frac, float(grays.std()), highlight_frac
 
 
 def compute(image: np.ndarray, params: dict) -> ToolResult:
@@ -81,9 +123,14 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     window_size = int(params.get("window_size", 41))
     if window_size % 2 == 0:
         window_size += 1
+    preserve = bool(params.get("preserve_highlights", True))
 
-    colour_frac, midtone_frac, grey_std = _measure(image)
+    colour_frac, midtone_frac, grey_std, highlight_frac = \
+        _measure(image, preserve)
     warnings: list[str] = []
+    if preserve and highlight_frac >= 0.005:
+        warnings.append(
+            f"Yellow highlighting preserved ({highlight_frac:.0%} of the page).")
 
     if grey_std < _BLANK_STD:
         apply_bin = True        # near-blank page → clean white
@@ -106,7 +153,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     return ToolResult(
         stage="binarize", tool_name="auto_binarize",
         params={"apply_binarization": int(apply_bin),
-                "window_size": window_size, "k": _SAUVOLA_K},
+                "window_size": window_size, "k": _SAUVOLA_K,
+                "preserve_highlights": preserve},
         confidence=confidence, warnings=warnings,
     )
 
@@ -122,7 +170,16 @@ def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
         else image.copy()
     binary = (gray > threshold_sauvola(gray, window_size=window_size, k=k)) \
         .astype(np.uint8) * 255
-    return cv2.cvtColor(binary, cv2.COLOR_GRAY2RGB)
+    out = cv2.cvtColor(binary, cv2.COLOR_GRAY2RGB)
+
+    if result["params"].get("preserve_highlights", True) and image.ndim == 3:
+        # Map highlighted paper to a clean light yellow; the text inside a
+        # highlight stays black. Close small gaps so strokes read as solid
+        # bands rather than speckle.
+        hl = _highlight_mask(image).astype(np.uint8)
+        hl = cv2.morphologyEx(hl, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+        out[(hl > 0) & (binary == 255)] = _HIGHLIGHT_RGB
+    return out
 
 
 TOOL: ToolSpec = {

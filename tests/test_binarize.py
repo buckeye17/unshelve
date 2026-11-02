@@ -59,6 +59,43 @@ def test_blank_page_binarizes_to_white():
     assert (out == 255).all()
 
 
+def _highlighted_page():
+    """Text page with a yellow-highlighter band over some text rows
+    (marker colour measured on real scans: RGB ≈ (215, 237, 159))."""
+    page = make_text_page(width=500, height=400, word_len=(40, 90))
+    band = page[100:160]
+    paper = (band > 128).all(axis=2)          # highlight tints paper, not ink
+    band[paper] = (215, 237, 159)
+    return page
+
+
+def test_highlighted_page_binarizes_and_keeps_highlight():
+    tool = _tool()
+    page = _highlighted_page()
+    result = tool["compute"](page, {})
+    assert result["params"]["apply_binarization"] == 1
+    assert any("highlighting preserved" in w.lower() for w in result["warnings"])
+
+    out = tool["apply"](page, result)
+    from pipeline.stages.binarize.auto_binarize import _HIGHLIGHT_RGB
+    band = out[100:160]
+    assert ((band == _HIGHLIGHT_RGB).all(axis=2)).mean() > 0.3  # yellow kept
+    assert (band == 0).all(axis=2).any()                        # text kept
+    outside = np.concatenate([out[:100].reshape(-1, 3),
+                              out[160:].reshape(-1, 3)])
+    assert set(np.unique(outside)) <= {0, 255}                  # rest is B&W
+
+
+def test_highlight_preservation_can_be_disabled():
+    tool = _tool()
+    page = _highlighted_page()
+    result = tool["compute"](page, {"preserve_highlights": False})
+    # Without preservation the highlight counts as colour: pass through
+    assert result["params"]["apply_binarization"] == 0
+    assert any("Colour" in w for w in result["warnings"])
+    assert tool["apply"](page, result) is page
+
+
 def test_manual_override_disables_binarization():
     tool = _tool()
     page = make_text_page(width=400, height=300, word_len=(40, 90))
