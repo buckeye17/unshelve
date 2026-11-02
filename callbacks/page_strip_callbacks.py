@@ -15,25 +15,53 @@ React TypeError crashes.
 """
 from __future__ import annotations
 
-from dash import callback, Output, Input
+from dash import callback, Output, Input, State
 from dash.exceptions import PreventUpdate
+
+_PROCESSING_PLACEHOLDER_ID = "strip-processing-placeholder"
+
+
+def _is_processing_placeholder(children) -> bool:
+    """True when the strip currently shows the batch-run placeholder
+    (children arrive serialised as component dicts)."""
+    try:
+        first = children[0] if isinstance(children, list) else children
+        return (first or {}).get("props", {}).get("id") == _PROCESSING_PLACEHOLDER_ID
+    except Exception:
+        return False
 
 
 @callback(
     Output("page-strip-scroll", "children"),
+    Output("loading-page-strip", "display"),
     Input("store-project",         "data"),
     Input("store-ui",              "data"),
     Input("store-pipeline-status", "data"),
     Input("store-loading",         "data"),   # flips False→True→False on load
+    State("page-strip-scroll",     "children"),
 )
-def cb_render_page_strip(project, ui, pipeline_status, loading):
+def cb_render_page_strip(project, ui, pipeline_status, loading, current):
     from dash import html
     from components.page_strip import make_page_card
 
     pages = (project or {}).get("pages", [])
     if not pages:
         return [html.Div("No pages loaded.", style={
-            "color": "var(--muted)", "fontSize": "11px", "padding": "10px"})]
+            "color": "var(--muted)", "fontSize": "11px", "padding": "10px"})], "auto"
+
+    # While a batch run is active the blocking progress modal covers the app:
+    # swap in a one-line placeholder ONCE, then freeze the strip entirely —
+    # PreventUpdate on later ticks, with the dcc.Loading spinner forced
+    # hidden so the in-flight poll requests cannot flash it either. When
+    # running flips False, the status change renders the full list once.
+    if (pipeline_status or {}).get("running"):
+        if _is_processing_placeholder(current):
+            raise PreventUpdate
+        return [html.Div(
+            f"⏳ Processing {len(pages)} pages…",
+            id=_PROCESSING_PLACEHOLDER_ID,
+            style={"color": "var(--muted)", "fontSize": "11px", "padding": "10px"},
+        )], "hide"
 
     # While thumbnails are being generated show a lightweight placeholder.
     # No dmc.Menu / portal components are created here, so React has nothing
@@ -42,16 +70,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
         return [html.Div(
             f"⏳ Generating previews for {len(pages)} pages…",
             style={"color": "var(--muted)", "fontSize": "11px", "padding": "10px"},
-        )]
-
-    # Same while a batch run is active: the blocking progress modal covers
-    # the app, and rebuilding hundreds of cards on every poll tick is wasted
-    # work. When running flips False, the final tick re-renders the full list.
-    if (pipeline_status or {}).get("running"):
-        return [html.Div(
-            f"⏳ Processing {len(pages)} pages…",
-            style={"color": "var(--muted)", "fontSize": "11px", "padding": "10px"},
-        )]
+        )], "auto"
 
     # store-loading just became False — all thumbnails are on disk.
     # Build the full card list exactly once.
@@ -104,4 +123,4 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
             page_number_label=pn_label,
         ))
 
-    return cards
+    return cards, "auto"
