@@ -71,20 +71,34 @@ _MAX_PAGE_ASPECT = 0.85
 
 # Blank-page detection. Printed ink is far darker than paper (~170+ grey
 # levels on the sample library), while the show-through and edge shadows
-# that survive filtering on a blank page are not (~50-60). A tiny box whose
-# interior is mostly far darker than paper (a sliver inside the scanner-bed
-# band) is equally implausible as content. Only a scan that is mostly
-# paper-bright can be blank at all: covers (light text on dark art, where
-# no dark-ink box exists either) must never take this path, since the
-# paper-edge walk has no paper to find on them.
+# that survive filtering on a blank page are not (~50-60). Show-through can
+# occasionally beat that delta on thin paper, but it is always *blurred* by
+# the paper, so a content box whose interior holds almost no sharp-gradient
+# pixels is show-through, not print. A tiny box whose interior is mostly far
+# darker than paper (a sliver inside the scanner-bed band) is equally
+# implausible as content. Only a scan that is mostly paper-bright can be
+# blank at all: covers (light text on dark art, where no dark-ink box
+# exists either) must never take this path, since the paper-edge walk has
+# no paper to find on them.
 _MIN_INK_DELTA = 90
+_MIN_BOX_SHARP = 0.01   # sharp-pixel fraction inside the content box
 _BLANK_CONFIDENCE = 0.5
 _BLANK_BRIGHT_LEVEL = 170
 _BLANK_BRIGHT_FRAC = 0.6
+# A content box confined entirely to this outer fraction of the scan on one
+# side is a page-stack edge or holding finger, never a text block (real
+# content starts near the margin but extends inward).
+_BORDER_BAND_FRAC = 0.15
 
 
 def _is_paperish(gray: np.ndarray) -> bool:
     return float((gray > _BLANK_BRIGHT_LEVEL).mean()) >= _BLANK_BRIGHT_FRAC
+
+
+def _in_border_band(box: list[int], w: int, h: int) -> bool:
+    l, t, r, b = box
+    return (r <= _BORDER_BAND_FRAC * w or l >= (1 - _BORDER_BAND_FRAC) * w
+            or b <= _BORDER_BAND_FRAC * h or t >= (1 - _BORDER_BAND_FRAC) * h)
 
 
 def _first_edge(frac: np.ndarray) -> int | None:
@@ -323,14 +337,17 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     area_ratio = ((box[2] - box[0]) * (box[3] - box[1])) / float(h * w)
 
     # Blank-page guard: when the surviving "ink" is barely darker than paper
-    # it is show-through or shadow, not print; a tiny box whose interior is
-    # mostly non-paper sits in the scanner-bed band or gutter, not on text.
+    # or carries no sharp edges, it is show-through or shadow, not print
+    # (dark slivers inside the scanner-bed band or gutter are blurry too,
+    # so the sharpness test covers them); a box confined to the border band
+    # is a page-stack edge or finger whatever it looks like.
+    from pipeline.book.blank_pages import central_sharp_fraction
     paper = float(np.percentile(gray, 75))
     ink_delta = paper - float(np.median(gray[ys, xs]))
-    region_delta = paper - float(np.median(gray[box[1]:box[3], box[0]:box[2]]))
+    box_sharp = central_sharp_fraction(gray[box[1]:box[3], box[0]:box[2]])
     if _is_paperish(gray) and \
-            (ink_delta < _MIN_INK_DELTA or
-             (area_ratio < 0.05 and region_delta > _MIN_INK_DELTA)):
+            (ink_delta < _MIN_INK_DELTA or box_sharp < _MIN_BOX_SHARP or
+             _in_border_band(box, w, h)):
         return _blank_page_result(
             gray, warnings,
             "No printed content found (blank page or scan artefacts); "

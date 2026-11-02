@@ -88,6 +88,9 @@ class ImageCache:
     def page_number_path(self, filename: str) -> Path:
         return self.cache_dir / (Path(filename).stem + "_pagenum.json")
 
+    def blank_path(self, filename: str) -> Path:
+        return self.cache_dir / (Path(filename).stem + "_blank.json")
+
     # ── Save / load ───────────────────────────────────────────────────────────
 
     def save_image(self, path: Path, image: np.ndarray) -> None:
@@ -133,6 +136,18 @@ class ImageCache:
         if not p.exists():
             return None
         return json.loads(p.read_text(encoding="utf-8"))
+
+    def save_blank(self, filename: str, data: dict) -> None:
+        self.blank_path(filename).write_text(json.dumps(data), encoding="utf-8")
+
+    def load_blank(self, filename: str) -> Optional[dict]:
+        p = self.blank_path(filename)
+        if not p.exists():
+            return None
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            return None
 
     # ── Convenience ──────────────────────────────────────────────────────────
 

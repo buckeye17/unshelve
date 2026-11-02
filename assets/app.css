@@ -196,6 +196,16 @@ html, body {
   white-space: nowrap;
 }
 
+/* Blank-page marker: "blank" (user-confirmed) or "blank?" (detected) */
+.page-card-blank {
+  font-size: 10px;
+  font-style: italic;
+  color: var(--warning, #c9a227);
+  margin-left: auto;
+  margin-right: 6px;
+  white-space: nowrap;
+}
+
 .page-card-status {
   width: 8px;
   height: 8px;

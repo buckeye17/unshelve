@@ -1,0 +1,10 @@
+{
+  "_comment": "Ground truth for blank-page detection over tests/test_images/. Keys are <book-slug>/<filename>; true = physically blank page (show-through, stains, fingers and scanner shadows do not count as content). Every test image not listed here is content. Hand-labeled 2026-11-02 from full-resolution review. The four calvinism blanks were added from the full book deliberately (a fist in frame, border junk, strong show-through); re-running tests/sample_library_scans.py removes them.",
+  "elect-in-the-son/image00773.jpg": true,
+  "elect-in-the-son/image00905.jpg": true,
+  "justification-of-god-the/image01024.jpg": true,
+  "calvinism-a-biblical-and-theological-critique/image00852.jpg": true,
+  "calvinism-a-biblical-and-theological-critique/image00986.jpg": true,
+  "calvinism-a-biblical-and-theological-critique/image01164.jpg": true,
+  "calvinism-a-biblical-and-theological-critique/image01336.jpg": true
+}

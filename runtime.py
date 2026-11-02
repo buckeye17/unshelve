@@ -64,7 +64,9 @@ _pipeline_state: dict = {
     "running": False, "scope": None, "total": 0, "done": 0,
     "errors": [], "pending_results": [],
     "phase": "pages", "verify_done": 0, "verify_total": 0,
+    "blank_done": 0, "blank_total": 0,
     "pending_page_numbers": None,
+    "pending_blank_pages": None,
     "stages": [], "stage_done": {},
 }
 _pipeline_state_lock = threading.Lock()
@@ -94,7 +96,9 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
             running=True, scope=scope, total=total, done=0,
             errors=[], pending_results=[],
             phase="pages", verify_done=0, verify_total=0,
+            blank_done=0, blank_total=0,
             pending_page_numbers=None,
+            pending_blank_pages=None,
             stages=stages, stage_done={},
         )
 
@@ -111,11 +115,12 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
     t.start()
 
 
-def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
+def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None, list[dict] | None]:
     """Drain the progress queue into the server-side state and return
-    (progress snapshot, new page_done messages, page-number entries — set
-    when the verification pass finishes, and repeated on every later poll
-    of the run: the client marks them applied in its own store).
+    (progress snapshot, new page_done messages, page-number entries,
+    blank-page entries — the last two set when their book pass finishes,
+    and repeated on every later poll of the run: the client marks them
+    applied in its own store).
 
     The snapshot carries absolute values, so applying it client-side is
     idempotent — overlapping poll requests or a lost HTTP response cannot
@@ -143,6 +148,18 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
                 stage = msg.get("stage")
                 _pipeline_state["stage_done"][stage] = \
                     _pipeline_state["stage_done"].get(stage, 0) + 1
+            elif msg_type == "blank_start":
+                _pipeline_state["phase"] = "blanks"
+                _pipeline_state["blank_total"] = msg.get("total", 0)
+                _pipeline_state["blank_done"] = 0
+            elif msg_type == "blank_progress":
+                _pipeline_state["blank_done"] = msg.get("done", 0)
+            elif msg_type == "blank_pages":
+                _pipeline_state["pending_blank_pages"] = msg.get("results")
+            elif msg_type == "blank_error":
+                _pipeline_state["errors"].append(
+                    f"Blank-page detection failed: {msg.get('error')}"
+                )
             elif msg_type == "verify_start":
                 _pipeline_state["phase"] = "verifying"
                 _pipeline_state["verify_total"] = msg.get("total", 0)
@@ -164,10 +181,11 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
 
         results = _pipeline_state["pending_results"]
         _pipeline_state["pending_results"] = []
-        # NOT popped: the page-number payload is re-reported on every poll
-        # until a callback acknowledges applying it (its carrying HTTP
-        # response can be aborted mid-flight, like any other tick).
+        # NOT popped: the page-number and blank-page payloads are re-reported
+        # on every poll until a callback acknowledges applying them (their
+        # carrying HTTP response can be aborted mid-flight, like any tick).
         page_numbers = _pipeline_state["pending_page_numbers"]
+        blank_pages = _pipeline_state["pending_blank_pages"]
         snapshot = {
             "running": _pipeline_state["running"],
             "scope": _pipeline_state["scope"],
@@ -177,7 +195,9 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
             "phase": _pipeline_state["phase"],
             "verify_done": _pipeline_state["verify_done"],
             "verify_total": _pipeline_state["verify_total"],
+            "blank_done": _pipeline_state["blank_done"],
+            "blank_total": _pipeline_state["blank_total"],
             "stages": list(_pipeline_state["stages"]),
             "stage_done": dict(_pipeline_state["stage_done"]),
         }
-    return snapshot, results, page_numbers
+    return snapshot, results, page_numbers, blank_pages

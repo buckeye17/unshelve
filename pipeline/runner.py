@@ -296,6 +296,7 @@ def process_all(
                         "error": str(exc),
                     })
 
+        _detect_blank_pages(input_dir, all_pages or pages, progress_queue)
         _verify_page_numbers(input_dir, all_pages or pages, progress_queue)
     finally:
         progress_queue.put({"type": "done"})
@@ -315,6 +316,38 @@ def _get_verify_executor():
         import concurrent.futures
         _verify_executor = concurrent.futures.ProcessPoolExecutor(max_workers=1)
     return _verify_executor
+
+
+def _blank_worker(input_dir_str: str, pages: list[dict],
+                  progress_queue=None) -> list[dict]:
+    """Top-level worker (picklable for spawn): detect blank pages over the
+    raw scans, reporting per-page progress on *progress_queue* if given."""
+    from pipeline.book.blank_pages import blank_entries
+    progress = None
+    if progress_queue is not None:
+        progress = lambda k: progress_queue.put(
+            {"type": "blank_progress", "done": k})
+    return blank_entries(input_dir_str, pages, progress=progress)
+
+
+def compute_blank_pages(input_dir, pages: list[dict],
+                        progress_queue=None) -> list[dict]:
+    """Detect (cached) blank pages in the verify worker process; blocks
+    until done. See pipeline.book.blank_pages."""
+    future = _get_verify_executor().submit(
+        _blank_worker, str(input_dir), pages, progress_queue)
+    return future.result()
+
+
+def _detect_blank_pages(input_dir: Path, pages: list[dict], progress_queue) -> None:
+    """Book pass: flag pages that look physically blank (cached per page).
+    The batch thread blocks on the worker process."""
+    try:
+        progress_queue.put({"type": "blank_start", "total": len(pages)})
+        entries = compute_blank_pages(input_dir, pages, progress_queue)
+        progress_queue.put({"type": "blank_pages", "results": entries})
+    except Exception as exc:
+        progress_queue.put({"type": "blank_error", "error": str(exc)})
 
 
 def _page_number_worker(input_dir_str: str, pages: list[dict],

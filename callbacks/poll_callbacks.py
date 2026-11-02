@@ -43,7 +43,7 @@ def cb_poll_pipeline(n_intervals, status, project):
         raise PreventUpdate
 
     from runtime import poll_pipeline
-    snapshot, results, page_numbers = poll_pipeline()
+    snapshot, results, page_numbers, blank_pages = poll_pipeline()
 
     pages = project.get("pages", [])
     proj_patch = Patch()
@@ -63,6 +63,26 @@ def cb_poll_pipeline(n_intervals, status, project):
             }
 
     toast = no_update
+    if blank_pages and status.get("blank_pages_applied", False):
+        blank_pages = None    # already in the store; don't re-patch or re-toast
+    if blank_pages:
+        from callbacks.project_callbacks import _toast
+        by_index = {p["index"]: i for i, p in enumerate(pages)}
+        n_detected = 0
+        for entry in blank_pages:
+            list_idx = by_index.get(entry["index"])
+            if list_idx is None:
+                continue
+            proj_patch["pages"][list_idx]["detected_blank"] = entry.get("detected_blank")
+            proj_patch["pages"][list_idx]["blank_confidence"] = entry.get("confidence")
+            if entry.get("detected_blank") and not pages[list_idx].get("is_blank"):
+                n_detected += 1
+        if n_detected:
+            toast = _toast(
+                f"{n_detected} page(s) look blank — review them in the page "
+                f"strip and accept with the Blank button in the editor.",
+                "warning")
+
     pn_applied = status.get("page_numbers_applied", False)
     if page_numbers and pn_applied:
         page_numbers = None   # already in the store; don't re-patch or re-toast
@@ -95,9 +115,11 @@ def cb_poll_pipeline(n_intervals, status, project):
         or snapshot["errors"] != status.get("errors", [])
         or snapshot["phase"] != status.get("phase", "pages")
         or snapshot["verify_done"] != status.get("verify_done", 0)
+        or snapshot["blank_done"] != status.get("blank_done", 0)
         or snapshot["stage_done"] != status.get("stage_done", {})
     )
-    if not results and not status_changed and page_numbers is None:
+    if not results and not status_changed and page_numbers is None \
+            and blank_pages is None:
         raise PreventUpdate
 
     status_patch = Patch()
@@ -108,8 +130,12 @@ def cb_poll_pipeline(n_intervals, status, project):
     status_patch["phase"] = snapshot["phase"]
     status_patch["verify_done"] = snapshot["verify_done"]
     status_patch["verify_total"] = snapshot["verify_total"]
+    status_patch["blank_done"] = snapshot["blank_done"]
+    status_patch["blank_total"] = snapshot["blank_total"]
     status_patch["stages"] = snapshot["stages"]
     status_patch["stage_done"] = snapshot["stage_done"]
+    if blank_pages:
+        status_patch["blank_pages_applied"] = True
     if page_numbers:
         # Acknowledge delivery: runtime re-reports the payload every poll
         # until a tick that applied it lands (responses can be aborted).
@@ -153,9 +179,13 @@ def cb_render_progress_modal(status):
     prog = ps.get("progress", {})
     done = prog.get("done", 0)
     total = prog.get("total", 0)
-    verifying = ps.get("phase") == "verifying"
+    phase = ps.get("phase", "pages")
+    verifying = phase == "verifying"
+    blanks = phase == "blanks"
     v_done = ps.get("verify_done", 0)
     v_total = ps.get("verify_total", 0)
+    b_done = ps.get("blank_done", 0)
+    b_total = ps.get("blank_total", 0)
 
     stages = ps.get("stages") or []
     stage_done = ps.get("stage_done") or {}
@@ -164,12 +194,16 @@ def cb_render_progress_modal(status):
         pct = (stage_done.get(s, 0) / total * 100) if total else 0
         bars.append(_progress_row(
             STAGE_DISPLAY_NAMES.get(s, s.title()), pct,
-            active=not verifying and 0 < pct < 100))
+            active=phase == "pages" and 0 < pct < 100))
+    b_pct = (b_done / b_total * 100) if b_total else 0
+    bars.append(_progress_row("Blank pages", b_pct, active=blanks))
     v_pct = (v_done / v_total * 100) if v_total else 0
     bars.append(_progress_row("Page numbers", v_pct, active=verifying))
 
     if verifying:
         label = f"Verifying page numbers: {v_done} / {v_total} pages"
+    elif blanks:
+        label = f"Detecting blank pages: {b_done} / {b_total} pages"
     else:
         label = f"Processing: {done} / {total} pages"
 
@@ -200,6 +234,9 @@ def cb_render_status_bar(pipeline_status, project, loading, _thumb_tick):
     if ps.get("running") and ps.get("phase") == "verifying":
         pipeline_txt = (f"Verifying page numbers: "
                         f"{ps.get('verify_done', 0)}/{ps.get('verify_total', 0)}")
+    elif ps.get("running") and ps.get("phase") == "blanks":
+        pipeline_txt = (f"Detecting blank pages: "
+                        f"{ps.get('blank_done', 0)}/{ps.get('blank_total', 0)}")
     elif ps.get("running"):
         prog = ps.get("progress", {})
         done = prog.get("done", 0)

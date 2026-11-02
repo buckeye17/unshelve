@@ -45,6 +45,10 @@ class Page(BaseModel):
     transforms: PageTransforms = Field(default_factory=PageTransforms)
     ocr: OcrEntry = Field(default_factory=OcrEntry)
     is_blank: bool = False
+    # Automatic blank-page suggestion (book pass); the user accepts it into
+    # is_blank or ignores it. None = not analysed yet.
+    detected_blank: Optional[bool] = None
+    blank_confidence: Optional[float] = None
     page_number: Optional[PageNumberEntry] = None
 
 

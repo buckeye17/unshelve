@@ -150,6 +150,7 @@ app.layout = dmc.MantineProvider(
 # Must be imported AFTER app is created so @callback registers to this app.
 import callbacks.project_callbacks     # noqa: E402, F401
 import callbacks.page_callbacks        # noqa: E402, F401
+import callbacks.blank_callbacks       # noqa: E402, F401
 import callbacks.page_strip_callbacks  # noqa: E402, F401
 import callbacks.editor_callbacks      # noqa: E402, F401
 import callbacks.pipeline_callbacks    # noqa: E402, F401

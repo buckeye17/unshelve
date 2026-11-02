@@ -18,6 +18,20 @@ def build_editor_layout() -> html.Div:
             # Step-through badge (hidden when not in step-through mode)
             html.Span("", id="step-through-badge", className="view-badge",
                       style={"display": "none"}),
+
+            html.Div(style={"flex": "1"}),
+
+            # Blank-page controls: per-page manual flag toggle, and a bulk
+            # accept for the book pass's detected blanks (shown only when
+            # unaccepted detections exist).
+            html.Button("Accept blanks", id="btn-accept-blanks",
+                        className="btn btn-sm", n_clicks=0,
+                        style={"display": "none"}),
+            html.Button("◻ Blank", id="btn-toggle-blank",
+                        className="btn btn-sm", n_clicks=0,
+                        title="Mark/unmark this page as a blank page "
+                              "(blank pages are skipped by processing and "
+                              "exported as clean empty pages)"),
         ], className="editor-toolbar"),
 
         # ── Image area (Plotly figure — native zoom/pan via modebar) ─────────

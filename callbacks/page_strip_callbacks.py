@@ -94,6 +94,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
             # regenerated from a new processed result.
             v = abs(hash(str(transforms))) % 1_000_000
             thumb_src = f"/thumb/{filename}?v={v}"
+        detected_blank = bool(page.get("detected_blank")) and not is_blank
         if is_blank:
             status = "pending"
         elif transforms:
@@ -111,7 +112,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
                 else str(pn["number"])
             pn_label = f"({num_txt})" if pn.get("status") == "inferred" \
                 else f"#{num_txt}"
-        if pn.get("status") == "suspect" and status == "done":
+        if (pn.get("status") == "suspect" or detected_blank) and status == "done":
             status = "warning"
 
         cards.append(make_page_card(
@@ -121,6 +122,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
             status=status,
             selected=(i == sel),
             page_number_label=pn_label,
+            blank_label="blank" if is_blank else ("blank?" if detected_blank else None),
         ))
 
     return cards, "auto"
