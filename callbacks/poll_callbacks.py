@@ -25,6 +25,7 @@ def cb_toggle_pipeline_interval(status):
 @callback(
     Output("store-project",        "data", allow_duplicate=True),
     Output("store-pipeline-status","data", allow_duplicate=True),
+    Output("notify-area",          "children", allow_duplicate=True),
     Input("interval-pipeline", "n_intervals"),
     State("store-pipeline-status", "data"),
     State("store-project",         "data"),
@@ -42,13 +43,13 @@ def cb_poll_pipeline(n_intervals, status, project):
         raise PreventUpdate
 
     from runtime import poll_pipeline
-    snapshot, results = poll_pipeline()
+    snapshot, results, page_numbers = poll_pipeline()
 
+    pages = project.get("pages", [])
     proj_patch = Patch()
     for msg in results:
         page_index = msg["page_index"]
         transforms = msg.get("transforms", {})
-        pages = project.get("pages", [])
         list_idx = next((i for i, p in enumerate(pages) if p["index"] == page_index), None)
         if list_idx is None:
             continue
@@ -61,14 +62,38 @@ def cb_poll_pipeline(n_intervals, status, project):
                 "manual_override": result.get("manual_override", False),
             }
 
+    toast = no_update
+    if page_numbers:
+        from callbacks.project_callbacks import _toast
+        by_index = {p["index"]: i for i, p in enumerate(pages)}
+        counts = {"verified": 0, "inferred": 0, "suspect": 0, "unknown": 0}
+        for entry in page_numbers:
+            list_idx = by_index.get(entry["index"])
+            if list_idx is None:
+                continue
+            proj_patch["pages"][list_idx]["page_number"] = {
+                "number": entry.get("number"), "kind": entry.get("kind"),
+                "confidence": entry.get("confidence"),
+                "status": entry.get("status", "unknown"),
+            }
+            counts[entry.get("status", "unknown")] = \
+                counts.get(entry.get("status", "unknown"), 0) + 1
+        kind = "warning" if counts["suspect"] else "success"
+        toast = _toast(
+            f"Page numbers: {counts['verified']} verified, "
+            f"{counts['inferred']} inferred, {counts['suspect']} suspect, "
+            f"{counts['unknown']} unknown", kind)
+
     prog = status.get("progress", {})
     status_changed = (
         snapshot["done"] != prog.get("done", 0)
         or snapshot["total"] != prog.get("total", 0)
         or snapshot["running"] != status.get("running")
         or snapshot["errors"] != status.get("errors", [])
+        or snapshot["phase"] != status.get("phase", "pages")
+        or snapshot["verify_done"] != status.get("verify_done", 0)
     )
-    if not results and not status_changed:
+    if not results and not status_changed and page_numbers is None:
         raise PreventUpdate
 
     status_patch = Patch()
@@ -76,8 +101,11 @@ def cb_poll_pipeline(n_intervals, status, project):
     status_patch["progress"]["total"] = snapshot["total"]
     status_patch["running"] = snapshot["running"]
     status_patch["errors"] = snapshot["errors"]
+    status_patch["phase"] = snapshot["phase"]
+    status_patch["verify_done"] = snapshot["verify_done"]
+    status_patch["verify_total"] = snapshot["verify_total"]
 
-    return proj_patch, status_patch
+    return proj_patch, status_patch, toast
 
 
 # ── Pipeline progress modal (rendering callback — no prevent_initial_call) ────
@@ -101,6 +129,14 @@ def cb_render_progress_modal(status):
     done = prog.get("done", 0)
     total = prog.get("total", 0)
     pct = (done / total * 100) if total else 0
+
+    if ps.get("phase") == "verifying":
+        v_done = ps.get("verify_done", 0)
+        v_total = ps.get("verify_total", 0)
+        pct = (v_done / v_total * 100) if v_total else 0
+        label = f"Verifying page numbers: {v_done} / {v_total} pages"
+        errors = ps.get("errors") or []
+        return True, pct, label, f"{len(errors)} page(s) failed" if errors else ""
 
     stage = ps.get("stage") or ""
     scope = (ps.get("scope") or "").replace("_", " ")
@@ -132,7 +168,10 @@ def cb_render_status_bar(pipeline_status, project, loading, _thumb_tick):
     # Pipeline status — check _thumb_done directly so every interval tick
     # reflects the real server-side state (store-loading alone isn't enough
     # because Dash may skip re-firing when the value doesn't change).
-    if ps.get("running"):
+    if ps.get("running") and ps.get("phase") == "verifying":
+        pipeline_txt = (f"Verifying page numbers: "
+                        f"{ps.get('verify_done', 0)}/{ps.get('verify_total', 0)}")
+    elif ps.get("running"):
         prog = ps.get("progress", {})
         done = prog.get("done", 0)
         total = prog.get("total", 0)

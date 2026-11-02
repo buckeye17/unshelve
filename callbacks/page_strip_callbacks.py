@@ -80,6 +80,19 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
         else:
             status = "pending"
 
+        # Page-number verification: suspect pages get the warning dot; the
+        # detected (or inferred, in parens) printed number joins the footer.
+        pn = page.get("page_number") or {}
+        pn_label = None
+        if pn.get("number") is not None:
+            from pipeline.book.page_numbers import int_to_roman
+            num_txt = int_to_roman(pn["number"]) if pn.get("kind") == "roman" \
+                else str(pn["number"])
+            pn_label = f"({num_txt})" if pn.get("status") == "inferred" \
+                else f"#{num_txt}"
+        if pn.get("status") == "suspect" and status == "done":
+            status = "warning"
+
         cards.append(make_page_card(
             page_index=page.get("index", i),
             page_num=i + 1,
@@ -87,6 +100,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
             status=status,
             selected=(i == sel),
             is_processing=running and i >= done_count,
+            page_number_label=pn_label,
         ))
 
     return cards

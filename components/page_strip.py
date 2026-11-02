@@ -38,6 +38,7 @@ def make_page_card(
     status: str = "pending",
     selected: bool = False,
     is_processing: bool = False,
+    page_number_label: str | None = None,
 ) -> html.Div:
     """Build a single page thumbnail card.
 
@@ -47,6 +48,8 @@ def make_page_card(
     surfaced from the editor panel instead.
 
     status ∈ 'pending' | 'done' | 'processing' | 'warning' | 'error'
+    *page_number_label* is the detected printed page number, e.g. "#214",
+    "#xii", or "(215)" for an inferred one.
     """
     sel_class    = " selected" if selected else ""
     status_class = f"page-card-status {status}"
@@ -87,6 +90,7 @@ def make_page_card(
             placeholder,
             html.Div([
                 html.Span(f"p.{page_num}", className="page-card-num"),
+                html.Span(page_number_label or "", className="page-card-pagenum"),
                 status_indicator,
             ], className="page-card-footer"),
         ],

@@ -96,6 +96,8 @@ def fake_queue(monkeypatch):
         runtime._pipeline_state.update(
             running=True, scope="full_pipeline_all_pages",
             total=8, done=0, errors=[], pending_results=[],
+            phase="pages", verify_done=0, verify_total=0,
+            pending_page_numbers=None,
         )
     return q
 
@@ -107,7 +109,7 @@ def test_poll_pipeline_reports_absolute_progress(fake_queue):
     for i in range(3):
         fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
 
-    snapshot, results = runtime.poll_pipeline()
+    snapshot, results, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 3 and snapshot["running"] is True
     assert [r["page_index"] for r in results] == [0, 1, 2]
 
@@ -115,26 +117,60 @@ def test_poll_pipeline_reports_absolute_progress(fake_queue):
         fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
     fake_queue.put({"type": "done"})
 
-    snapshot, results = runtime.poll_pipeline()
+    snapshot, results, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 8 and snapshot["running"] is False
     assert len(results) == 5
 
     # Idempotent: a poll after a lost HTTP response re-reports the same truth
     # (this is what un-sticks a client whose previous update never arrived).
-    snapshot, results = runtime.poll_pipeline()
+    snapshot, results, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 8 and snapshot["running"] is False
     assert results == []          # page results are delivered exactly once
 
 
-def test_poll_pipeline_counts_errors_and_ends_on_count(fake_queue):
+def test_poll_pipeline_counts_errors_and_stays_running_for_verify(fake_queue):
     import runtime
 
     for i in range(7):
         fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
     fake_queue.put({"type": "page_error", "page_index": 7, "error": "boom"})
-    # No "done" message — completion must still be detected by count.
 
-    snapshot, _ = runtime.poll_pipeline()
+    # All pages are counted, but the run only ends on "done" (which the
+    # runner guarantees via try/finally) — the page-number verification
+    # phase still runs after the last page.
+    snapshot, _, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 8
-    assert snapshot["running"] is False
+    assert snapshot["running"] is True
     assert snapshot["errors"] == ["Page 7: boom"]
+
+    fake_queue.put({"type": "done"})
+    snapshot, _, _ = runtime.poll_pipeline()
+    assert snapshot["running"] is False
+
+
+def test_poll_pipeline_verify_phase_and_page_numbers(fake_queue):
+    import runtime
+
+    for i in range(8):
+        fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
+    fake_queue.put({"type": "verify_start", "total": 8})
+    fake_queue.put({"type": "verify_progress", "done": 5})
+
+    snapshot, _, page_numbers = runtime.poll_pipeline()
+    assert snapshot["running"] is True
+    assert snapshot["phase"] == "verifying"
+    assert snapshot["verify_done"] == 5 and snapshot["verify_total"] == 8
+    assert page_numbers is None
+
+    entries = [{"index": i, "number": i + 1, "kind": "arabic",
+                "confidence": 0.9, "status": "verified"} for i in range(8)]
+    fake_queue.put({"type": "page_numbers", "results": entries})
+    fake_queue.put({"type": "done"})
+
+    snapshot, _, page_numbers = runtime.poll_pipeline()
+    assert snapshot["running"] is False
+    assert page_numbers == entries
+
+    # Delivered exactly once
+    _, _, page_numbers = runtime.poll_pipeline()
+    assert page_numbers is None

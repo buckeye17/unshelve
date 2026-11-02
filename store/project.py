@@ -29,12 +29,22 @@ class OcrEntry(BaseModel):
     result_cache_file: Optional[str] = None
 
 
+class PageNumberEntry(BaseModel):
+    """Detected printed page number and its continuity-check status
+    (verified | inferred | suspect | unknown)."""
+    number: Optional[int] = None
+    kind: Optional[str] = None            # "arabic" | "roman"
+    confidence: Optional[float] = None
+    status: str = "unknown"
+
+
 class Page(BaseModel):
     index: int
     filename: str
     transforms: PageTransforms = Field(default_factory=PageTransforms)
     ocr: OcrEntry = Field(default_factory=OcrEntry)
     is_blank: bool = False
+    page_number: Optional[PageNumberEntry] = None
 
 
 class StageConfig(BaseModel):

@@ -85,6 +85,9 @@ class ImageCache:
     def ocr_path(self, filename: str) -> Path:
         return self.cache_dir / (Path(filename).stem + "_ocr.json")
 
+    def page_number_path(self, filename: str) -> Path:
+        return self.cache_dir / (Path(filename).stem + "_pagenum.json")
+
     # ── Save / load ───────────────────────────────────────────────────────────
 
     def save_image(self, path: Path, image: np.ndarray) -> None:
@@ -118,6 +121,15 @@ class ImageCache:
 
     def load_ocr(self, filename: str) -> Optional[dict]:
         p = self.ocr_path(filename)
+        if not p.exists():
+            return None
+        return json.loads(p.read_text(encoding="utf-8"))
+
+    def save_page_number(self, filename: str, data: dict) -> None:
+        self.page_number_path(filename).write_text(json.dumps(data), encoding="utf-8")
+
+    def load_page_number(self, filename: str) -> Optional[dict]:
+        p = self.page_number_path(filename)
         if not p.exists():
             return None
         return json.loads(p.read_text(encoding="utf-8"))

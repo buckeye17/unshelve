@@ -219,8 +219,15 @@ def process_all(
     stage_configs: list[dict],
     progress_queue,  # multiprocessing.Queue
     scope: str = "full_pipeline_all_pages",
+    all_pages: list[dict] | None = None,
 ) -> None:
-    """Submit all pages to a ProcessPoolExecutor and report progress via queue."""
+    """Submit all pages to a ProcessPoolExecutor and report progress via queue.
+
+    *all_pages* is the whole book in scan order; it defaults to the batch's
+    own pages but differs when the batch covers a subset (auto-process on
+    open).  The page-number verification pass always runs over the whole
+    book, reading cached crops, after the per-page work.
+    """
     import concurrent.futures
 
     input_dir = Path(project["input_dir"])
@@ -242,18 +249,38 @@ def process_all(
     total = len(args_list)
     progress_queue.put({"type": "start", "total": total, "scope": scope})
 
-    with concurrent.futures.ProcessPoolExecutor() as executor:
-        futures = {executor.submit(_worker, args): args[0] for args in args_list}
-        for future in concurrent.futures.as_completed(futures):
-            page_index = futures[future]
-            try:
-                result = future.result()
-                progress_queue.put({"type": "page_done", **result})
-            except Exception as exc:
-                progress_queue.put({
-                    "type": "page_error",
-                    "page_index": page_index,
-                    "error": str(exc),
-                })
+    try:
+        with concurrent.futures.ProcessPoolExecutor() as executor:
+            futures = {executor.submit(_worker, args): args[0] for args in args_list}
+            for future in concurrent.futures.as_completed(futures):
+                page_index = futures[future]
+                try:
+                    result = future.result()
+                    progress_queue.put({"type": "page_done", **result})
+                except Exception as exc:
+                    progress_queue.put({
+                        "type": "page_error",
+                        "page_index": page_index,
+                        "error": str(exc),
+                    })
 
-    progress_queue.put({"type": "done"})
+        _verify_page_numbers(input_dir, all_pages or pages, progress_queue)
+    finally:
+        progress_queue.put({"type": "done"})
+
+
+def _verify_page_numbers(input_dir: Path, pages: list[dict], progress_queue) -> None:
+    """Book pass: detect printed page numbers (cached per page) and check the
+    sequence's continuity. Runs in the batch's background thread with a
+    single OCR reader."""
+    try:
+        from pipeline.book.page_numbers import page_number_entries
+        progress_queue.put({"type": "verify_start", "total": len(pages)})
+        entries = page_number_entries(
+            input_dir, pages,
+            progress=lambda k: progress_queue.put(
+                {"type": "verify_progress", "done": k}),
+        )
+        progress_queue.put({"type": "page_numbers", "results": entries})
+    except Exception as exc:
+        progress_queue.put({"type": "verify_error", "error": str(exc)})

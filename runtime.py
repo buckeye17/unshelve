@@ -63,13 +63,20 @@ def poll_export() -> dict:
 _pipeline_state: dict = {
     "running": False, "scope": None, "total": 0, "done": 0,
     "errors": [], "pending_results": [],
+    "phase": "pages", "verify_done": 0, "verify_total": 0,
+    "pending_page_numbers": None,
 }
 _pipeline_state_lock = threading.Lock()
 
 
 def submit_pipeline(project: dict, stage_configs: list[dict],
-                    scope: str = "full_pipeline_all_pages") -> None:
-    """Submit a pipeline batch run to a background process via thread."""
+                    scope: str = "full_pipeline_all_pages",
+                    all_pages: list[dict] | None = None) -> None:
+    """Submit a pipeline batch run to a background process via thread.
+
+    *all_pages* is the whole book in scan order for the page-number
+    verification pass; defaults to the batch's own pages.
+    """
     q = get_pipeline_queue()
     # Drain old messages
     while not q.empty():
@@ -83,19 +90,27 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
         _pipeline_state.update(
             running=True, scope=scope, total=total, done=0,
             errors=[], pending_results=[],
+            phase="pages", verify_done=0, verify_total=0,
+            pending_page_numbers=None,
         )
 
     def _run():
-        from pipeline.runner import process_all
-        process_all(project, stage_configs, q, scope=scope)
+        try:
+            from pipeline.runner import process_all
+            process_all(project, stage_configs, q, scope=scope,
+                        all_pages=all_pages)
+        except Exception as exc:
+            q.put({"type": "page_error", "page_index": -1, "error": str(exc)})
+            q.put({"type": "done"})
 
     t = threading.Thread(target=_run, daemon=True)
     t.start()
 
 
-def poll_pipeline() -> tuple[dict, list[dict]]:
+def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None]:
     """Drain the progress queue into the server-side state and return
-    (progress snapshot, new page_done messages since the last poll).
+    (progress snapshot, new page_done messages, page-number entries — once,
+    when the verification pass finishes).
 
     The snapshot carries absolute values, so applying it client-side is
     idempotent — overlapping poll requests or a lost HTTP response cannot
@@ -119,20 +134,37 @@ def poll_pipeline() -> tuple[dict, list[dict]]:
                 _pipeline_state["errors"].append(
                     f"Page {msg.get('page_index')}: {msg.get('error', 'unknown error')}"
                 )
+            elif msg_type == "verify_start":
+                _pipeline_state["phase"] = "verifying"
+                _pipeline_state["verify_total"] = msg.get("total", 0)
+                _pipeline_state["verify_done"] = 0
+            elif msg_type == "verify_progress":
+                _pipeline_state["verify_done"] = msg.get("done", 0)
+            elif msg_type == "page_numbers":
+                _pipeline_state["pending_page_numbers"] = msg.get("results")
+            elif msg_type == "verify_error":
+                _pipeline_state["errors"].append(
+                    f"Page-number verification failed: {msg.get('error')}"
+                )
             elif msg_type == "done":
                 _pipeline_state["running"] = False
 
-        # Count completion also ends the run, in case "done" is never seen.
-        if _pipeline_state["total"] and _pipeline_state["done"] >= _pipeline_state["total"]:
-            _pipeline_state["running"] = False
+        # The runner always sends "done" (its finally clause), after the
+        # verification pass; page-count completion alone must NOT end the
+        # run, or the UI would drop the verifying phase.
 
         results = _pipeline_state["pending_results"]
         _pipeline_state["pending_results"] = []
+        page_numbers = _pipeline_state["pending_page_numbers"]
+        _pipeline_state["pending_page_numbers"] = None
         snapshot = {
             "running": _pipeline_state["running"],
             "scope": _pipeline_state["scope"],
             "done": _pipeline_state["done"],
             "total": _pipeline_state["total"],
             "errors": list(_pipeline_state["errors"]),
+            "phase": _pipeline_state["phase"],
+            "verify_done": _pipeline_state["verify_done"],
+            "verify_total": _pipeline_state["verify_total"],
         }
-    return snapshot, results
+    return snapshot, results, page_numbers

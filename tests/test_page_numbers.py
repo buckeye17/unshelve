@@ -1,0 +1,249 @@
+"""Page-number detection and book-level continuity verification.
+
+Validation is pure arithmetic and covered exhaustively; OCR detection gets
+one live EasyOCR test on a synthetic page (slow-ish, local-only suite).
+"""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from pipeline.book.page_numbers import (
+    classify_token,
+    int_to_roman,
+    roman_to_int,
+    validate_page_numbers,
+)
+
+
+# ── Numeral parsing ────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("token,value", [
+    ("i", 1), ("iv", 4), ("ix", 9), ("xii", 12), ("xl", 40), ("xc", 90),
+    ("cxxiv", 124), ("IV", 4), ("XVIII", 18),
+])
+def test_roman_to_int_valid(token, value):
+    assert roman_to_int(token) == value
+
+
+@pytest.mark.parametrize("token", ["", "iiii", "vx", "ill", "lid", "ic", "xm", "abc"])
+def test_roman_to_int_rejects_malformed(token):
+    assert roman_to_int(token) is None
+
+
+def test_int_to_roman_roundtrip():
+    for n in range(1, 400):
+        assert roman_to_int(int_to_roman(n)) == n
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("214", ("arabic", 214)),
+    (" 7 ", ("arabic", 7)),
+    ("[12]", ("arabic", 12)),
+    ("xii.", ("roman", 12)),
+    ("12a", None),
+    ("A12", None),
+    ("12345", None),      # too many digits for a page number
+    ("0", None),          # zero is never a printed page number
+    ("hello", None),
+])
+def test_classify_token(text, expected):
+    assert classify_token(text) == expected
+
+
+# ── Continuity validation ──────────────────────────────────────────────────────
+
+def _arabic(*nums):
+    """Detections helper: ints become arabic detections, None stays None."""
+    return [None if n is None else {"number": n, "kind": "arabic", "confidence": 0.9}
+            for n in nums]
+
+
+def _statuses(detections, positions=None):
+    return [r["status"] for r in validate_page_numbers(detections, positions)]
+
+
+def test_clean_sequence_is_verified():
+    assert _statuses(_arabic(10, 11, 12, 13)) == ["verified"] * 4
+
+
+def test_gap_of_unnumbered_pages_verifies_and_infers():
+    """The user's core spec: anchors several pages apart verify when the
+    count of unnumbered pages in between is exactly right."""
+    res = validate_page_numbers(_arabic(5, None, None, 8, 9))
+    assert [r["status"] for r in res] == \
+        ["verified", "inferred", "inferred", "verified", "verified"]
+    assert [r["number"] for r in res] == [5, 6, 7, 8, 9]
+
+
+def test_wrong_gap_length_is_not_inferred():
+    # 5 → 9 across two unnumbered pages: one page short
+    res = validate_page_numbers(_arabic(5, None, None, 9, 10))
+    assert res[1]["status"] == "unknown"
+    assert res[2]["status"] == "unknown"
+    assert res[0]["status"] == "suspect"   # its only next-side anchors disagree
+    assert res[3]["status"] == "suspect"
+
+
+def test_single_misread_flags_only_itself():
+    statuses = _statuses(_arabic(10, 11, 99, 13, 14))
+    assert statuses == ["verified", "verified", "suspect", "verified", "verified"]
+
+
+def test_missing_scan_flags_the_boundary_pages():
+    """Pages 11 and 13 with page 12's scan missing: both sides of the hole
+    must come out suspect (nearest-anchor-one-side logic would miss this)."""
+    statuses = _statuses(_arabic(10, 11, 13, 14))
+    assert statuses == ["verified", "suspect", "suspect", "verified"]
+
+
+def test_duplicated_scan_flags_both_copies():
+    statuses = _statuses(_arabic(10, 11, 11, 12))
+    assert statuses == ["verified", "suspect", "suspect", "verified"]
+
+
+def test_roman_and_arabic_are_independent_sequences():
+    detections = [
+        {"number": 4, "kind": "roman", "confidence": 0.9},   # iv
+        {"number": 5, "kind": "roman", "confidence": 0.9},   # v
+        {"number": 1, "kind": "arabic", "confidence": 0.9},
+        {"number": 2, "kind": "arabic", "confidence": 0.9},
+    ]
+    assert _statuses(detections) == ["verified"] * 4
+
+
+def test_lone_number_is_unknown_not_verified():
+    res = validate_page_numbers(_arabic(None, 42, None))
+    assert res[1]["status"] == "unknown"
+
+
+def test_positions_override_for_sampled_folders():
+    """Non-contiguous samples (every ~20th scan) validate against their real
+    scan positions, not their list order."""
+    detections = _arabic(100, 120, 140)
+    assert _statuses(detections, positions=[0, 20, 40]) == ["verified"] * 3
+    assert _statuses(detections, positions=[0, 1, 2]) == \
+        ["suspect", "suspect", "suspect"]
+
+
+def test_unnumbered_run_at_book_start_is_unknown():
+    res = validate_page_numbers(_arabic(None, None, 1, 2))
+    assert [r["status"] for r in res] == \
+        ["unknown", "unknown", "verified", "verified"]
+
+
+# ── Candidate fallback (resolve_page_numbers) ──────────────────────────────────
+
+def _cand(n, conf=0.9, kind="arabic", source="footer"):
+    return {"number": n, "kind": kind, "confidence": conf, "source": source}
+
+
+def test_resolve_prefers_sequence_consistent_alternate():
+    """Chapter opener: the big chapter numeral ("3") outscores the true page
+    number (47) in the footer; validation must pick the fitting alternate."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = [
+        [_cand(46)],
+        [_cand(3, conf=1.0, source="header"), _cand(47)],
+        [_cand(48)],
+    ]
+    res = resolve_page_numbers(candidates)
+    assert [r["number"] for r in res] == [46, 47, 48]
+    assert [r["status"] for r in res] == ["verified"] * 3
+
+
+def test_resolve_corrected_page_unblocks_its_neighbour():
+    """Fixing one page via an alternate must let the re-validation verify a
+    neighbour that the bad primary had made suspect."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = [
+        [_cand(10)],
+        [_cand(99, conf=1.0), _cand(11)],
+        [_cand(12)],
+        [_cand(13)],
+    ]
+    res = resolve_page_numbers(candidates)
+    assert [r["number"] for r in res] == [10, 11, 12, 13]
+    assert all(r["status"] == "verified" for r in res)
+
+
+def test_resolve_drops_chapter_numeral_on_unnumbered_opener():
+    """Chapter opener that prints no page number: the chapter numeral ("5")
+    is the only candidate, but the sequence around the page is intact, so
+    the numeral is dropped and the page number inferred."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = [
+        [_cand(88)],
+        [_cand(5, conf=1.0, source="header")],
+        [_cand(90)],
+    ]
+    res = resolve_page_numbers(candidates)
+    assert res[1]["status"] == "inferred"
+    assert res[1]["number"] == 89
+    assert [r["status"] for r in (res[0], res[2])] == ["verified", "verified"]
+
+
+def test_resolve_cannot_drop_away_a_duplicated_scan():
+    """A duplicated scan is a real defect: dropping its number must not make
+    it inferable, so it stays suspect."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = [[_cand(10)], [_cand(11)], [_cand(11)], [_cand(12)]]
+    res = resolve_page_numbers(candidates)
+    assert {res[1]["status"], res[2]["status"]} == {"suspect"}
+
+
+def test_resolve_noise_in_intact_sequence_is_inferred():
+    """A bogus number mid-sequence with no fitting alternate is noise: drop
+    it and infer from the intact pages around it."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = [
+        [_cand(10)],
+        [_cand(99, conf=1.0), _cand(55)],   # neither candidate fits
+        [_cand(12)],
+    ]
+    res = resolve_page_numbers(candidates)
+    assert res[1]["status"] == "inferred"
+    assert res[1]["number"] == 11
+    assert res[0]["status"] == "verified"
+
+
+def test_resolve_keeps_suspect_at_book_end():
+    """Trailing pages (an index) with implausible numbers and no following
+    anchor cannot be inferred: they stay suspect for eyeballing."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = [
+        [_cand(195)],
+        [_cand(196)],
+        [_cand(100, conf=1.0), _cand(163)],  # index page, content numbers
+    ]
+    res = resolve_page_numbers(candidates)
+    assert res[2]["status"] == "suspect"
+    assert res[0]["status"] == "verified"
+
+
+# ── Live OCR detection ─────────────────────────────────────────────────────────
+
+def _page_with_footer_number(text: str) -> np.ndarray:
+    import cv2
+    page = np.full((800, 600, 3), 235, dtype=np.uint8)
+    for y in range(80, 640, 28):                       # body "text" lines
+        page[y:y + 10, 60:540] = 60
+    cv2.putText(page, text, (280, 762), cv2.FONT_HERSHEY_SIMPLEX,
+                1.0, (30, 30, 30), 2, cv2.LINE_AA)     # centred footer number
+    return page
+
+
+def test_detect_page_number_footer_arabic():
+    from pipeline.book.page_numbers import detect_page_number
+
+    det = detect_page_number(_page_with_footer_number("214"))
+    assert det is not None
+    assert det["kind"] == "arabic"
+    assert det["number"] == 214
+    assert det["source"] == "footer"

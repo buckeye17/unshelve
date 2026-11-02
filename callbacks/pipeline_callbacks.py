@@ -235,10 +235,29 @@ def cb_update_stage_tool(values, project, ui):
         return p, _toast(f"Run with new tool failed: {exc}", "error")
 
     p["pages"][sel]["transforms"] = new_transforms
+    _refresh_page_numbers(p, project)
     return p, no_update
 
 
 # ── Manual override of a computed transform value ──────────────────────────────
+
+def _refresh_page_numbers(proj_patch, project) -> None:
+    """After a single-page edit, refresh page-number verification: the edited
+    page's crop cache is now newer than its detection cache, so only that page
+    re-OCRs; everything else replays from cache, and the continuity statuses
+    of the whole book are recomputed (pure arithmetic)."""
+    try:
+        from pipeline.book.page_numbers import page_number_entries
+        entries = page_number_entries(project["input_dir"], project.get("pages", []))
+        for i, entry in enumerate(entries):
+            proj_patch["pages"][i]["page_number"] = {
+                "number": entry.get("number"), "kind": entry.get("kind"),
+                "confidence": entry.get("confidence"),
+                "status": entry.get("status", "unknown"),
+            }
+    except Exception:
+        pass  # verification must never break a page edit
+
 
 def _values_equal(a, b, tol: float = 1e-6, wrap: float | None = None) -> bool:
     """Numeric equality with tolerance; *wrap* compares cyclic values
@@ -339,6 +358,7 @@ def cb_override_result_param(values, project, ui):
 
     p = Patch()
     p["pages"][sel]["transforms"] = new_transforms
+    _refresh_page_numbers(p, project)
     return p, no_update
 
 
@@ -389,6 +409,7 @@ def cb_reset_result_param(n_clicks_list, project, ui):
 
     p = Patch()
     p["pages"][sel]["transforms"] = new_transforms
+    _refresh_page_numbers(p, project)
     return p, no_update
 
 

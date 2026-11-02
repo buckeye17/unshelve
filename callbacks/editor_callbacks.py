@@ -451,4 +451,6 @@ def cb_manual_crop_draw(relayout, figure, project, ui):
 
     p = Patch()
     p["pages"][sel]["transforms"] = new_transforms
+    from callbacks.pipeline_callbacks import _refresh_page_numbers
+    _refresh_page_numbers(p, project)
     return p, no_update

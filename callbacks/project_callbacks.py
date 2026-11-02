@@ -125,6 +125,7 @@ def cb_load_project(n_clicks, dir_path):
     from store.cache import ImageCache
     cache = ImageCache(p / CACHE_DIR_NAME)
     _hydrate_transforms_from_cache(project_dict, cache)
+    _hydrate_page_numbers_from_cache(project_dict, cache)
     unprocessed = [
         pg for pg in project_dict["pages"]
         if not pg.get("is_blank") and not cache.processed_path(pg["filename"]).exists()
@@ -135,6 +136,7 @@ def cb_load_project(n_clicks, dir_path):
             {**project_dict, "pages": unprocessed},
             project_dict["stage_configs"],
             scope="full_pipeline_all_pages",
+            all_pages=project_dict["pages"],
         )
         pipeline_status = {
             "running": True,
@@ -189,6 +191,32 @@ def _hydrate_transforms_from_cache(project_dict: dict, cache) -> None:
             for stage, entry in cached.items()
             if stage != "ocr" and isinstance(entry, dict)
         }
+
+
+def _hydrate_page_numbers_from_cache(project_dict: dict, cache) -> None:
+    """Fill page-number entries from cached *_pagenum.json detections when the
+    project file has none.  Re-runs only the (instant) continuity validation —
+    no OCR — so reopening a fully-processed book still shows its page-number
+    flags; pages without a cached detection stay "unknown"."""
+    pages = project_dict["pages"]
+    if any(pg.get("page_number") for pg in pages):
+        return  # project file already carries verified entries
+    candidates = []
+    found_any = False
+    for pg in pages:
+        cands = []
+        try:
+            data = cache.load_page_number(pg["filename"])
+            cands = (data.get("candidates") or []) if data else []
+        except Exception:
+            pass
+        found_any = found_any or bool(cands)
+        candidates.append(cands)
+    if not found_any:
+        return
+    from pipeline.book.page_numbers import resolve_page_numbers
+    for pg, entry in zip(pages, resolve_page_numbers(candidates)):
+        pg["page_number"] = entry
 
 
 def _merge_missing_stages(project: Project) -> None:
