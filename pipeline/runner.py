@@ -129,9 +129,10 @@ def reapply_page_with_override(
     """
     from pipeline.registry import get_tool
     from store.cache import ImageCache, load_image
+    from config import images_dir
 
     cache = ImageCache(input_dir / ".unshelve")
-    file_path = str(input_dir / filename)
+    file_path = str(images_dir(input_dir) / filename)
     current = load_image(Path(file_path))
 
     out: dict[str, dict] = dict(stored_transforms or {})
@@ -229,15 +230,17 @@ def process_all(
     book, reading cached crops, after the per-page work.
     """
     import concurrent.futures
+    from config import images_dir
 
     input_dir = Path(project["input_dir"])
+    img_dir = images_dir(input_dir)
     cache_dir = input_dir / ".unshelve"
     pages = project["pages"]
 
     args_list = [
         (
             page["index"],
-            str(input_dir / page["filename"]),
+            str(img_dir / page["filename"]),
             page["filename"],
             stage_configs,
             str(cache_dir),

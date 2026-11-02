@@ -16,8 +16,10 @@ def export_epub(project: dict, settings: dict, output_path: Path) -> None:
         raise RuntimeError("ebooklib is not installed. Run: uv add ebooklib")
 
     from store.cache import ImageCache, load_image
+    from config import images_dir
 
     input_dir = Path(project["input_dir"])
+    img_dir = images_dir(input_dir)
     cache = ImageCache(input_dir / ".unshelve")
 
     title = settings.get("title") or Path(input_dir).name or "Untitled"
@@ -42,7 +44,7 @@ def export_epub(project: dict, settings: dict, output_path: Path) -> None:
     elif project.get("pages"):
         first = project["pages"][0]
         proc = cache.processed_path(first["filename"])
-        raw = input_dir / first["filename"]
+        raw = img_dir / first["filename"]
         src = proc if proc.exists() else raw
         if src.exists():
             book.set_cover("cover.jpg", src.read_bytes())

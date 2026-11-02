@@ -497,10 +497,13 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
 
     cache = ImageCache(input_dir / ".unshelve")
 
+    from config import images_dir
+    img_dir = images_dir(input_dir)
+
     # Determine which image to feed into this stage
     if current_idx == -1:
         # Start from raw
-        raw_path = input_dir / page["filename"]
+        raw_path = img_dir / page["filename"]
         if not raw_path.exists():
             raise PreventUpdate
         image = load_image(raw_path)
@@ -514,7 +517,7 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
             if proc.exists():
                 image = cache.load_image(proc)
             else:
-                raw_path = input_dir / page["filename"]
+                raw_path = img_dir / page["filename"]
                 image = load_image(raw_path) if raw_path.exists() else None
         if image is None:
             raise PreventUpdate
@@ -528,7 +531,7 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
         processed, result = apply_stage(
             image, cfg["stage"], cfg["tool_name"],
             cfg.get("params", {}),
-            file_path=str(input_dir / page["filename"]),
+            file_path=str(img_dir / page["filename"]),
             prior_transforms=prior,
         )
     except Exception:

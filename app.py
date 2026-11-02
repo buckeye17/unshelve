@@ -2,6 +2,11 @@
 from __future__ import annotations
 import multiprocessing
 
+# Import numpy before the server takes requests: callbacks import it lazily,
+# and plotly reads it straight from sys.modules, so two concurrent first
+# requests can otherwise see a partially initialized numpy module.
+import numpy  # noqa: F401
+
 # ── Dash / DMC imports ────────────────────────────────────────────────────────
 import dash
 from dash import Dash, dcc, html

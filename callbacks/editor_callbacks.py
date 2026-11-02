@@ -269,7 +269,9 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
     if not project.get("input_dir"):
         return None
     from store.cache import ImageCache, load_image, numpy_to_b64
+    from config import images_dir
     input_dir = Path(project["input_dir"])
+    img_dir = images_dir(input_dir)
     cache = ImageCache(input_dir / ".unshelve")
     filename = page.get("filename", "")
 
@@ -277,7 +279,7 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
         return None
 
     if view_mode == "raw":
-        raw = input_dir / filename
+        raw = img_dir / filename
         if raw.exists():
             import base64
             data = raw.read_bytes()
@@ -295,7 +297,7 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
         if src:
             return src
         # Fall back to raw
-        raw = input_dir / filename
+        raw = img_dir / filename
         if raw.exists():
             import base64
             enc = base64.b64encode(raw.read_bytes()).decode()
@@ -312,7 +314,7 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
     elif view_mode == "diff":
         path  = _effective_processed_path(project, cache, filename)
         proc  = cache.load_image(path) if path else None
-        raw_p = input_dir / filename
+        raw_p = img_dir / filename
         if proc is not None and raw_p.exists():
             raw_img = load_image(raw_p)
             import cv2, numpy as np

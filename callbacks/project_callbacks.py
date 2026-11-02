@@ -76,11 +76,20 @@ def cb_load_project(n_clicks, dir_path):
         return (no_update, no_update, no_update, notify,
                 no_update, no_update, no_update, no_update)
 
-    # Collect image files
+    # Collect image files — a book directory holds its scans in jpgs/;
+    # a flat folder of images is also accepted.
+    from config import images_dir
+    img_dir = images_dir(p)
     images = sorted(
-        [f for f in p.iterdir() if f.suffix.lower() in SUPPORTED_EXTENSIONS],
+        [f for f in img_dir.iterdir() if f.suffix.lower() in SUPPORTED_EXTENSIONS],
         key=lambda x: x.name,
     )
+    if not images:
+        notify = _toast(
+            f"No page images found in {img_dir} — expected scans there "
+            f"or in a jpgs subfolder.", "error")
+        return (no_update, no_update, no_update, notify,
+                no_update, no_update, no_update, no_update)
 
     # Load or create project
     proj_file = p / PROJECT_FILE_NAME
@@ -247,7 +256,9 @@ def _ensure_thumbnails(project: Project) -> None:
     if not project.input_dir:
         return
     from store.cache import ImageCache, load_image
+    from config import images_dir
     input_dir = Path(project.input_dir)
+    img_dir = images_dir(input_dir)
     cache = ImageCache(input_dir / CACHE_DIR_NAME)
     for page in project.pages:
         if page.is_blank:
@@ -255,7 +266,7 @@ def _ensure_thumbnails(project: Project) -> None:
         thumb_p = cache.thumb_path(page.filename)
         if thumb_p.exists():
             continue
-        raw = input_dir / page.filename
+        raw = img_dir / page.filename
         if not raw.exists():
             continue
         try:

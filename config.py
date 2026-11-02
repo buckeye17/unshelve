@@ -3,6 +3,21 @@ import os
 from pathlib import Path
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
+
+# A book directory keeps its page scans in a jpgs/ subfolder (the scanner
+# layout); a flat folder of images is also accepted. Everything else — the
+# .unshelve cache, the project file, export outputs — lives at the top level.
+IMAGES_SUBDIR = "jpgs"
+
+
+def images_dir(input_dir) -> Path:
+    """The folder holding the page scans: <book>/jpgs/ when it exists, else
+    the book folder itself."""
+    p = Path(input_dir)
+    sub = p / IMAGES_SUBDIR
+    return sub if sub.is_dir() else p
+
+
 BASE_DIR = Path(__file__).parent
 CACHE_DIR_NAME = ".unshelve"
 PROJECT_FILE_NAME = "project.unshelve.json"

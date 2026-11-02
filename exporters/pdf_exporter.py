@@ -58,8 +58,10 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> None:
         output_path: Destination .pdf file path.
     """
     from store.cache import ImageCache, load_image
+    from config import images_dir
 
     input_dir = Path(project["input_dir"])
+    img_dir = images_dir(input_dir)
     cache = ImageCache(input_dir / ".unshelve")
 
     page_w_mm, page_h_mm = _get_page_dims(settings)
@@ -93,7 +95,7 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> None:
         elif page.get("is_blank"):
             image = np.full((2480, 2000, 3), 255, dtype=np.uint8)
         else:
-            raw_path = input_dir / filename
+            raw_path = img_dir / filename
             if not raw_path.exists():
                 continue
             image = load_image(raw_path)
