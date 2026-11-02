@@ -29,3 +29,15 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+
+# ── GPU torch ──────────────────────────────────────────────────────────────────
+# Pull CUDA builds of torch/torchvision from the PyTorch index so EasyOCR (page
+# numbers, OCR stage) can run on the GPU; PyPI's Windows wheels are CPU-only.
+[tool.uv.sources]
+torch = { index = "pytorch-cu130" }
+torchvision = { index = "pytorch-cu130" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true

@@ -10,6 +10,25 @@ from pathlib import Path
 IMAGES_SUBDIR = "jpgs"
 
 
+def gpu_available() -> bool:
+    """True when the installed torch build can see a CUDA GPU (cached).
+
+    The OCR readers (EasyOCR: page-number detection, the OCR stage) run on
+    the GPU when available; the OpenCV stages stay on CPU, parallelised
+    across cores by the batch process pool."""
+    global _GPU_AVAILABLE
+    if _GPU_AVAILABLE is None:
+        try:
+            import torch
+            _GPU_AVAILABLE = bool(torch.cuda.is_available())
+        except Exception:
+            _GPU_AVAILABLE = False
+    return _GPU_AVAILABLE
+
+
+_GPU_AVAILABLE: bool | None = None
+
+
 def images_dir(input_dir) -> Path:
     """The folder holding the page scans: <book>/jpgs/ when it exists, else
     the book folder itself."""

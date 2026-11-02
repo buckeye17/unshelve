@@ -28,7 +28,8 @@ def _load_reader(lang: str):
     # Re-create reader if language changed
     if _reader is None:
         import easyocr
-        _reader = easyocr.Reader([lang], gpu=False)
+        from config import gpu_available
+        _reader = easyocr.Reader([lang], gpu=gpu_available())
     return _reader
 
 

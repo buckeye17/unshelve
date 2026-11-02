@@ -44,7 +44,8 @@ def _load_reader():
     global _reader
     if _reader is None:
         import easyocr
-        _reader = easyocr.Reader(["en"], gpu=False, verbose=False)
+        from config import gpu_available
+        _reader = easyocr.Reader(["en"], gpu=gpu_available(), verbose=False)
     return _reader
 
 
