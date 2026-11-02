@@ -1,14 +1,16 @@
 """Manual visual check: run every crop tool over the sample scans in
-tests/test_images/ and write annotated overlays to
-tests/test_images/crop_check_output/.
+tests/test_images/<book>/ and write annotated overlays to
+tests/test_images/crop_check_output/<book>/.
 
 Each overlay shows the original scan (downscaled) with one coloured
 outline per crop tool, plus a legend with the tool's confidence.
+Populate the per-book sample folders with tests/sample_library_scans.py.
 
-Usage:  python -m tests.check_crop_on_scans
+Usage:  python -m tests.check_crop_on_scans [book-slug ...]
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import cv2
@@ -52,16 +54,26 @@ def _insets(box: list, ink: np.ndarray) -> str:
             f"R={region.shape[1] - 1 - xs.max()} B={region.shape[0] - 1 - ys.max()}")
 
 
+def _book_scans(only: list[str]) -> list[Path]:
+    """All sample scans, grouped by book subfolder (skipping output dirs)."""
+    books = sorted(
+        d for d in IMG_DIR.iterdir()
+        if d.is_dir() and not d.name.endswith("_check_output")
+        and not d.name.startswith(".")  # app cache folders (.unshelve)
+        and (not only or d.name in only)
+    )
+    return [
+        p for d in books for p in sorted(d.iterdir())
+        if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+    ]
+
+
 def main() -> None:
     from pipeline.registry import REGISTRY
 
-    OUT_DIR.mkdir(exist_ok=True)
-    scans = sorted(
-        p for p in IMG_DIR.iterdir()
-        if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
-    )
+    scans = _book_scans(sys.argv[1:])
     if not scans:
-        print(f"No scans found in {IMG_DIR}")
+        print(f"No scans found under {IMG_DIR} (run tests/sample_library_scans.py)")
         return
 
     from pipeline.stages.crop.tight_text_crop import _ink_mask
@@ -73,7 +85,7 @@ def main() -> None:
         overlay = cv2.resize(image, (int(w * scale), int(h * scale)))
         ink = _ink_mask(cv2.cvtColor(image, cv2.COLOR_RGB2GRAY))
 
-        print(f"\n=== {path.name} ({w}x{h}) ===")
+        print(f"\n=== {path.parent.name}/{path.name} ({w}x{h}) ===")
         legend_y = 24
         for tool in REGISTRY["crop"]:
             name = tool["name"]
@@ -100,7 +112,9 @@ def main() -> None:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, colour, 2)
             legend_y += 24
 
-        out_path = OUT_DIR / f"{path.stem}_overlay.jpg"
+        out_dir = OUT_DIR / path.parent.name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / f"{path.stem}_overlay.jpg"
         Image.fromarray(overlay).save(out_path, quality=80)
         print(f"  -> {out_path}")
 

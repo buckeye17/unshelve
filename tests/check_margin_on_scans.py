@@ -1,14 +1,16 @@
 """Manual visual check: run deskew → crop → enhance → margin over the sample
-scans in tests/test_images/ and write side-by-side previews (original scan |
-reconstructed page) to tests/test_images/margin_check_output/.
+scans in tests/test_images/<book>/ and write side-by-side previews (original
+scan | reconstructed page) to tests/test_images/margin_check_output/<book>/.
 
 Also prints the detected paper box, text gaps, and chosen padding per page so
 margin consistency across pages can be eyeballed numerically.
+Populate the per-book sample folders with tests/sample_library_scans.py.
 
-Usage:  python -m tests.check_margin_on_scans
+Usage:  python -m tests.check_margin_on_scans [book-slug ...]
 """
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import cv2
@@ -37,13 +39,11 @@ def _panel(img: np.ndarray) -> np.ndarray:
 def main() -> None:
     from pipeline.runner import process_page
 
-    OUT_DIR.mkdir(exist_ok=True)
-    scans = sorted(
-        p for p in IMG_DIR.iterdir()
-        if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
-    )
+    from tests.check_crop_on_scans import _book_scans
+
+    scans = _book_scans(sys.argv[1:])
     if not scans:
-        print(f"No scans found in {IMG_DIR}")
+        print(f"No scans found under {IMG_DIR} (run tests/sample_library_scans.py)")
         return
 
     from pipeline.registry import get_tool
@@ -69,14 +69,16 @@ def main() -> None:
         gaps = None
         if cb and pb:
             gaps = [cb[0] - pb[0], cb[1] - pb[1], pb[2] - cb[2], pb[3] - cb[3]]
-        print(f"{path.name}: paper={pb} text={cb} gaps(LTRB)={gaps} "
+        print(f"{path.parent.name}/{path.name}: paper={pb} text={cb} gaps(LTRB)={gaps} "
               f"pad={margin_p.get('pad_px')} fill={margin_p.get('fill_rgb')} "
               f"out={current.shape[1]}x{current.shape[0]}"
               f"{'  WARN: ' + ' | '.join(warns) if warns else ''}")
 
         divider = np.full((PANEL_H, 6, 3), (160, 60, 60), dtype=np.uint8)
         combo = np.hstack([_panel(image), divider, _panel(current)])
-        Image.fromarray(combo).save(OUT_DIR / f"{path.stem}_margin.jpg", quality=80)
+        out_dir = OUT_DIR / path.parent.name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        Image.fromarray(combo).save(out_dir / f"{path.stem}_margin.jpg", quality=80)
 
     print(f"\n-> previews in {OUT_DIR}")
 
