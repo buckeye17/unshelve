@@ -44,11 +44,13 @@ def process_page(
     cache_dir: Path | None = None,
     filename: str | None = None,
     on_stage=None,
+    cached_stages: tuple[str, ...] | None = None,
 ) -> dict:
     """Run the full (enabled) pipeline on a single page image.
 
     Returns a dict of {stage_name: ToolResult} for all processed stages.
-    Also writes per-stage cached images to *cache_dir* if provided.
+    Also writes per-stage cached images to *cache_dir* if provided;
+    *cached_stages* limits which stages' images are written (None = all).
     *on_stage(stage_name)* is called after each stage completes, for
     per-stage batch progress.
     """
@@ -86,7 +88,8 @@ def process_page(
                 current, result = apply_stage(current, stage, tool_name, params,
                                               file_path, prior_transforms=prior)
             transforms[stage] = result
-            if cache and filename and stage != "ocr":
+            if cache and filename and stage != "ocr" and \
+                    (cached_stages is None or stage in cached_stages):
                 cache.save_image(cache.stage_path(filename, stage), current)
             if on_stage:
                 on_stage(stage)
@@ -222,12 +225,18 @@ def _worker(args: tuple) -> dict:
 
     cache_dir = Path(cache_dir_str)
     image = load_image(Path(image_path))
+    # Batch runs write only the crop stage's image (the page-number pass
+    # reads it) plus the processed image and thumbnail. The other stages'
+    # full-resolution PNGs are tens of GB per book, which cripples books
+    # kept on a network drive; the editor falls back to processed/raw, and
+    # step-through or a manual edit recreates a page's stage caches.
     transforms = process_page(
         image, stage_configs,
         file_path=image_path,
         cache_dir=cache_dir,
         filename=filename,
         on_stage=_on_stage,
+        cached_stages=("crop",),
     )
     return {"page_index": page_index, "filename": filename, "transforms": transforms}
 

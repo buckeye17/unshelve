@@ -14,7 +14,6 @@ portal components on rapid interval ticks, which was the root cause of the
 React TypeError crashes.
 """
 from __future__ import annotations
-from pathlib import Path
 
 from dash import callback, Output, Input
 from dash.exceptions import PreventUpdate
@@ -48,10 +47,6 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
     # store-loading just became False — all thumbnails are on disk.
     # Build the full card list exactly once.
     input_dir = project.get("input_dir")
-    cache = None
-    if input_dir:
-        from store.cache import ImageCache
-        cache = ImageCache(Path(input_dir) / ".unshelve")
 
     sel        = (ui or {}).get("selected_page_index", 0)
     running    = (pipeline_status or {}).get("running", False)
@@ -62,17 +57,18 @@ def cb_render_page_strip(project, ui, pipeline_status, loading):
     for i, page in enumerate(pages):
         filename = page.get("filename", "")
         is_blank = page.get("is_blank", False)
+        transforms = page.get("transforms", {})
 
         thumb_src = None
-        if cache and not is_blank:
-            tp = cache.thumb_path(filename)
-            if tp.exists():
-                # mtime cache-buster: the URL changes when the thumbnail is
-                # regenerated (e.g. raw preview replaced by processed result),
-                # forcing the browser to refetch it.
-                thumb_src = f"/thumb/{filename}?v={tp.stat().st_mtime_ns}"
-
-        transforms = page.get("transforms", {})
+        if input_dir and not is_blank:
+            # No per-page exists()/stat() here: with 200+ pages on a network
+            # drive those calls stall every re-render (this fires on each
+            # poll tick during a batch). Thumbnails were ensured before
+            # store-loading flipped False; the cache-buster changes whenever
+            # the page's transforms change, i.e. whenever the thumbnail is
+            # regenerated from a new processed result.
+            v = abs(hash(str(transforms))) % 1_000_000
+            thumb_src = f"/thumb/{filename}?v={v}"
         if is_blank:
             status = "pending"
         elif transforms:

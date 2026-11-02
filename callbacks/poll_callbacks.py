@@ -213,16 +213,14 @@ def cb_render_status_bar(pipeline_status, project, loading, _thumb_tick):
     else:
         pipeline_txt = "idle"
 
-    # Cache status
+    # Cache status — counted from the store, never the disk: this fires on
+    # every 500 ms tick, and per-page exists() calls stall for minutes when
+    # the book lives on a network drive, starving the server's threads.
     pages = proj.get("pages", [])
-    input_dir = proj.get("input_dir")
-    if input_dir and pages:
-        from pathlib import Path
-        from store.cache import ImageCache
-        cache = ImageCache(Path(input_dir) / ".unshelve")
+    if proj.get("input_dir") and pages:
         processed_count = sum(
             1 for p in pages
-            if not p.get("is_blank") and cache.processed_path(p["filename"]).exists()
+            if not p.get("is_blank") and any((p.get("transforms") or {}).values())
         )
         cache_txt = f"Cache: {processed_count}/{len(pages)} processed"
     else:
