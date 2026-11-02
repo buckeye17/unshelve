@@ -227,6 +227,34 @@ def test_resolve_keeps_suspect_at_book_end():
     assert res[0]["status"] == "verified"
 
 
+# ── Verify worker process ──────────────────────────────────────────────────────
+
+def test_compute_page_numbers_runs_in_worker_process(tmp_path):
+    """compute_page_numbers executes in the persistent verify subprocess.
+    Cached detections are pre-written so the worker replays them without
+    loading the OCR reader."""
+    import json
+    import numpy as np
+    from PIL import Image
+    from pipeline.runner import compute_page_numbers
+
+    cache = tmp_path / ".unshelve"
+    cache.mkdir()
+    pages = []
+    for i, num in enumerate((10, 11, 12)):
+        stem = f"image{i}"
+        Image.fromarray(np.full((40, 30, 3), 230, dtype=np.uint8)).save(
+            cache / f"{stem}_crop.png")
+        (cache / f"{stem}_pagenum.json").write_text(json.dumps({
+            "candidates": [{"number": num, "kind": "arabic",
+                            "confidence": 0.9, "source": "footer"}]}))
+        pages.append({"index": i, "filename": f"{stem}.jpg"})
+
+    entries = compute_page_numbers(tmp_path, pages)
+    assert [e["number"] for e in entries] == [10, 11, 12]
+    assert all(e["status"] == "verified" for e in entries)
+
+
 # ── Live OCR detection ─────────────────────────────────────────────────────────
 
 def _page_with_footer_number(text: str) -> np.ndarray:

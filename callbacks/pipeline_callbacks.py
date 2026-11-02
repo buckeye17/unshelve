@@ -250,11 +250,12 @@ def cb_update_stage_tool(values, project, ui):
 def _refresh_page_numbers(proj_patch, project) -> None:
     """After a single-page edit, refresh page-number verification: the edited
     page's crop cache is now newer than its detection cache, so only that page
-    re-OCRs; everything else replays from cache, and the continuity statuses
-    of the whole book are recomputed (pure arithmetic)."""
+    re-OCRs (in the persistent verify worker process, keeping the OCR load
+    out of the web server); everything else replays from cache, and the
+    continuity statuses of the whole book are recomputed (pure arithmetic)."""
     try:
-        from pipeline.book.page_numbers import page_number_entries
-        entries = page_number_entries(project["input_dir"], project.get("pages", []))
+        from pipeline.runner import compute_page_numbers
+        entries = compute_page_numbers(project["input_dir"], project.get("pages", []))
         for i, entry in enumerate(entries):
             proj_patch["pages"][i]["page_number"] = {
                 "number": entry.get("number"), "kind": entry.get("kind"),

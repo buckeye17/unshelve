@@ -301,18 +301,49 @@ def process_all(
         progress_queue.put({"type": "done"})
 
 
+# The page-number OCR runs in its own persistent single-worker process:
+# EasyOCR's pre/post-processing holds the GIL for long stretches, and in the
+# web server's process that starves the request threads until connections
+# drop. The process persists across runs, keeping the (slow to load) reader
+# and its CUDA context warm.
+_verify_executor = None
+
+
+def _get_verify_executor():
+    global _verify_executor
+    if _verify_executor is None:
+        import concurrent.futures
+        _verify_executor = concurrent.futures.ProcessPoolExecutor(max_workers=1)
+    return _verify_executor
+
+
+def _page_number_worker(input_dir_str: str, pages: list[dict],
+                        progress_queue=None) -> list[dict]:
+    """Top-level worker (picklable for spawn): detect + validate page
+    numbers, reporting per-page progress on *progress_queue* if given."""
+    from pipeline.book.page_numbers import page_number_entries
+    progress = None
+    if progress_queue is not None:
+        progress = lambda k: progress_queue.put(
+            {"type": "verify_progress", "done": k})
+    return page_number_entries(input_dir_str, pages, progress=progress)
+
+
+def compute_page_numbers(input_dir, pages: list[dict],
+                         progress_queue=None) -> list[dict]:
+    """Detect (cached) and validate page numbers in the verify worker
+    process; blocks until done. See pipeline.book.page_numbers."""
+    future = _get_verify_executor().submit(
+        _page_number_worker, str(input_dir), pages, progress_queue)
+    return future.result()
+
+
 def _verify_page_numbers(input_dir: Path, pages: list[dict], progress_queue) -> None:
     """Book pass: detect printed page numbers (cached per page) and check the
-    sequence's continuity. Runs in the batch's background thread with a
-    single OCR reader."""
+    sequence's continuity. The batch thread blocks on the worker process."""
     try:
-        from pipeline.book.page_numbers import page_number_entries
         progress_queue.put({"type": "verify_start", "total": len(pages)})
-        entries = page_number_entries(
-            input_dir, pages,
-            progress=lambda k: progress_queue.put(
-                {"type": "verify_progress", "done": k}),
-        )
+        entries = compute_page_numbers(input_dir, pages, progress_queue)
         progress_queue.put({"type": "page_numbers", "results": entries})
     except Exception as exc:
         progress_queue.put({"type": "verify_error", "error": str(exc)})
