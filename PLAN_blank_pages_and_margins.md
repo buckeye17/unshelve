@@ -78,6 +78,24 @@ being aggregated.
 > line-anchored text column) fix this at the source. Simulated on both books:
 > canvas-height sd 266→0.8 px and 71→0 px, full-page margin sd ≤ 1.4 % on
 > every side, and parity bias gone.
+>
+> **Phase 2 follow-up (2026-11-03):** the real *Calvinism* re-run showed the
+> statistical filters still lose to a hand that dominates a blank page (crop
+> locks onto the thumb) and to blank-path crops that keep the finger. Fixed
+> physically in `tight_text_crop`: anything connected to the scan border
+> through non-paper pixels — darker than paper by ≥ 90 (scanner bed, crease
+> shadows; paper shading must stay below the delta) or warmer than paper by
+> ≥ 30 in R−B (flesh; ink and paper are neutral) — is removed from the ink
+> mask at pixel level before components form, and `apply()` inpaints those
+> pixels inside the crop box. A design-page guard keeps covers intact: when
+> the subtraction would remove > 40 % of the ink yet leave substantial print
+> at delta ≥ 120, the page is a designed page losing design, not a held page
+> losing a hand, and nothing is removed. Verified: all six failing blank+hand
+> pages crop to paper with no flesh in the output, the cover reproduces its
+> pre-change box exactly, the fist page (image00856) now crops to text only,
+> and Arminian's recrop metrics are bit-identical. Calvinism paper-width sd
+> 149.5→81.4, canvas-width sd 22.4→18.4 (worst outlier 2680→2461; the rest
+> are true blanks at their own paper size, resolved by blank acceptance).
 
 ### Phase 0 — Ground truth & metrics (prerequisite, ~small)
 

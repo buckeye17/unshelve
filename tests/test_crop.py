@@ -286,6 +286,56 @@ def test_tight_text_crop_ignores_hand_in_frame():
         result["warnings"]
 
 
+def test_tight_text_crop_hand_on_blank_page():
+    """A hand holding an otherwise blank page must never become 'the
+    content': flesh is border-connected non-paper material, removed at
+    pixel level, so the page takes the blank path and crops to the paper
+    beside the hand — and apply() paints any flesh remnant out, so no
+    skin tone survives into the output."""
+    from pipeline.registry import get_tool
+
+    tool = get_tool("crop", "tight_text_crop")
+    page = np.full((400, 300, 3), 225, dtype=np.uint8)
+    page[:, :30] = 10                            # scanner bed, left edge
+    page[150:320, :80] = (200, 150, 125)         # hand entering from the left
+    page[200:280, 60:70] = (60, 30, 25)          # dark crease shadow
+    result = tool["compute"](page, {})
+
+    box = result["params"]["crop_box"]
+    assert box == result["params"]["page_box"], result["warnings"]
+    assert box[0] >= 40, f"crop {box} still includes the hand"
+    assert box[2] - box[0] >= 180, f"blank page cropped to a sliver: {box}"
+
+    out = tool["apply"](page, result)
+    rb = out[..., 0].astype(np.int16) - out[..., 2].astype(np.int16)
+    assert int(rb.max()) < 50, "flesh survived into the cropped output"
+
+
+def test_tight_text_crop_design_page_guard():
+    """A cover's dark design band touching the clipped scan edge is
+    border-connected exactly like a hand — but removing it would strip a
+    large share of the ink while leaving strong dark print, so the
+    design-page guard must keep its hands off: the title around the band
+    stays in the box, and the band is not painted over in the output."""
+    from pipeline.registry import get_tool
+
+    tool = get_tool("crop", "tight_text_crop")
+    cover = np.full((400, 300, 3), 225, dtype=np.uint8)
+    for y0 in (*range(90, 170, 20), *range(260, 300, 20)):   # title blocks
+        for x0 in range(60, 240, 30):
+            cover[y0:y0 + 10, x0:x0 + 22] = 20
+    cover[200:246, :] = (60, 40, 30)             # full-width dark design band
+    cover[380:, :] = 10                          # scanner bed below the cover
+    result = tool["compute"](cover, {})
+
+    box = result["params"]["crop_box"]
+    assert box[1] <= 92 and box[3] >= 288, \
+        f"title around the band was cropped away: {box}"
+    out = tool["apply"](cover, result)
+    band_row = out[220 - box[1]]
+    assert int(band_row.mean()) < 120, "design band was painted over"
+
+
 NEW_TOOLS = ["edge_profile_crop", "text_region_crop", "page_quad_crop",
              "tight_text_crop"]
 

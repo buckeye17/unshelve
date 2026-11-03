@@ -5,6 +5,10 @@ thin edge lines, isolated stray marks), then measures the crop box on the
 actual ink pixels of what remains — no dilation slop. Designed for the
 margin-normalisation workflow: crop dead tight here, re-introduce uniform
 margins at export.
+
+Anything connected to the scan border through non-paper pixels — the
+scanner bed and the hand holding the page — is removed before component
+analysis and painted over with paper colour in the cropped output.
 """
 from __future__ import annotations
 import numpy as np
@@ -107,9 +111,97 @@ _COLUMN_MIN_WIDTH_FRAC = 0.45
 _COLUMN_SLACK_FRAC = 0.02
 _COLUMN_JUNK_MAX_SHARE = 0.15
 
+# The world outside the page — the scanner bed and the hand holding the
+# book — is always connected to the scan border through non-paper pixels:
+# far darker than paper (background, crease shadows) or warmer than paper
+# (flesh reads R-B ≈ +40..+75 on the sample library while both ink and
+# paper sit within a few levels of neutral; on mask overlays the warm rule
+# traces the hand exactly). Flood-filling that material from the border
+# isolates it at PIXEL level, before components are formed, so a thumb on
+# an otherwise blank page cannot become "the content", and a fist that
+# merges with a text line costs that line nothing but the touching
+# pixels. Print is never border-connected: a paper margin always
+# separates it from the scan edge. The close bridges bright rims (a
+# fingernail's highlight) so the whole hand stays one region. Only
+# paper-bright scans take this path: on covers and dark art the paper
+# estimate itself is meaningless.
+#
+# The dark delta must clear paper shading: a page curling away from the
+# camera shades its bottom to ~32-47 levels below paper, and at a lower
+# delta that shading joins the border region, swallowing any text it
+# touches and splotching the paint-over. Crease shadows (155+) and the
+# scanner bed clear 90 easily; flesh midtones that don't are warm.
+_FOREIGN_DARK_DELTA = 90
+_FOREIGN_WARM_DELTA = 30
+_FOREIGN_CLOSE_PX = 5
+_FOREIGN_MAX_FRAC = 0.9
+# Design-page guard: on a cover, warm or dark design (a tan title band,
+# a frame touching the clipped scan edge) is border-connected exactly
+# like a hand, and no geometric test separates the two reliably. What
+# does separate them is what the subtraction would leave behind: a page
+# that loses a large share of its ink yet keeps substantial, strongly
+# dark print is a designed page losing design, not a held page losing a
+# hand (a hand-dominated page is blank-ish — what remains is faint
+# show-through — and a hand on a text page is a small share of the ink).
+_DESIGN_MAX_REMOVED_SHARE = 0.4
+_DESIGN_MIN_KEPT_FRAC = 0.002       # of the scan area, in ink pixels
+_DESIGN_MIN_KEPT_DELTA = 120
+# When painting foreign material out of the cropped image, a piece that
+# reaches the crop-box centre or covers most of the box is not a hand (a
+# hand never reaches the middle of a page it is holding) but possibly
+# clipped artwork — leave it visible. The dilation covers the pale
+# anti-aliased halo around flesh before inpainting.
+_PAINT_MAX_AREA_FRAC = 0.5
+_PAINT_DILATE_PX = 15
+_PAINT_INPAINT_RADIUS = 3
+
 
 def _is_paperish(gray: np.ndarray) -> bool:
     return float((gray > _BLANK_BRIGHT_LEVEL).mean()) >= _BLANK_BRIGHT_FRAC
+
+
+def _foreign_border_mask(image: np.ndarray, gray: np.ndarray,
+                         paper: float) -> np.ndarray:
+    """Pixels connected to the scan border through non-paper material: the
+    scanner bed and the hand holding the page. See _FOREIGN_* above."""
+    kernel = np.ones((_FOREIGN_CLOSE_PX, _FOREIGN_CLOSE_PX), np.uint8)
+    foreign = gray < paper - _FOREIGN_DARK_DELTA
+    if image.ndim == 3:
+        rb = image[..., 0].astype(np.int16) - image[..., 2].astype(np.int16)
+        bright = gray >= paper - 20
+        paper_rb = float(np.median(rb[bright])) if bright.any() else 0.0
+        foreign |= rb >= paper_rb + _FOREIGN_WARM_DELTA
+    m = cv2.morphologyEx(foreign.astype(np.uint8), cv2.MORPH_CLOSE, kernel)
+    _, lbl = cv2.connectedComponents(m, connectivity=8)
+    border = np.unique(np.concatenate(
+        [lbl[0], lbl[-1], lbl[:, 0], lbl[:, -1]]))
+    border = border[border != 0]
+    if border.size == 0:
+        return np.zeros(gray.shape, bool)
+    mask = np.isin(lbl, border)
+    if mask.mean() > _FOREIGN_MAX_FRAC:   # paper estimate went wrong
+        return np.zeros(gray.shape, bool)
+    return mask
+
+
+def _checked_foreign_mask(image: np.ndarray, gray: np.ndarray, paper: float,
+                          ink: np.ndarray) -> np.ndarray | None:
+    """The foreign-border mask, or None when it should not be applied:
+    nothing to remove, or the design-page guard fired (see _DESIGN_*)."""
+    foreign = _foreign_border_mask(image, gray, paper)
+    removed = (ink > 0) & foreign
+    removed_px = int(removed.sum())
+    if not removed_px:
+        return None
+    kept = (ink > 0) & ~foreign
+    kept_px = int(kept.sum())
+    share = removed_px / float(removed_px + kept_px)
+    if share > _DESIGN_MAX_REMOVED_SHARE \
+            and kept_px > _DESIGN_MIN_KEPT_FRAC * gray.size:
+        kept_delta = paper - float(np.median(gray[kept]))
+        if kept_delta >= _DESIGN_MIN_KEPT_DELTA:
+            return None
+    return foreign
 
 
 def _in_border_band(box: list[int], w: int, h: int) -> bool:
@@ -266,6 +358,19 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
 
     ink = _ink_mask(gray)
 
+    # Remove the hand and the scanner bed at pixel level before any
+    # component is formed (see _FOREIGN_* above).
+    paper = float(np.percentile(gray, 75))
+    paperish = _is_paperish(gray)
+    if paperish:
+        foreign = _checked_foreign_mask(image, gray, paper, ink)
+        if foreign is not None:
+            ink[foreign] = 0
+            warnings.append(
+                "Ignored material connected to the scan border "
+                "(hand or scanner bed)."
+            )
+
     # Merge characters/words into line blobs (horizontal close only — it
     # does not extend the ink's true extents)
     wk = max(15, int(round(0.015 * w)))
@@ -280,7 +385,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
             comps.append({"id": i, "box": (x, y, x + bw, y + bh), "area": area})
 
     if not comps:
-        if _is_paperish(gray):
+        if paperish:
             return _blank_page_result(
                 gray, warnings, "No content detected; cropped to the paper.")
         return ToolResult(
@@ -308,6 +413,10 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     # Long hairline blobs are page-edge shadows or fold lines, not text.
     # The width allowance scales with the scan so the soft shadow band that
     # hugs a page-edge line (several px wide at 300 DPI) is caught too.
+    # Vertical hairlines take a lower aspect: a page-stack edge shows as a
+    # BROKEN vertical dash line, and each dash is shorter than the 15:1 a
+    # continuous fold line reaches, while no real content is a lone
+    # near-vertical sliver (words merge into wide line blobs above).
     max_hair_w = max(3, int(0.004 * w))
     max_hair_h = max(3, int(0.004 * h))
 
@@ -315,7 +424,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         bw = c["box"][2] - c["box"][0]
         bh = c["box"][3] - c["box"][1]
         return (bh <= max_hair_h and bw >= 15 * bh) or \
-               (bw <= max_hair_w and bh >= 15 * bw)
+               (bw <= max_hair_w and bh >= 8 * bw)
 
     solid = [c for c in comps if not _is_hairline(c)]
     if solid:
@@ -327,8 +436,6 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
 
     # Faint blobs confined to the border band are holding fingers or
     # page-stack shadows, never content: real print is far darker.
-    paper = float(np.percentile(gray, 75))
-
     def _comp_ink(c: dict, channel: np.ndarray) -> np.ndarray:
         x0, y0, x1, y1 = c["box"]
         sel = (labels[y0:y1, x0:x1] == c["id"]) & (ink[y0:y1, x0:x1] > 0)
@@ -381,7 +488,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     keep_mask = np.isin(labels, [c["id"] for c in comps])
     ys, xs = np.nonzero((ink > 0) & keep_mask)
     if xs.size == 0:
-        if _is_paperish(gray):
+        if paperish:
             return _blank_page_result(
                 gray, warnings,
                 "Kept components contained no ink; cropped to the paper.")
@@ -410,7 +517,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     from pipeline.book.blank_pages import central_sharp_fraction
     ink_delta = paper - float(np.median(gray[ys, xs]))
     box_sharp = central_sharp_fraction(gray[box[1]:box[3], box[0]:box[2]])
-    if _is_paperish(gray) and \
+    if paperish and \
             (ink_delta < _MIN_INK_DELTA or box_sharp < _MIN_BOX_SHARP or
              _in_border_band(box, w, h)):
         return _blank_page_result(
@@ -435,6 +542,58 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     )
 
 
+def _paint_foreign(image: np.ndarray, out: np.ndarray,
+                   box: tuple[int, int, int, int]) -> np.ndarray:
+    """Inpaint hand/scanner-bed remnants inside the crop.
+
+    The mask is recomputed from the pre-crop image exactly as compute()
+    builds it, so replays from stored params stay deterministic. Pieces
+    that reach the crop-box centre or cover most of the box are left
+    alone: a hand never reaches the middle of the page it is holding,
+    but clipped artwork might.
+    """
+    left, top, right, bottom = box
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 \
+        else image
+    if not _is_paperish(gray):
+        return out
+    paper = float(np.percentile(gray, 75))
+    foreign = _checked_foreign_mask(image, gray, paper, _ink_mask(gray))
+    if foreign is None:
+        return out
+    sub = foreign[top:bottom, left:right]
+    if not sub.any():
+        return out
+    bh, bw = sub.shape
+    n, lbl, stats, _ = cv2.connectedComponentsWithStats(
+        sub.astype(np.uint8), connectivity=8)
+    cx, cy = bw // 2, bh // 2
+    paint_ids = []
+    for i in range(1, n):
+        x, y, cw, ch, area = (int(stats[i, j]) for j in range(5))
+        if area > _PAINT_MAX_AREA_FRAC * bh * bw:
+            continue
+        if x <= cx < x + cw and y <= cy < y + ch:
+            continue
+        paint_ids.append(i)
+    if not paint_ids:
+        return out
+    paint = np.isin(lbl, paint_ids).astype(np.uint8)
+    paint = cv2.dilate(paint, np.ones((_PAINT_DILATE_PX, _PAINT_DILATE_PX),
+                                      np.uint8))
+    # Inpaint only the region's bounding box — inpainting cost scales with
+    # the image handed to it, not just the mask.
+    ys, xs = np.nonzero(paint)
+    pad = 4 * _PAINT_INPAINT_RADIUS
+    y0, y1 = max(0, int(ys.min()) - pad), min(bh, int(ys.max()) + 1 + pad)
+    x0, x1 = max(0, int(xs.min()) - pad), min(bw, int(xs.max()) + 1 + pad)
+    out = out.copy()
+    roi = np.ascontiguousarray(out[y0:y1, x0:x1])
+    out[y0:y1, x0:x1] = cv2.inpaint(roi, paint[y0:y1, x0:x1],
+                                    _PAINT_INPAINT_RADIUS, cv2.INPAINT_TELEA)
+    return out
+
+
 def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
     left, top, right, bottom = (int(v) for v in result["params"]["crop_box"])
     h, w = image.shape[:2]
@@ -442,7 +601,8 @@ def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
     right, bottom = min(w, right), min(h, bottom)
     if right <= left or bottom <= top:
         return image
-    return image[top:bottom, left:right]
+    out = image[top:bottom, left:right]
+    return _paint_foreign(image, out, (left, top, right, bottom))
 
 
 TOOL: ToolSpec = {
