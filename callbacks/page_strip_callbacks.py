@@ -21,6 +21,15 @@ from dash.exceptions import PreventUpdate
 _PROCESSING_PLACEHOLDER_ID = "strip-processing-placeholder"
 
 
+def _needs_review(page: dict) -> bool:
+    """True when the page wants a human look: a blank suggestion awaiting
+    acceptance, or a suspect printed page number (the same signals that
+    put the warning dot on the card)."""
+    if page.get("detected_blank") and not page.get("is_blank", False):
+        return True
+    return ((page.get("page_number") or {}).get("status") == "suspect")
+
+
 def _blank_thumb_src(pages: list[dict]) -> str:
     """Small white data-URI thumbnail at the book page's aspect ratio, so
     an accepted blank shows in the strip as it will appear at export."""
@@ -49,9 +58,11 @@ def _is_processing_placeholder(children) -> bool:
     Input("store-ui",              "data"),
     Input("store-pipeline-status", "data"),
     Input("store-loading",         "data"),   # flips False→True→False on load
+    Input("page-strip-filter",     "value"),
     State("page-strip-scroll",     "children"),
 )
-def cb_render_page_strip(project, ui, pipeline_status, loading, current):
+def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
+                         current):
     from dash import html
     from components.page_strip import make_page_card
 
@@ -93,8 +104,11 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
     # have none at all).
     blank_src = None
 
+    review_only = (strip_filter == "review")
     cards = []
     for i, page in enumerate(pages):
+        if review_only and not _needs_review(page):
+            continue
         filename = page.get("filename", "")
         is_blank = page.get("is_blank", False)
         transforms = page.get("transforms", {})
@@ -146,4 +160,8 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
             blank_label="blank" if is_blank else ("blank?" if detected_blank else None),
         ))
 
+    if review_only and not cards:
+        return [html.Div("No pages need review.", style={
+            "color": "var(--muted)", "fontSize": "11px",
+            "padding": "10px"})], "auto"
     return cards, "auto"

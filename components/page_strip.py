@@ -9,6 +9,17 @@ def build_page_strip_layout() -> html.Div:
     by cb_render_page_strip (rendering callback)."""
     return html.Div([
         html.Div("PAGES", className="page-strip-header"),
+        # Filter: all pages, or only the ones that need a human look
+        # (suspect page numbers, blank suggestions awaiting review).
+        dmc.SegmentedControl(
+            id="page-strip-filter",
+            value="all",
+            data=[{"label": "All", "value": "all"},
+                  {"label": "Review", "value": "review"}],
+            size="xs",
+            fullWidth=True,
+            style={"margin": "6px 8px 2px", "flexShrink": "0"},
+        ),
         html.Div(id="thumb-gen-indicator",
                  style={"fontSize": "10px", "color": "var(--muted)",
                         "padding": "0 8px 4px", "minHeight": "16px"}),
