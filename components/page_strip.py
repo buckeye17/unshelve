@@ -51,6 +51,7 @@ def make_page_card(
     is_processing: bool = False,
     page_number_label: str | None = None,
     blank_label: str | None = None,
+    review_reasons: list[str] | None = None,
 ) -> html.Div:
     """Build a single page thumbnail card.
 
@@ -64,6 +65,8 @@ def make_page_card(
     "#xii", or "(215)" for an inferred one.
     *blank_label* marks blank pages: "blank" (user-confirmed) or "blank?"
     (detected, awaiting review).
+    *review_reasons* says why the page needs a human look; shown as a
+    small line under the footer.
     """
     sel_class    = " selected" if selected else ""
     status_class = f"page-card-status {status}"
@@ -95,19 +98,24 @@ def make_page_card(
     else:
         status_indicator = html.Div(className=status_class)
 
+    children = [
+        thumb,
+        placeholder,
+        html.Div([
+            html.Span(f"p.{page_num}", className="page-card-num"),
+            html.Span(blank_label or page_number_label or "",
+                      className="page-card-blank" if blank_label
+                      else "page-card-pagenum"),
+            status_indicator,
+        ], className="page-card-footer"),
+    ]
+    if review_reasons:
+        children.append(html.Div(" · ".join(review_reasons),
+                                 className="page-card-review"))
+
     return html.Div(
         id={"type": "page-card", "index": page_index},
         className=f"page-card{sel_class}",
         n_clicks=0,
-        children=[
-            thumb,
-            placeholder,
-            html.Div([
-                html.Span(f"p.{page_num}", className="page-card-num"),
-                html.Span(blank_label or page_number_label or "",
-                          className="page-card-blank" if blank_label
-                          else "page-card-pagenum"),
-                status_indicator,
-            ], className="page-card-footer"),
-        ],
+        children=children,
     )

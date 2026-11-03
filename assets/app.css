@@ -206,6 +206,17 @@ html, body {
   white-space: nowrap;
 }
 
+/* Why a page needs review ("possible blank", "suspect page №", …) */
+.page-card-review {
+  font-size: 9px;
+  color: var(--warning, #c9a227);
+  padding: 0 6px 3px;
+  background: var(--surface-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .page-card-status {
   width: 8px;
   height: 8px;

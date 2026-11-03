@@ -21,13 +21,28 @@ from dash.exceptions import PreventUpdate
 _PROCESSING_PLACEHOLDER_ID = "strip-processing-placeholder"
 
 
-def _needs_review(page: dict) -> bool:
-    """True when the page wants a human look: a blank suggestion awaiting
-    acceptance, or a suspect printed page number (the same signals that
-    put the warning dot on the card)."""
-    if page.get("detected_blank") and not page.get("is_blank", False):
-        return True
-    return ((page.get("page_number") or {}).get("status") == "suspect")
+# A blank verdict below this confidence means the classifier was not sure
+# either way (0.7: ambiguous sharpness band, 0.6: no detector available) —
+# worth a human look even when the verdict was "content".
+_BLANK_CONFIDENT = 0.9
+
+
+def _review_reasons(page: dict) -> list[str]:
+    """Why this page wants a human look (empty = it doesn't): a blank
+    suggestion awaiting acceptance, an uncertain blank verdict, or a
+    suspect printed page number. These are the signals that put the
+    warning dot on the card; the reasons are shown on it verbatim."""
+    reasons = []
+    if not page.get("is_blank", False):
+        conf = page.get("blank_confidence")
+        if page.get("detected_blank"):
+            reasons.append("possible blank")
+        elif (page.get("detected_blank") is False
+              and conf is not None and conf < _BLANK_CONFIDENT):
+            reasons.append("uncertain blank")
+    if (page.get("page_number") or {}).get("status") == "suspect":
+        reasons.append("suspect page №")
+    return reasons
 
 
 def _blank_thumb_src(pages: list[dict]) -> str:
@@ -107,7 +122,8 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
     review_only = (strip_filter == "review")
     cards = []
     for i, page in enumerate(pages):
-        if review_only and not _needs_review(page):
+        reasons = _review_reasons(page)
+        if review_only and not reasons:
             continue
         filename = page.get("filename", "")
         is_blank = page.get("is_blank", False)
@@ -147,7 +163,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
                 else str(pn["number"])
             pn_label = f"({num_txt})" if pn.get("status") == "inferred" \
                 else f"#{num_txt}"
-        if (pn.get("status") == "suspect" or detected_blank) and status == "done":
+        if reasons and status == "done":
             status = "warning"
 
         cards.append(make_page_card(
@@ -158,6 +174,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
             selected=(i == sel),
             page_number_label=pn_label,
             blank_label="blank" if is_blank else ("blank?" if detected_blank else None),
+            review_reasons=reasons,
         ))
 
     if review_only and not cards:
