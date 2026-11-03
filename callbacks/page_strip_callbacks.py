@@ -21,6 +21,17 @@ from dash.exceptions import PreventUpdate
 _PROCESSING_PLACEHOLDER_ID = "strip-processing-placeholder"
 
 
+def _blank_thumb_src(pages: list[dict]) -> str:
+    """Small white data-URI thumbnail at the book page's aspect ratio, so
+    an accepted blank shows in the strip as it will appear at export."""
+    import numpy as np
+    from pipeline.book.blank_pages import blank_canvas_size
+    from store.cache import numpy_to_b64
+    w, h = blank_canvas_size(pages)
+    tw = max(1, round(80 * w / h))
+    return numpy_to_b64(np.full((80, tw, 3), 255, dtype=np.uint8), fmt="PNG")
+
+
 def _is_processing_placeholder(children) -> bool:
     """True when the strip currently shows the batch-run placeholder
     (children arrive serialised as component dicts)."""
@@ -78,6 +89,10 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
 
     sel = (ui or {}).get("selected_page_index", 0)
 
+    # One white thumbnail shared by every accepted blank (lazy: most books
+    # have none at all).
+    blank_src = None
+
     cards = []
     for i, page in enumerate(pages):
         filename = page.get("filename", "")
@@ -85,7 +100,11 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
         transforms = page.get("transforms", {})
 
         thumb_src = None
-        if input_dir and not is_blank:
+        if is_blank:
+            if blank_src is None:
+                blank_src = _blank_thumb_src(pages)
+            thumb_src = blank_src
+        elif input_dir:
             # No per-page exists()/stat() here: with 200+ pages on a network
             # drive those calls stall every re-render (this fires on each
             # poll tick during a batch). Thumbnails were ensured before
@@ -96,7 +115,9 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, current):
             thumb_src = f"/thumb/{filename}?v={v}"
         detected_blank = bool(page.get("detected_blank")) and not is_blank
         if is_blank:
-            status = "pending"
+            # Nothing left to do on an accepted blank: it exports as the
+            # white canvas the thumbnail shows.
+            status = "done"
         elif transforms:
             status = "done"
         else:

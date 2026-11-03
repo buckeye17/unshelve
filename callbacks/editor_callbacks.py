@@ -283,8 +283,12 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
     cache = ImageCache(input_dir / ".unshelve")
     filename = page.get("filename", "")
 
-    if page.get("is_blank"):
-        return None
+    if page.get("is_blank") and view_mode != "raw":
+        # An accepted blank exports as a clean white canvas at the book's
+        # final page size; every processed view portrays exactly that.
+        # The raw view keeps showing the scan so the flag can be verified.
+        from pipeline.book.blank_pages import blank_canvas
+        return numpy_to_b64(blank_canvas(project.get("pages", [])))
 
     if view_mode == "raw":
         raw = img_dir / filename

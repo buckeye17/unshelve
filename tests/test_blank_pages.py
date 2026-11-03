@@ -125,6 +125,62 @@ def test_blank_entries_caches_per_page(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
+# ── Export portrayal: the white canvas ─────────────────────────────────────────
+
+def _page(index, scale=None, is_blank=False):
+    tf = {}
+    if scale:
+        tf["scale"] = {"tool": "uniform_scale",
+                       "params": {"target_width_px": scale[0],
+                                  "target_height_px": scale[1]}}
+    return {"index": index, "filename": f"p{index}.png",
+            "transforms": tf, "is_blank": is_blank}
+
+
+def test_blank_canvas_size_is_book_median_of_nonblank_pages():
+    from pipeline.book.blank_pages import blank_canvas_size
+    pages = [_page(0, scale=(2400, 3400)),
+             _page(1, scale=(2402, 3398)),
+             _page(2, scale=(2398, 3402)),
+             # The blank itself may carry stale pre-acceptance geometry —
+             # it must not vote on the canvas.
+             _page(3, scale=(900, 900), is_blank=True)]
+    assert blank_canvas_size(pages) == (2400, 3400)
+
+
+def test_blank_canvas_size_falls_back_without_geometry():
+    from pipeline.book.blank_pages import blank_canvas_size, _FALLBACK_CANVAS
+    assert blank_canvas_size([_page(0), _page(1, is_blank=True)]) \
+        == _FALLBACK_CANVAS
+
+
+def test_blank_canvas_is_pure_white_at_book_size():
+    from pipeline.book.blank_pages import blank_canvas
+    pages = [_page(0, scale=(200, 300)), _page(1, is_blank=True)]
+    canvas = blank_canvas(pages)
+    assert canvas.shape == (300, 200, 3)
+    assert canvas.min() == 255
+
+
+def test_editor_portrays_accepted_blank_as_export_white(tmp_path):
+    """Every processed-style editor view of an accepted blank is the same
+    white canvas the page exports as (raw view keeps the scan)."""
+    from callbacks.editor_callbacks import _get_image_src
+    import base64, io
+    from PIL import Image
+
+    pages = [_page(0, scale=(200, 300)), _page(1, is_blank=True)]
+    project = {"input_dir": str(tmp_path), "pages": pages,
+               "stage_configs": []}
+    for mode in ("processed", "diff", "stage:crop"):
+        src = _get_image_src(project, pages[1], mode)
+        assert src and src.startswith("data:image/")
+        data = base64.b64decode(src.split(",", 1)[1])
+        img = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
+        assert img.shape == (300, 200, 3)
+        assert img.min() >= 250    # JPEG-encoded pure white
+
+
 def test_crop_blank_guard_on_show_through(tmp_path):
     """The crop stage itself must fall back to the paper box on a
     show-through-only page instead of cropping to the ghost text."""

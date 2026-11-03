@@ -156,6 +156,41 @@ def detect_blank(image: np.ndarray, box_counter=text_box_count) -> dict:
             "sharp": round(sharp, 5), "text_boxes": int(boxes)}
 
 
+# ── Export portrayal of an accepted blank ──────────────────────────────────────
+
+# Fallback canvas when no page carries scale geometry yet: A4 at 300 DPI,
+# the scale stage's own default target.
+_FALLBACK_CANVAS = (2480, 3508)
+
+
+def blank_canvas_size(pages: list[dict]) -> tuple[int, int]:
+    """(width, height) of the white canvas an accepted blank page becomes
+    at export: the book's final processed page size, i.e. the median of
+    the non-blank pages' scale targets."""
+    import statistics
+    from pipeline.book.margins import stage_params
+    ws, hs = [], []
+    for page in pages:
+        if page.get("is_blank"):
+            continue
+        params = stage_params(page.get("transforms") or {}, "scale")
+        w, h = params.get("target_width_px"), params.get("target_height_px")
+        if w and h:
+            ws.append(int(w))
+            hs.append(int(h))
+    if not ws:
+        return _FALLBACK_CANVAS
+    return round(statistics.median(ws)), round(statistics.median(hs))
+
+
+def blank_canvas(pages: list[dict]) -> np.ndarray:
+    """The image an accepted blank page exports as: clean white at the
+    book's final page size. The UI previews use the same image, so a
+    blank page looks identical in the app and in the export."""
+    w, h = blank_canvas_size(pages)
+    return np.full((h, w, 3), 255, dtype=np.uint8)
+
+
 # ── Book pass over the raw scans ───────────────────────────────────────────────
 
 def _cached_or_detect(cache, img_dir: Path, filename: str) -> dict | None:

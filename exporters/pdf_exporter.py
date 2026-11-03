@@ -85,15 +85,23 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> None:
     usable_w = page_w_mm - ml - mr
     usable_h = page_h_mm - mt - mb
 
+    # Accepted blanks become a clean white canvas at the book's final page
+    # size, whatever their cache holds (the processed image of a blank page
+    # predates its acceptance). Built once: it is the same for every blank.
+    _blank_image: Optional[np.ndarray] = None
+
     for page in project.get("pages", []):
         filename = page["filename"]
 
         # Load processed image (fall back to raw)
         proc_path = cache.processed_path(filename)
-        if proc_path.exists():
+        if page.get("is_blank"):
+            if _blank_image is None:
+                from pipeline.book.blank_pages import blank_canvas
+                _blank_image = blank_canvas(project.get("pages", []))
+            image = _blank_image
+        elif proc_path.exists():
             image = cache.load_image(proc_path)
-        elif page.get("is_blank"):
-            image = np.full((2480, 2000, 3), 255, dtype=np.uint8)
         else:
             raw_path = img_dir / filename
             if not raw_path.exists():
