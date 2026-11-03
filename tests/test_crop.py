@@ -258,6 +258,34 @@ def test_tight_text_crop_keeps_sparse_dark_content():
         result["warnings"]
 
 
+def test_tight_text_crop_ignores_hand_in_frame():
+    """A hand holding the page reaches past the border band and its crease
+    shadows can be as dark as ink — but every piece sits beside the text
+    column, so none may widen the box. Marks over the text region
+    (highlighter) must still be kept."""
+    from pipeline.registry import get_tool
+
+    tool = get_tool("crop", "tight_text_crop")
+    canvas = np.full((400, 700, 3), 235, dtype=np.uint8)
+    canvas[:, 200:700] = make_text_page(width=500, height=400,
+                                        word_len=(40, 90))
+    expected = ink_bbox(canvas)
+
+    canvas[120:260, 100:130] = (200, 150, 125)   # flesh, past the band
+    canvas[160:200, 132:140] = (90, 50, 40)      # dark crease shadow
+    box = tool["compute"](canvas, {"margin_px": 0})["params"]["crop_box"]
+    for got, want in zip(box, expected):
+        assert abs(got - want) <= 3, \
+            f"hand in frame moved the box: {box} vs ink bbox {expected}"
+
+    # Marks overlapping the text column are content (e.g. highlighter)
+    page2 = make_text_page(width=500, height=400, word_len=(40, 90))
+    page2[200:212, 100:300] = (250, 240, 120)
+    result = tool["compute"](page2, {"margin_px": 0})
+    assert not any("beside the text column" in w for w in result["warnings"]), \
+        result["warnings"]
+
+
 NEW_TOOLS = ["edge_profile_crop", "text_region_crop", "page_quad_crop",
              "tight_text_crop"]
 

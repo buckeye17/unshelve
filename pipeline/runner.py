@@ -296,10 +296,80 @@ def process_all(
                         "error": str(exc),
                     })
 
+        _normalize_margins(input_dir, all_pages or pages, stage_configs,
+                           progress_queue)
         _detect_blank_pages(input_dir, all_pages or pages, progress_queue)
         _verify_page_numbers(input_dir, all_pages or pages, progress_queue)
     finally:
         progress_queue.put({"type": "done"})
+
+
+# ── Book pass: margin normalisation ────────────────────────────────────────────
+
+def _margin_render_worker(args: tuple) -> dict:
+    """Top-level worker (picklable for spawn): re-render one page's
+    pipeline tail with normalised margin pads."""
+    page_index, filename, input_dir_str, pad_px, stage_configs = args
+    from pipeline.book.margins import renormalize_page
+    out = renormalize_page(input_dir_str, filename, pad_px, stage_configs)
+    return {"index": page_index, **out}
+
+
+def _normalize_margins(input_dir: Path, pages: list[dict],
+                       stage_configs: list[dict], progress_queue) -> None:
+    """Book pass: derive the book's page/margin design from every page's
+    crop geometry and bring each page's margin pads onto it, re-rendering
+    the pipeline tail of the pages whose pads change.
+
+    The design used is also reported (margin_pages message) so the client
+    can store it in the margin stage config as ``book_design``: later runs
+    and single-page edits then compute normalised pads directly, and this
+    pass finds (almost) nothing to re-render.
+    """
+    import concurrent.futures
+    from pipeline.book.margins import normalization_plan
+    from store.cache import ImageCache
+
+    try:
+        cache = ImageCache(input_dir / ".unshelve")
+        page_tf: list[tuple[dict, dict]] = []
+        for page in pages:
+            if page.get("is_blank"):
+                continue
+            tf = cache.load_transforms(page["filename"])
+            if tf:
+                page_tf.append((page, tf))
+
+        design, todo = normalization_plan(page_tf, stage_configs)
+        if design is None:
+            progress_queue.put({"type": "margin_pages", "results": [],
+                                "design": None})
+            return
+
+        progress_queue.put({"type": "margin_start", "total": len(todo)})
+        results: list[dict] = []
+        if todo:
+            done = 0
+            args_list = [(index, filename, str(input_dir), pad, stage_configs)
+                         for index, filename, pad in todo]
+            with concurrent.futures.ProcessPoolExecutor() as executor:
+                futures = {executor.submit(_margin_render_worker, args): args
+                           for args in args_list}
+                for future in concurrent.futures.as_completed(futures):
+                    done += 1
+                    progress_queue.put({"type": "margin_progress",
+                                        "done": done})
+                    try:
+                        results.append(future.result())
+                    except Exception as exc:
+                        progress_queue.put({
+                            "type": "margin_error",
+                            "error": f"{futures[future][1]}: {exc}",
+                        })
+        progress_queue.put({"type": "margin_pages", "results": results,
+                            "design": design})
+    except Exception as exc:
+        progress_queue.put({"type": "margin_error", "error": str(exc)})
 
 
 # The page-number OCR runs in its own persistent single-worker process:

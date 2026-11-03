@@ -106,6 +106,27 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     h, w = image.shape[:2]
     warnings: list[str] = []
 
+    # A stored book design (written into the stage config by the margin
+    # normalisation pass, pipeline.book.margins) wins over the per-page
+    # placement below: it keeps every page of the book on one canvas.
+    design = params.get("book_design")
+    if design:
+        from pipeline.book.margins import pads_for_page
+        crop_params = prior.get("crop") or {}
+        pad = pads_for_page(design, crop_params)
+        if pad is not None:
+            cb = crop_params["crop_box"]
+            s = w / (cb[2] - cb[0])
+            if abs(s - h / (cb[3] - cb[1])) > 0.05 * s:
+                warnings.append("Image aspect no longer matches the crop "
+                                "box; margins may be approximate.")
+            return ToolResult(
+                stage="margin", tool_name="reconstruct_margins",
+                params={"pad_px": [int(round(p * s)) for p in pad],
+                        "fill_rgb": _fill_colour(image)},
+                confidence=0.9, warnings=warnings,
+            )
+
     gaps = _crop_geometry(prior, w, h, warnings)
     fallback = round(fb * w)
     if gaps is None:

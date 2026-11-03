@@ -65,8 +65,10 @@ _pipeline_state: dict = {
     "errors": [], "pending_results": [],
     "phase": "pages", "verify_done": 0, "verify_total": 0,
     "blank_done": 0, "blank_total": 0,
+    "margin_done": 0, "margin_total": 0,
     "pending_page_numbers": None,
     "pending_blank_pages": None,
+    "pending_margin_pages": None,
     "stages": [], "stage_done": {},
 }
 _pipeline_state_lock = threading.Lock()
@@ -97,8 +99,10 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
             errors=[], pending_results=[],
             phase="pages", verify_done=0, verify_total=0,
             blank_done=0, blank_total=0,
+            margin_done=0, margin_total=0,
             pending_page_numbers=None,
             pending_blank_pages=None,
+            pending_margin_pages=None,
             stages=stages, stage_done={},
         )
 
@@ -115,12 +119,13 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
     t.start()
 
 
-def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None, list[dict] | None]:
+def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None,
+                             list[dict] | None, dict | None]:
     """Drain the progress queue into the server-side state and return
     (progress snapshot, new page_done messages, page-number entries,
-    blank-page entries — the last two set when their book pass finishes,
-    and repeated on every later poll of the run: the client marks them
-    applied in its own store).
+    blank-page entries, margin-normalisation payload — the last three set
+    when their book pass finishes, and repeated on every later poll of
+    the run: the client marks them applied in its own store).
 
     The snapshot carries absolute values, so applying it client-side is
     idempotent — overlapping poll requests or a lost HTTP response cannot
@@ -148,6 +153,21 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None, list[dict] | N
                 stage = msg.get("stage")
                 _pipeline_state["stage_done"][stage] = \
                     _pipeline_state["stage_done"].get(stage, 0) + 1
+            elif msg_type == "margin_start":
+                _pipeline_state["phase"] = "margins"
+                _pipeline_state["margin_total"] = msg.get("total", 0)
+                _pipeline_state["margin_done"] = 0
+            elif msg_type == "margin_progress":
+                _pipeline_state["margin_done"] = msg.get("done", 0)
+            elif msg_type == "margin_pages":
+                _pipeline_state["pending_margin_pages"] = {
+                    "results": msg.get("results") or [],
+                    "design": msg.get("design"),
+                }
+            elif msg_type == "margin_error":
+                _pipeline_state["errors"].append(
+                    f"Margin normalisation failed: {msg.get('error')}"
+                )
             elif msg_type == "blank_start":
                 _pipeline_state["phase"] = "blanks"
                 _pipeline_state["blank_total"] = msg.get("total", 0)
@@ -186,6 +206,7 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None, list[dict] | N
         # carrying HTTP response can be aborted mid-flight, like any tick).
         page_numbers = _pipeline_state["pending_page_numbers"]
         blank_pages = _pipeline_state["pending_blank_pages"]
+        margin_pages = _pipeline_state["pending_margin_pages"]
         snapshot = {
             "running": _pipeline_state["running"],
             "scope": _pipeline_state["scope"],
@@ -197,7 +218,9 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None, list[dict] | N
             "verify_total": _pipeline_state["verify_total"],
             "blank_done": _pipeline_state["blank_done"],
             "blank_total": _pipeline_state["blank_total"],
+            "margin_done": _pipeline_state["margin_done"],
+            "margin_total": _pipeline_state["margin_total"],
             "stages": list(_pipeline_state["stages"]),
             "stage_done": dict(_pipeline_state["stage_done"]),
         }
-    return snapshot, results, page_numbers, blank_pages
+    return snapshot, results, page_numbers, blank_pages, margin_pages

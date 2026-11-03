@@ -90,6 +90,23 @@ _BLANK_BRIGHT_FRAC = 0.6
 # content starts near the margin but extends inward).
 _BORDER_BAND_FRAC = 0.15
 
+# A single component confined to the border band whose ink is clearly
+# lighter than print is a holding finger's edge, a page-stack shadow, or
+# gutter junk — never text. Real print measures a ≥ ~157 grey-level delta
+# to paper on the sample library (a page number included); finger edges
+# measure ≤ ~150. The margin keeps genuinely dark page furniture safe.
+_BAND_JUNK_DELTA = 155
+# A hand holding the page reaches past the border band, as blobs that sit
+# entirely beside the text column. The column is anchored on the line-like
+# components (at least this fraction of the widest blob — body lines, a
+# figure); anything wholly outside its x-span plus the slack is junk,
+# however dark (crease shadows between fingers measure like ink). Page
+# furniture is safe: numbers and running heads sit within the column.
+# The ink-share cap keeps the rule from ever gutting an unusual layout.
+_COLUMN_MIN_WIDTH_FRAC = 0.45
+_COLUMN_SLACK_FRAC = 0.02
+_COLUMN_JUNK_MAX_SHARE = 0.15
+
 
 def _is_paperish(gray: np.ndarray) -> bool:
     return float((gray > _BLANK_BRIGHT_LEVEL).mean()) >= _BLANK_BRIGHT_FRAC
@@ -308,6 +325,55 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
             )
         comps = solid
 
+    # Faint blobs confined to the border band are holding fingers or
+    # page-stack shadows, never content: real print is far darker.
+    paper = float(np.percentile(gray, 75))
+
+    def _comp_ink(c: dict, channel: np.ndarray) -> np.ndarray:
+        x0, y0, x1, y1 = c["box"]
+        sel = (labels[y0:y1, x0:x1] == c["id"]) & (ink[y0:y1, x0:x1] > 0)
+        return channel[y0:y1, x0:x1][sel]
+
+    def _ink_delta(c: dict) -> float:
+        if "ink_delta" not in c:
+            vals = _comp_ink(c, gray)
+            c["ink_delta"] = paper - float(np.median(vals)) \
+                if vals.size else 0.0
+        return c["ink_delta"]
+
+    dark = [c for c in comps
+            if not (_in_border_band(list(c["box"]), w, h)
+                    and _ink_delta(c) < _BAND_JUNK_DELTA)]
+    if dark:
+        if len(dark) < len(comps):
+            warnings.append(
+                f"Ignored {len(comps) - len(dark)} faint blob(s) in the "
+                f"border band (finger or page-edge shadow)."
+            )
+        comps = dark
+
+    # A hand holding the page reaches past the border band; its pieces all
+    # sit beside the text column, so anchor the column on the line-like
+    # blobs and drop whatever lies wholly outside its horizontal span.
+    max_width = max(c["box"][2] - c["box"][0] for c in comps)
+    core = [c for c in comps
+            if c["box"][2] - c["box"][0] >= _COLUMN_MIN_WIDTH_FRAC * max_width]
+    if core:
+        slack = _COLUMN_SLACK_FRAC * w
+        span_l = min(c["box"][0] for c in core) - slack
+        span_r = max(c["box"][2] for c in core) + slack
+        beside = [c for c in comps
+                  if c["box"][2] <= span_l or c["box"][0] >= span_r]
+        total_ink = sum(c["area"] for c in comps) or 1
+        if beside and len(beside) < len(comps) and \
+                sum(c["area"] for c in beside) / total_ink \
+                < _COLUMN_JUNK_MAX_SHARE:
+            warnings.append(
+                f"Ignored {len(beside)} blob(s) beside the text column "
+                f"(hand in frame or gutter junk)."
+            )
+            comps = [c for c in comps if c not in beside]
+
     comps = _trim_stray_marks(comps, w, h, warnings)
 
     # Tight box: measured on the raw ink pixels of the kept components,
@@ -342,7 +408,6 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     # so the sharpness test covers them); a box confined to the border band
     # is a page-stack edge or finger whatever it looks like.
     from pipeline.book.blank_pages import central_sharp_fraction
-    paper = float(np.percentile(gray, 75))
     ink_delta = paper - float(np.median(gray[ys, xs]))
     box_sharp = central_sharp_fraction(gray[box[1]:box[3], box[0]:box[2]])
     if _is_paperish(gray) and \

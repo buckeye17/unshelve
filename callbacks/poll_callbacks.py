@@ -43,7 +43,7 @@ def cb_poll_pipeline(n_intervals, status, project):
         raise PreventUpdate
 
     from runtime import poll_pipeline
-    snapshot, results, page_numbers, blank_pages = poll_pipeline()
+    snapshot, results, page_numbers, blank_pages, margin_pages = poll_pipeline()
 
     pages = project.get("pages", [])
     proj_patch = Patch()
@@ -63,6 +63,38 @@ def cb_poll_pipeline(n_intervals, status, project):
             }
 
     toast = no_update
+    if margin_pages and status.get("margin_pages_applied", False):
+        margin_pages = None   # already in the store; don't re-patch or re-toast
+    if margin_pages:
+        from callbacks.project_callbacks import _toast
+        by_index = {p["index"]: i for i, p in enumerate(pages)}
+        n_applied = 0
+        for entry in margin_pages.get("results") or []:
+            list_idx = by_index.get(entry["index"])
+            if list_idx is None:
+                continue
+            transforms = pages[list_idx].get("transforms") or {}
+            if transforms.get("margin"):
+                proj_patch["pages"][list_idx]["transforms"]["margin"][
+                    "params"]["pad_px"] = entry["pad_px"]
+                n_applied += 1
+            if entry.get("scale_params") and transforms.get("scale"):
+                proj_patch["pages"][list_idx]["transforms"]["scale"][
+                    "params"] = entry["scale_params"]
+        design = margin_pages.get("design")
+        if design:
+            cfg_idx = next(
+                (i for i, c in enumerate(project.get("stage_configs") or [])
+                 if c.get("stage") == "margin"), None)
+            if cfg_idx is not None:
+                proj_patch["stage_configs"][cfg_idx]["params"]["book_design"] \
+                    = design
+        if n_applied:
+            W, H = (margin_pages.get("design") or {}).get("canvas", ["?", "?"])
+            toast = _toast(
+                f"Margins normalised on {n_applied} page(s) — "
+                f"all pages now share a {W}×{H} canvas.", "success")
+
     if blank_pages and status.get("blank_pages_applied", False):
         blank_pages = None    # already in the store; don't re-patch or re-toast
     if blank_pages:
@@ -116,10 +148,11 @@ def cb_poll_pipeline(n_intervals, status, project):
         or snapshot["phase"] != status.get("phase", "pages")
         or snapshot["verify_done"] != status.get("verify_done", 0)
         or snapshot["blank_done"] != status.get("blank_done", 0)
+        or snapshot["margin_done"] != status.get("margin_done", 0)
         or snapshot["stage_done"] != status.get("stage_done", {})
     )
     if not results and not status_changed and page_numbers is None \
-            and blank_pages is None:
+            and blank_pages is None and margin_pages is None:
         raise PreventUpdate
 
     status_patch = Patch()
@@ -132,8 +165,12 @@ def cb_poll_pipeline(n_intervals, status, project):
     status_patch["verify_total"] = snapshot["verify_total"]
     status_patch["blank_done"] = snapshot["blank_done"]
     status_patch["blank_total"] = snapshot["blank_total"]
+    status_patch["margin_done"] = snapshot["margin_done"]
+    status_patch["margin_total"] = snapshot["margin_total"]
     status_patch["stages"] = snapshot["stages"]
     status_patch["stage_done"] = snapshot["stage_done"]
+    if margin_pages:
+        status_patch["margin_pages_applied"] = True
     if blank_pages:
         status_patch["blank_pages_applied"] = True
     if page_numbers:
@@ -182,10 +219,13 @@ def cb_render_progress_modal(status):
     phase = ps.get("phase", "pages")
     verifying = phase == "verifying"
     blanks = phase == "blanks"
+    margins = phase == "margins"
     v_done = ps.get("verify_done", 0)
     v_total = ps.get("verify_total", 0)
     b_done = ps.get("blank_done", 0)
     b_total = ps.get("blank_total", 0)
+    m_done = ps.get("margin_done", 0)
+    m_total = ps.get("margin_total", 0)
 
     stages = ps.get("stages") or []
     stage_done = ps.get("stage_done") or {}
@@ -195,6 +235,8 @@ def cb_render_progress_modal(status):
         bars.append(_progress_row(
             STAGE_DISPLAY_NAMES.get(s, s.title()), pct,
             active=phase == "pages" and 0 < pct < 100))
+    m_pct = (m_done / m_total * 100) if m_total else 0
+    bars.append(_progress_row("Uniform margins", m_pct, active=margins))
     b_pct = (b_done / b_total * 100) if b_total else 0
     bars.append(_progress_row("Blank pages", b_pct, active=blanks))
     v_pct = (v_done / v_total * 100) if v_total else 0
@@ -204,6 +246,8 @@ def cb_render_progress_modal(status):
         label = f"Verifying page numbers: {v_done} / {v_total} pages"
     elif blanks:
         label = f"Detecting blank pages: {b_done} / {b_total} pages"
+    elif margins:
+        label = f"Normalising margins: {m_done} / {m_total} pages"
     else:
         label = f"Processing: {done} / {total} pages"
 
@@ -237,6 +281,9 @@ def cb_render_status_bar(pipeline_status, project, loading, _thumb_tick):
     elif ps.get("running") and ps.get("phase") == "blanks":
         pipeline_txt = (f"Detecting blank pages: "
                         f"{ps.get('blank_done', 0)}/{ps.get('blank_total', 0)}")
+    elif ps.get("running") and ps.get("phase") == "margins":
+        pipeline_txt = (f"Normalising margins: "
+                        f"{ps.get('margin_done', 0)}/{ps.get('margin_total', 0)}")
     elif ps.get("running"):
         prog = ps.get("progress", {})
         done = prog.get("done", 0)

@@ -64,7 +64,20 @@ being aggregated.
 > needed on only 15 pages. One change of plan: CRAFT fires on strong
 > show-through too, so the gate verifies each detected box's sharpness —
 > real text boxes measure sharp-fraction ≥ 0.17, show-through boxes exactly
-> 0.0. The margin-consistency metric (rest of Phase 0) ships with Phase 2.
+> 0.0.
+>
+> **Phase 2 is implemented** (margin metric `tests/check_margin_consistency.py`
+> + book pass `pipeline/book/margins.py`), with two changes of plan found in
+> the data. (1) The detected paper gaps cannot anchor a margin design: the
+> paper is clipped by the scan on 48–100 % of sides (camera framing), so the
+> design is one canvas (median paper size), horizontally centred text, and a
+> book-median vertical share — no recto/verso gap medians. (2) The dominant
+> margin-noise source was the crop stage catching the *holding hand*: a thumb
+> edge inflated ~half of all even pages' text boxes by ~200 px. Two new crop
+> filters (faint blobs confined to the border band; blobs wholly beside the
+> line-anchored text column) fix this at the source. Simulated on both books:
+> canvas-height sd 266→0.8 px and 71→0 px, full-page margin sd ≤ 1.4 % on
+> every side, and parity bias gone.
 
 ### Phase 0 — Ground truth & metrics (prerequisite, ~small)
 

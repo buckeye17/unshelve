@@ -65,8 +65,9 @@ def test_modal_shows_one_bar_per_stage_plus_verify():
     }
     opened, bars, label, errors = cb_render_progress_modal(status)
     assert opened is True
-    assert len(bars) == 5        # three stages + blank pass + page numbers
-    assert _bar_values(bars) == [pytest.approx(50.0), pytest.approx(25.0), 0, 0, 0]
+    assert len(bars) == 6   # three stages + margins + blank pass + page numbers
+    assert _bar_values(bars) == [pytest.approx(50.0), pytest.approx(25.0),
+                                 0, 0, 0, 0]
     assert "3 / 12" in label
     assert errors == ""
 
@@ -103,7 +104,7 @@ def test_modal_handles_zero_total_and_errors():
     }
     opened, bars, label, errors = cb_render_progress_modal(status)
     assert opened is True
-    assert _bar_values(bars) == [0, 0, 0]   # no division by zero
+    assert _bar_values(bars) == [0, 0, 0, 0]   # no division by zero
     assert "1 page(s) failed" in errors
 
 
@@ -128,8 +129,10 @@ def fake_queue(monkeypatch):
             total=8, done=0, errors=[], pending_results=[],
             phase="pages", verify_done=0, verify_total=0,
             blank_done=0, blank_total=0,
+            margin_done=0, margin_total=0,
             pending_page_numbers=None,
             pending_blank_pages=None,
+            pending_margin_pages=None,
         )
     return q
 
@@ -141,7 +144,7 @@ def test_poll_pipeline_reports_absolute_progress(fake_queue):
     for i in range(3):
         fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
 
-    snapshot, results, _, _ = runtime.poll_pipeline()
+    snapshot, results, _, _, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 3 and snapshot["running"] is True
     assert [r["page_index"] for r in results] == [0, 1, 2]
 
@@ -149,13 +152,13 @@ def test_poll_pipeline_reports_absolute_progress(fake_queue):
         fake_queue.put({"type": "page_done", "page_index": i, "transforms": {}})
     fake_queue.put({"type": "done"})
 
-    snapshot, results, _, _ = runtime.poll_pipeline()
+    snapshot, results, _, _, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 8 and snapshot["running"] is False
     assert len(results) == 5
 
     # Idempotent: a poll after a lost HTTP response re-reports the same truth
     # (this is what un-sticks a client whose previous update never arrived).
-    snapshot, results, _, _ = runtime.poll_pipeline()
+    snapshot, results, _, _, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 8 and snapshot["running"] is False
     assert results == []          # page results are delivered exactly once
 
@@ -170,13 +173,13 @@ def test_poll_pipeline_counts_errors_and_stays_running_for_verify(fake_queue):
     # All pages are counted, but the run only ends on "done" (which the
     # runner guarantees via try/finally) — the page-number verification
     # phase still runs after the last page.
-    snapshot, _, _, _ = runtime.poll_pipeline()
+    snapshot, _, _, _, _ = runtime.poll_pipeline()
     assert snapshot["done"] == 8
     assert snapshot["running"] is True
     assert snapshot["errors"] == ["Page 7: boom"]
 
     fake_queue.put({"type": "done"})
-    snapshot, _, _, _ = runtime.poll_pipeline()
+    snapshot, _, _, _, _ = runtime.poll_pipeline()
     assert snapshot["running"] is False
 
 
@@ -188,7 +191,7 @@ def test_poll_pipeline_verify_phase_and_page_numbers(fake_queue):
     fake_queue.put({"type": "verify_start", "total": 8})
     fake_queue.put({"type": "verify_progress", "done": 5})
 
-    snapshot, _, page_numbers, _ = runtime.poll_pipeline()
+    snapshot, _, page_numbers, _, _ = runtime.poll_pipeline()
     assert snapshot["running"] is True
     assert snapshot["phase"] == "verifying"
     assert snapshot["verify_done"] == 5 and snapshot["verify_total"] == 8
@@ -199,13 +202,13 @@ def test_poll_pipeline_verify_phase_and_page_numbers(fake_queue):
     fake_queue.put({"type": "page_numbers", "results": entries})
     fake_queue.put({"type": "done"})
 
-    snapshot, _, page_numbers, _ = runtime.poll_pipeline()
+    snapshot, _, page_numbers, _, _ = runtime.poll_pipeline()
     assert snapshot["running"] is False
     assert page_numbers == entries
 
     # Re-reported on later polls: the carrying HTTP response can be aborted,
     # so delivery is at-least-once and the client acknowledges in its store.
-    _, _, page_numbers, _ = runtime.poll_pipeline()
+    _, _, page_numbers, _, _ = runtime.poll_pipeline()
     assert page_numbers == entries
 
 
@@ -215,7 +218,7 @@ def test_poll_pipeline_blank_phase_and_payload(fake_queue):
     fake_queue.put({"type": "blank_start", "total": 8})
     fake_queue.put({"type": "blank_progress", "done": 3})
 
-    snapshot, _, _, blank_pages = runtime.poll_pipeline()
+    snapshot, _, _, blank_pages, _ = runtime.poll_pipeline()
     assert snapshot["phase"] == "blanks"
     assert snapshot["blank_done"] == 3 and snapshot["blank_total"] == 8
     assert blank_pages is None
@@ -224,8 +227,34 @@ def test_poll_pipeline_blank_phase_and_payload(fake_queue):
                for i in range(8)]
     fake_queue.put({"type": "blank_pages", "results": entries})
 
-    _, _, _, blank_pages = runtime.poll_pipeline()
+    _, _, _, blank_pages, _ = runtime.poll_pipeline()
     assert blank_pages == entries
     # At-least-once delivery, like the page-number payload
-    _, _, _, blank_pages = runtime.poll_pipeline()
+    _, _, _, blank_pages, _ = runtime.poll_pipeline()
     assert blank_pages == entries
+
+
+def test_poll_pipeline_margin_phase_and_payload(fake_queue):
+    import runtime
+
+    fake_queue.put({"type": "margin_start", "total": 6})
+    fake_queue.put({"type": "margin_progress", "done": 2})
+
+    snapshot, _, _, _, margin_pages = runtime.poll_pipeline()
+    assert snapshot["phase"] == "margins"
+    assert snapshot["margin_done"] == 2 and snapshot["margin_total"] == 6
+    assert margin_pages is None
+
+    design = {"canvas": [2000, 3000], "text_w": 1700, "text_h": 2600,
+              "v_share": 0.45, "pages_used": 6}
+    entries = [{"index": i, "pad_px": [100, 150, 100, 150],
+                "scale_params": None, "size": [2000, 3000]}
+               for i in range(6)]
+    fake_queue.put({"type": "margin_pages", "results": entries,
+                    "design": design})
+
+    _, _, _, _, margin_pages = runtime.poll_pipeline()
+    assert margin_pages == {"results": entries, "design": design}
+    # At-least-once delivery, like the other book-pass payloads
+    _, _, _, _, margin_pages = runtime.poll_pipeline()
+    assert margin_pages == {"results": entries, "design": design}
