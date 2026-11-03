@@ -28,10 +28,22 @@ _BLANK_CONFIDENT = 0.9
 
 
 def _review_reasons(page: dict) -> list[str]:
-    """Why this page wants a human look (empty = it doesn't): a blank
-    suggestion awaiting acceptance, an uncertain blank verdict, or a
-    suspect printed page number. These are the signals that put the
-    warning dot on the card; the reasons are shown on it verbatim."""
+    """Why this page wants a human look (empty = it doesn't).
+
+    Blankness: a blank suggestion awaiting acceptance, or an uncertain
+    blank verdict.
+
+    Order: page-number tracking exists to prove the scans are complete,
+    unique and in order, so a page is flagged whenever that arithmetic
+    could not confirm its position — "suspect" (the number sequence
+    breaks around it: a missing, duplicated or misordered scan, or a
+    stubborn misread) and "unknown" (nothing to verify against) both
+    mean unconfirmed order. "verified" and "inferred" both prove it.
+    No entry at all means the book pass has not run, which flags
+    nothing.
+
+    These are the signals that put the warning dot on the card; the
+    reasons are shown on it verbatim."""
     reasons = []
     if not page.get("is_blank", False):
         conf = page.get("blank_confidence")
@@ -40,8 +52,11 @@ def _review_reasons(page: dict) -> list[str]:
         elif (page.get("detected_blank") is False
               and conf is not None and conf < _BLANK_CONFIDENT):
             reasons.append("uncertain blank")
-    if (page.get("page_number") or {}).get("status") == "suspect":
-        reasons.append("suspect page №")
+    status = (page.get("page_number") or {}).get("status")
+    if status == "suspect":
+        reasons.append("breaks page order")
+    elif status == "unknown":
+        reasons.append("order unconfirmed")
     return reasons
 
 
@@ -153,8 +168,8 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
         else:
             status = "pending"
 
-        # Page-number verification: suspect pages get the warning dot; the
-        # detected (or inferred, in parens) printed number joins the footer.
+        # The detected (or inferred, in parens) printed page number joins
+        # the footer; any review reason puts the warning dot on the card.
         pn = page.get("page_number") or {}
         pn_label = None
         if pn.get("number") is not None:

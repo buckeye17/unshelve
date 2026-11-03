@@ -9,28 +9,41 @@ def _page(index, **kw):
             "transforms": {"crop": {"params": {}}}, **kw}
 
 
+def _pn(status, number=7):
+    return {"number": number, "kind": "arabic", "status": status}
+
+
 PAGES = [
-    _page(0, detected_blank=False, blank_confidence=0.95),        # fine
-    _page(1, detected_blank=True, blank_confidence=0.9),          # blank to review
-    _page(2, page_number={"number": 7, "status": "suspect"}),     # suspect number
-    _page(3, detected_blank=True, is_blank=True),                 # accepted: done
-    _page(4, detected_blank=False, blank_confidence=0.6),         # uncertain blank
+    _page(0, detected_blank=False, blank_confidence=0.95,
+          page_number=_pn("verified")),                        # fine
+    _page(1, detected_blank=True, blank_confidence=0.9),       # blank to review
+    _page(2, page_number=_pn("suspect")),                      # sequence breaks
+    _page(3, detected_blank=True, is_blank=True,
+          page_number=_pn("inferred", 4)),                     # accepted: done
+    _page(4, detected_blank=False, blank_confidence=0.6),      # uncertain blank
+    _page(5, page_number=_pn("unknown", None)),                # order unconfirmed
 ]
 
 
 def test_review_reasons():
     assert [_review_reasons(p) for p in PAGES] == [
-        [], ["possible blank"], ["suspect page №"], [], ["uncertain blank"]]
+        [], ["possible blank"], ["breaks page order"], [],
+        ["uncertain blank"], ["order unconfirmed"]]
+
+
+def test_confirmed_order_is_not_flagged():
+    # verified and inferred both prove the page's position
+    assert _review_reasons(_page(0, page_number=_pn("verified"))) == []
+    assert _review_reasons(_page(0, page_number=_pn("inferred"))) == []
 
 
 def test_review_reasons_combine():
-    page = _page(0, detected_blank=True,
-                 page_number={"number": 3, "status": "suspect"})
-    assert _review_reasons(page) == ["possible blank", "suspect page №"]
+    page = _page(0, detected_blank=True, page_number=_pn("suspect"))
+    assert _review_reasons(page) == ["possible blank", "breaks page order"]
 
 
-def test_unanalysed_page_has_no_blank_reason():
-    # detected_blank None (book pass not run yet) must not flag the page
+def test_unanalysed_page_has_no_reason():
+    # Neither book pass has run: no blank verdict, no page-number entry
     assert _review_reasons(_page(0)) == []
 
 
@@ -42,11 +55,11 @@ def _render(strip_filter):
 
 
 def test_strip_unfiltered_shows_every_page():
-    assert [c.id["index"] for c in _render("all")] == [0, 1, 2, 3, 4]
+    assert [c.id["index"] for c in _render("all")] == [0, 1, 2, 3, 4, 5]
 
 
 def test_strip_review_filter_keeps_only_review_pages():
-    assert [c.id["index"] for c in _render("review")] == [1, 2, 4]
+    assert [c.id["index"] for c in _render("review")] == [1, 2, 4, 5]
 
 
 def test_review_cards_state_their_reason():
@@ -57,9 +70,10 @@ def test_review_cards_state_their_reason():
     by_index = {c.id["index"]: reason_line(c) for c in _render("all")}
     assert by_index[0] is None
     assert by_index[1] == "possible blank"
-    assert by_index[2] == "suspect page №"
-    assert by_index[3] is None            # accepted blank: nothing to review
+    assert by_index[2] == "breaks page order"
+    assert by_index[3] is None            # accepted blank, order inferred
     assert by_index[4] == "uncertain blank"
+    assert by_index[5] == "order unconfirmed"
 
 
 def test_strip_review_filter_empty_message():

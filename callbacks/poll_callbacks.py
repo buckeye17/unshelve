@@ -133,11 +133,20 @@ def cb_poll_pipeline(n_intervals, status, project):
             }
             counts[entry.get("status", "unknown")] = \
                 counts.get(entry.get("status", "unknown"), 0) + 1
-        kind = "warning" if counts["suspect"] else "success"
-        toast = _toast(
-            f"Page numbers: {counts['verified']} verified, "
-            f"{counts['inferred']} inferred, {counts['suspect']} suspect, "
-            f"{counts['unknown']} unknown", kind)
+        # What the user cares about is page ORDER (no missing, duplicated
+        # or misordered scans), which the number arithmetic proves for
+        # verified and inferred pages and nothing else.
+        confirmed = counts["verified"] + counts["inferred"]
+        unconfirmed = counts["suspect"] + counts["unknown"]
+        if unconfirmed:
+            toast = _toast(
+                f"Page order: {confirmed} of {confirmed + unconfirmed} "
+                f"page(s) confirmed in sequence — {unconfirmed} need review "
+                f"(use the Review filter in the page strip).", "warning")
+        else:
+            toast = _toast(
+                f"Page order confirmed: all {confirmed} page(s) are in "
+                f"sequence with no gaps or duplicates.", "success")
 
     prog = status.get("progress", {})
     status_changed = (

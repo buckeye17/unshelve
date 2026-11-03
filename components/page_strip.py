@@ -10,7 +10,7 @@ def build_page_strip_layout() -> html.Div:
     return html.Div([
         html.Div("PAGES", className="page-strip-header"),
         # Filter: all pages, or only the ones that need a human look
-        # (suspect page numbers, blank suggestions awaiting review).
+        # (unconfirmed page order, blank suggestions awaiting review).
         dmc.SegmentedControl(
             id="page-strip-filter",
             value="all",
