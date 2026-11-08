@@ -329,4 +329,9 @@ def cb_save_project(n_clicks, project_data):
 
 def _toast(message: str, kind: str = "info") -> list:
     from dash import html
-    return [html.Div(message, className=f"notify-toast {kind}")]
+    from uuid import uuid4
+    # Unique key: React must MOUNT a fresh node for every toast, or the
+    # CSS auto-dismiss animation (10 s, see .notify-toast) would not
+    # restart when one toast replaces another of the same kind.
+    return [html.Div(message, className=f"notify-toast {kind}",
+                     key=uuid4().hex)]

@@ -685,6 +685,15 @@ html, body {
   box-shadow: 0 4px 16px rgba(0,0,0,0.4);
   pointer-events: auto;
   max-width: 320px;
+  /* Auto-dismiss: hold 9.5 s, fade over the last 0.5 s, stay hidden.
+     Each toast mounts as a fresh node (_toast sets a unique key), so
+     the countdown restarts for every new message. */
+  animation: toast-dismiss 10s forwards;
+}
+
+@keyframes toast-dismiss {
+  0%, 95% { opacity: 1; }
+  100%    { opacity: 0; visibility: hidden; }
 }
 
 .notify-toast.success { border-left-color: var(--success); }
