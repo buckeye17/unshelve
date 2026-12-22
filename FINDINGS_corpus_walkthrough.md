@@ -1,0 +1,368 @@
+# Findings: walking nine books through the app
+
+**Date:** 2026-12-22, at commit `d61d750`. Line numbers below are from that commit.
+
+Nine books (2,519 scans) that had never been processed were opened in the web app
+and run with default settings. The results were checked with contact sheets, page
+samples and the scripts below. The manual controls, saving, reopening and exports
+were tried on *Kept for Jesus* and two small test books.
+
+Nothing here has been fixed yet. Each numbered item can be taken on its own unless
+it says otherwise. Each cause is marked:
+
+- **Seen**: observed in the app or its output.
+- **Code**: read in the code only. Reproduce it before fixing it.
+
+## Contents
+
+| # | Problem | Priority |
+|---|---|---|
+| 1 | Text at page bottoms is erased as if it were a hand | High: loses content |
+| 2 | Page numbers outside the text width are deleted | High: loses content |
+| 3 | Opening a stage's settings turns off the stages below it, including for "Apply all" | High: damages output |
+| 4 | Manual fixes are lost, or change the whole book | High: damages output |
+| 5 | Text recognition never runs, so text and EPUB exports are empty | High: missing feature |
+| 6 | Hands and scanner bed drawn on the page | Medium |
+| 7 | Covers damaged | Medium |
+| 8 | The app loses track of processed pages, runs and blanks | Medium |
+| 9 | Correctly numbered pages flagged as out of order | Medium |
+| 10 | PDF export settings | Medium |
+| 11 | Smaller interface issues | Low |
+
+Suggested order: 1 and 2 together (same file), then 3, then 4 (partly caused by 3).
+
+## How to test
+
+- **Books:** `Z:\My Documents\Library\<book>`, scans in `jpgs\`. Opening a book
+  writes `.unshelve` and `project.unshelve.json` into its folder, so **copy it
+  somewhere local first**. Copies are 1 to 3.2 GB each.
+- **Page numbers in this file** are the scan's position in the app's page strip,
+  starting at 1. They are not the printed number or the number in the filename.
+- **Time:** a full book takes 6 to 11 minutes on this machine, using every core.
+  Run one book at a time.
+- **Already processed:** *Arminian Theology* and *Calvinism: A Biblical and
+  Theological Critique* were left out of this round.
+
+```powershell
+# Pages where the hand removal covers print. Works on unprocessed scans, under a minute a book.
+.venv\Scripts\python.exe -m tests.check_text_erased "<book>"
+
+# Summary, order breaks and contact sheets for a book the app has processed.
+.venv\Scripts\python.exe -m tests.audit_processed_book "<book>" "<output folder>"
+```
+
+In Git Bash, write paths as `C:/...`. A `/c/...` path containing an apostrophe
+(*God's Greater Glory*) is not converted and fails.
+
+`pytest tests -q` gave 178 passed before this work. The tests miss every problem below.
+
+## Results by book
+
+"Covered print" is the number of pages where `check_text_erased` finds 10 or more
+letter-like marks under the hand mask. It is a list of pages to look at, not a count
+of damaged pages: only *Excusing Sinners* is confirmed to lose body text.
+
+| Book | Scans | Order confirmed | Shown as processed | Hand or bed drawn in | Covered print |
+|---|---|---|---|---|---|
+| Kept for Jesus | 206 | 191 | 64 | about 19 | 39 |
+| Calvinism and Middle Knowledge | 312 | 45 | 89 | about 13 | 65 |
+| Calvinism and the Problem of Evil | 322 | 65 | 111 | 3 | 95 |
+| The Book of Why | 432 | 416 | 215 | about 16 | 19 |
+| Elect in the Son | 242 | 228 | 88 | 0 | 7 |
+| God's Greater Glory | 253 | 215 | 110 | 11 | 4 |
+| Liberating Romans | 250 | 209 | 67 | 0 | 1 |
+| Justification of God | 246 | 223 | 85 | 1 or 2 | 3 |
+| Excusing Sinners and Blaming God | 256 | 16 | 95 | 0 | 60 |
+
+---
+
+## 1. Text at page bottoms is erased as if it were a hand
+
+**Seen.** In *Excusing Sinners*, words and whole lines at the bottom of pages are
+painted over. 60 of 256 pages have 10 or more covered marks. Ten pages at the low end
+(6, 24, 32, 78, 122, 124, 128, 140, 152, 162) were compared with their scans, and all
+ten had lost text:
+
+- 6: the last line
+- 24: the start of footnote 22
+- 32: footnote 16
+- 78: footnote 17
+
+Heavily affected pages include 38, 50, 64, 68 and 108. Nothing warns the user: the
+damaged pages checked scored 0.97 to 0.999 crop confidence.
+
+**Cause.** `_foreign_border_mask`
+([tight_text_crop.py:163](pipeline/stages/crop/tight_text_crop.py:163)) treats anything
+warmer than the paper by `_FOREIGN_WARM_DELTA` (30) and connected to the scan edge as a
+hand. These pages have a pinkish tint along the bottom, so the paper itself matches and
+the mask runs up into the text. The text is then dropped from the ink (line 368) and
+painted out by `_paint_foreign` (line 545).
+
+The comment above `_FOREIGN_DARK_DELTA` says print is never connected to the border.
+That fails once the paper between them counts as foreign.
+
+**Leads, not tried:**
+- Compare warmth with the local paper colour instead of one value for the page.
+- Require skin-like brightness or texture as well as warmth.
+- Refuse to remove a region that contains many letter-like marks, and flag the page.
+  The counting in `tests/check_text_erased.py` could be reused.
+
+**Done when:**
+- The ten pages above keep all their text.
+- Real hands are still removed on pages that work today: *Middle Knowledge* 106,
+  *Problem of Evil* 22, *Kept for Jesus* 64, *The Book of Why* 60 and
+  *Elect in the Son* 153. Their body text was intact.
+- If removal still covers print, the page's confidence drops or it appears in Review.
+
+**Not checked:** *God's Greater Glory*, *Liberating Romans* and *Justification of God*
+were not sampled for this. Their counts are low (4, 1 and 3).
+
+## 2. Page numbers outside the text width are deleted
+
+**Seen.** Sampled pages that lost their printed number:
+
+| Book | Lost | Pages |
+|---|---|---|
+| Problem of Evil | 5 of 6 | includes 22 |
+| Middle Knowledge | 5 of 6 | includes 20, 22 (also lost the running header), 106 |
+| Excusing Sinners | 5 of 5 text pages | 30, 70, 111, 151, 200 |
+| The Book of Why | 1 of 6 | 24 |
+| Elect in the Son | 0 of 6 | |
+
+This is the likely reason order is confirmed for so few pages in the first three books:
+the number check reads the cropped image.
+
+**Cause.** [tight_text_crop.py:462](pipeline/stages/crop/tight_text_crop.py:462) drops
+every blob wholly outside the text column ("Ignored N blob(s) beside the text column").
+The `_COLUMN_*` comment assumes page numbers always sit within the column. In these books
+they are printed in the outer margin.
+
+The rule also removes real hands and edge marks, and in some books that is most of what
+it does. The audit's "dropped marks beside the text" count therefore does **not** count
+lost page numbers.
+
+**Lead, not tried:** keep a small, dark, digit-sized blob level with the first or last
+text line or header, especially when it recurs at the same place on other pages.
+
+**Done when:** the pages above keep their numbers and headers, order is confirmed on most
+pages of the three books, and hands beside the text are still removed.
+
+**Watch for:** keeping the number widens the crop box, and the margin stage builds the
+book's page layout from that box. Check that margins stay consistent
+(`tests/check_margin_consistency.py`).
+
+## 3. Opening a stage's settings turns off the stages below it
+
+**Seen.** Expanding a section in the pipeline panel disables every stage below it.
+"Apply all" pressed with a section open ran the whole book with only three stages. The
+page strip kept showing the old, clean thumbnails, so nothing looked wrong.
+
+**Cause.** This is deliberate for previews: `_expansion_update`
+([pipeline_callbacks.py:104](callbacks/pipeline_callbacks.py:104)) turns the later stages
+off so the preview stops at the open stage, and restores them on collapse. But it writes
+to the project's real `enabled` flags, which "Apply all", manual edits and Save also use.
+
+The thumbnail address only changes when the page's stored values change
+([page_strip_callbacks.py:159](callbacks/page_strip_callbacks.py:159)), and stages that
+didn't run keep their old stored values. That probably explains the stale thumbnails.
+
+**Lead:** keep the preview limit in its own state and leave `enabled` to the user's
+own on/off switch.
+
+**Done when:** "Apply all", manual edits, Save and export give the same result whether a
+section is open or closed, and thumbnails always match the processed image.
+
+## 4. Manual fixes are lost, or change the whole book
+
+Do this after item 3, which causes part of it.
+
+**Seen:**
+- After a manual crop or straighten, the page skips the later stages and exports that way.
+- "Apply all" erased a manual straighten.
+- Choosing Manual Crop for one page sets the crop tool for the whole book, so a later
+  "Apply all" uses it everywhere.
+- Choosing Manual Crop discards the automatic box instead of starting from it.
+- "Reset page" only clears labels. The processed image stays the same.
+- Step-through ignores manual values and doesn't refresh the thumbnail.
+
+**Cause:**
+- `reapply_page_with_override`
+  ([runner.py:112](pipeline/runner.py:112)) skips disabled stages, then saves the partial
+  result as the page's final image. The section being edited is open, so the later stages
+  are off (item 3).
+- `process_page` ([runner.py:40](pipeline/runner.py:40)) only receives the book's
+  settings. It never sees a page's own manual values.
+- `cb_update_stage_tool`
+  ([pipeline_callbacks.py:194](callbacks/pipeline_callbacks.py:194)) writes the tool to the
+  book's `stage_configs`. There is no per-page tool choice.
+- `cb_reset_page` ([page_callbacks.py:65](callbacks/page_callbacks.py:65)) empties the
+  stored values and runs nothing.
+- **Code:** each step of step-through overwrites the page's final image (end of
+  `cb_step_through_advance`), so stopping partway would leave an unfinished page to export.
+
+**Done when:** a manual crop on one page gets every later stage, survives "Apply all",
+save and reopen, and changes no other page. "Reset page" returns it to the automatic result.
+
+## 5. Text recognition never runs
+
+**Seen.** Text and EPUB exports report success but hold only "no OCR data" placeholders,
+even with OCR switched on and "Apply all" run. PDFs have no searchable text.
+
+**Cause.** The three tools in `pipeline/stages/ocr/` each define `run_ocr`, but nothing
+calls it. Nothing calls `save_ocr` ([cache.py:122](store/cache.py:122)) either, and the
+exporters read from that empty cache.
+
+**To know before starting:**
+- EasyOCR already works here on the GPU for page numbers. No Tesseract install was found.
+- `_verify_page_numbers` in `runner.py` shows how to run OCR in its own process. Its
+  comments explain why it must stay out of the web server's process.
+- **Code:** the PDF text layer is white 6-point text drawn on top of the image, so it could
+  mark dark pages and won't line up with the words
+  ([pdf_exporter.py:142](exporters/pdf_exporter.py:142)). Its comment says fpdf2 can't write
+  invisible text; check that against the installed version.
+- Fix items 1 and 2 before running it on whole books, or it will read damaged pages.
+
+**Done when:** all three exports contain the book's real text, and exporting without OCR
+data warns instead of reporting success.
+
+## 6. Hands and scanner bed drawn on the page
+
+**Seen.** The hand or scanner bed stays in as dark outlines, usually with the page at the
+wrong size. Crop confidence is mostly high, so few are flagged for it.
+
+| Book | Pages |
+|---|---|
+| Kept for Jesus | 4, 8, 10, 12, 16, 20, 22, 24, 26, 30, 32, 34, 36, 42, 173, 175, 183, 189, 205 |
+| Middle Knowledge | about 13 between 263 and 309 |
+| Problem of Evil | 283, 291, 295 |
+| The Book of Why | 2, 14 pages between 393 and 429, back cover 432 |
+| God's Greater Glory | 195, 197, 199, 201, 217, 233, 243, 245, 247, 249, 251 |
+| Justification of God | 233; blank page 10 is cropped to the hand on a pink background |
+
+Smaller edge marks remain on *God's Greater Glory* 60, 64, 66, 74, 76, 82;
+*Liberating Romans* 114, 167, 171; *Elect in the Son* 233; *Justification of God* 38, 54.
+
+*The Book of Why* is a special case. Its scans are already harsh black and white, so hands
+have no colour to detect, and enhancement strengthens the speckle (page 143).
+
+**Cause:** not established.
+
+**Lead:** a page whose crop or final size is far from the book's median is easy to detect.
+The audit's "off-size pages" already lists them. Sending those to Review would help even
+before the crop improves.
+
+**Done when:** the listed pages are clean or appear in Review. Recheck after item 1, since
+both involve the hand mask.
+
+## 7. Covers damaged
+
+**Seen:**
+- *Kept for Jesus*: author's name, and the back cover's text, logo and barcode
+- *Middle Knowledge*, *Liberating Romans*, *Excusing Sinners*: back cover
+- *Problem of Evil*: "Calvinism" missing from the front, top of the back missing
+- *God's Greater Glory*: top of the back missing
+- *Justification of God*: front turned black and white and lost the "J" of JOHN PIPER
+- *The Book of Why*: hand left on the back cover
+
+**Cause:** not traced for each cover. The crop's design-page guard (`_DESIGN_*` in
+`tight_text_crop.py`) exists for covers but doesn't catch these.
+
+**Lead:** detect covers, or let the user mark them, and only straighten and trim them to
+the paper.
+
+**Done when:** covers keep their colour and all their printing.
+
+## 8. The app loses track of processed pages, runs and blanks
+
+**Seen:**
+- The "processed" count was wrong for every book (table above), although every page was on
+  disk. After saving *Kept for Jesus*, the project file held values for only 64 of 206 pages.
+- Refreshing during a run gives an empty app. After reopening, the pages looked finished
+  with no blank or page-order flags.
+- "Callback failed: the server did not respond" appeared four times, three of them during
+  *The Book of Why*.
+
+**Cause:**
+- `poll_pipeline` ([runtime.py:202](runtime.py:202)) hands each page's result over once and
+  forgets it, so a lost response loses those pages. The comment just below explains why the
+  other results are repeated until applied; page results need the same.
+- `cb_init_app` ([project_callbacks.py:28](callbacks/project_callbacks.py:28)) always starts
+  empty, and all browser state is held in memory only.
+- Reopening restores stage values and page numbers from the cache, but **not** blank
+  detection. Page-order flags do come back if the number check had finished before
+  reopening; during a run it hasn't.
+- **Code:** reopening during a run may start a second run over the remaining pages, because
+  `cb_load_project` doesn't check for one already going.
+
+**Done when:** the count matches the pages on disk after every run, a refresh returns to the
+open book and any run in progress, and reopening restores blank flags.
+
+## 9. Correctly numbered pages flagged as out of order
+
+**Seen.** Flagged pages whose number was read correctly:
+
+| Book | Flagged | Correct |
+|---|---|---|
+| Liberating Romans | 24 | 15, 121, 132, 181, 185, 187, 190, 193 |
+| God's Greater Glory | 13 | 18, 187, 196, 246, 251 |
+| Elect in the Son | 3 | 240 |
+
+The misreads around them are mostly footnote or index numbers, or a lost first digit
+(*Liberating Romans* 182 reads 70 instead of 170).
+
+**Cause.** `_side_ok` ([page_numbers.py:178](pipeline/book/page_numbers.py:178)) compares a
+page with only the two nearest numbers on each side. Two misread neighbours are enough to
+fail a correct page.
+
+**Lead:** fit the sequence over a wider window, so a long run of agreeing pages outvotes a
+few misreads.
+
+**Must keep working:** the check found a real mistake. In *The Book of Why*, scans 256 and
+257 repeat 254 and 255 (printed pages 244 and 245), and it flags 255 and 256. The app should
+say "duplicate scan" here. Scan 257 shows more of the text cut off at the right edge of 255,
+so it may be the better copy to keep.
+
+**Done when:** the correct pages above are confirmed and the duplicate is still reported.
+The audit script prints the flagged pages with every number read on them. Recheck after
+item 2, which gives the check many more numbers.
+
+## 10. PDF export settings
+
+PDF export itself worked: 206 pages in 22 seconds, 201.6 MB.
+
+**Code**, not run:
+- A margin of 0 becomes 10 mm, from `float(mt or 10)`
+  ([export_callbacks.py:68](callbacks/export_callbacks.py:68)).
+- "Custom" page size has no width or height fields, so it gives A4
+  ([pdf_exporter.py:20](exporters/pdf_exporter.py:20)).
+- The exporter also has a "Detected" size that returns A4, but the app doesn't offer it.
+  Matching the book's own page size may be the more useful default.
+
+**Done when:** a margin of 0 is respected and every size offered gives that size.
+
+## 11. Smaller interface issues
+
+All **Seen**:
+
+- The Dash developer toolbar covers buttons at the bottom. `DEBUG = True` is fixed in
+  [config.py](config.py).
+- "✓ Saved" never clears and shifts the toolbar.
+- Enter doesn't submit the Open dialog. Paths in quotes, as Windows' "Copy as path" gives
+  them, are rejected, and the dialog closes.
+- The error message is cut off.
+- With the Review filter on, Next goes to the next page of the book, not the next one
+  needing review.
+- Pages can't be marked as reviewed.
+- The previous book's page-order notice still shows when the next book opens.
+- Some text in the Export window is dark on dark.
+- No cancel button or time estimate was seen during a run.
+- Nearly empty pages stay as grey photos instead of clean white: detected blanks before
+  they are accepted, and header-only pages such as *Problem of Evil* 318 and
+  *Excusing Sinners* 197.
+
+## What works and should stay that way
+
+- Normal text pages come out clean and evenly sized.
+- Detected blanks looked right in every book.
+- Yellow highlighting survives.
+- No processing errors in the seven books audited for them.
