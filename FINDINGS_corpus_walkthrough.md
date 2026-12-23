@@ -8,7 +8,7 @@ samples and the scripts below. The manual controls, saving, reopening and export
 were tried on *Kept for Jesus* and two small test books.
 
 **Status (2026-12-23):** all eleven items are fixed, apart from the leftovers named in their
-notes. Each item starts with a "Fixed" note saying what was checked and what is left; the
+notes; "Ideas for the leftovers" says how to fix those. Each item starts with a "Fixed" note saying what was checked and what is left; the
 text below the note, including its line numbers, describes the app before the fix. All nine
 books have been rerun in full with the final code: see "Results after the fixes".
 
@@ -322,9 +322,11 @@ data warns instead of reporting success.
 > - *Elect in the Son* 233 keeps a strip of the page's edge. It shows in Review ("check crop").
 > - *The Book of Why* 6, an empty page, keeps part of a thumb, and back cover 432 a few specks
 >   beside the text. Both show in Review, though only for their missing page number.
-> - *Liberating Romans* 116, 118, 122 and 130 keep a finger speck in the margin, and 205, 229
->   and 231 a dark strip along the bottom edge. No text is touched, and they are **not** in
->   Review.
+> - *Liberating Romans* 116, 118, 122, 130, 160, 174, 205 and 229 keep a finger speck in the
+>   margin, and 205, 229 and 231 a dark strip along the bottom edge. No text is touched, and
+>   they are **not** in Review.
+>
+> See "Ideas for the leftovers".
 
 **Seen.** The hand or scanner bed stays in as dark outlines, usually with the page at the
 wrong size. Crop confidence is mostly high, so few are flagged for it.
@@ -439,8 +441,8 @@ open book and any run in progress, and reopening restores blank flags.
 > duplicates. What is left in Review is mostly front matter without printed numbers.
 >
 > **Left:** a correct page can still be flagged where the numbers around it are misread.
-> *Middle Knowledge* 302 is one: the two numbers read after it are footnote numbers that happen
-> to count up like pages.
+> *Middle Knowledge* 302 is one: the three numbers read after it (11, 12, 13) are footnote
+> numbers that count up like pages. Scan 36 is another. See "Ideas for the leftovers".
 
 **Seen.** Flagged pages whose number was read correctly:
 
@@ -532,6 +534,118 @@ All **Seen**:
 - Nearly empty pages stay as grey photos instead of clean white: detected blanks before
   they are accepted, and header-only pages such as *Problem of Evil* 318 and
   *Excusing Sinners* 197.
+
+## Ideas for the leftovers
+
+None of this is in the app yet. **Tried** means a throwaway copy of the code was run on the
+pages named; **Idea** means it wasn't. The causes were measured on the pages themselves.
+The order is the suggested order of work: A to C are small changes with a tried fix.
+
+| | Leftover | Pages | Status |
+|---|---|---|---|
+| A | Dark strip along the bottom | *Liberating Romans* 205, 229, 231 | Tried, works |
+| B | Correct pages flagged as out of order | *Middle Knowledge* 35, 36, 302 | Tried, works |
+| C | Strip of the page's edge | *Elect in the Son* 233 | Tried, works |
+| D | Finger specks in the margin | *Liberating Romans* 116, 118, 122, 130, 160, 174 | Finding them tried, needs a guard |
+| E | Marks that Review doesn't mention | D, and whatever else slips through | Idea |
+| F | Thumbs in scans without colour | *The Book of Why* 6, 432 | Idea, low value |
+
+### A. Dark strip along the bottom
+
+**Cause:** the crop removes dark areas that touch the edge of the scan, and in the raw scan
+this strip does. But the last one or two pixel rows of these scans are pure white. Deskew
+fills the corners it opens up by repeating the outermost pixels, so it repeats white, and the
+strip ends up 27 to 56 pixels away from the edge.
+
+**Fix:** in `apply` of `hough_deskew.py`, and of `projection_profile_deskew.py`, which fills
+the same way, overwrite the outer 4 pixels with their inner neighbours before rotating.
+
+**Tried** on the three pages: the strip is gone and all text is kept. The finger specks on
+205 and 229 go too, because the crop then finds the true edge of the text.
+
+**Check:** this touches every page that is straightened, so rerun a whole book of each kind
+and compare the crop boxes before and after.
+
+### B. Correct pages flagged as out of order
+
+**Cause:** in `_side_ok` (`page_numbers.py`), three footnote numbers in a row (11, 12, 13 on
+scans 304 to 306) outvote the two real page numbers behind them.
+
+**Fix:** let a competing count vote only if at least 5 pages in the *whole book* share it. A
+page whose own count is shared by at least 20 pages then needs only 2 supporters on a side.
+
+**Tried** on the saved numbers of all nine books. Scans 35, 36 and 302 become confirmed, 35
+now with its right number (1, not 2). No other page in any book changes, and *The Book of
+Why* 254 to 257 are still flagged.
+
+**Check:** the existing tests, plus a new one for a real gap near the end of a book, where few
+pages share the new count. That is the case this rule could hide.
+
+**Further idea:** learn where the book prints its page numbers (top or bottom) and trust
+numbers from elsewhere less. That would also catch the footnote numbers on 304 to 306
+themselves, but chapter openings often print the number in the other place.
+
+### C. Strip of the page's edge
+
+**Cause:** the dark bed is found, but the guard for designed pages (`_DESIGN_*` in
+`tight_text_crop.py`) then stops its removal. The page has two words on it, so the bed is 59%
+of all its ink. A bed is exempt from the guard from 15% of the scan (`_BED_MIN_AREA_FRAC`);
+this one covers 10.5%.
+
+**Fix:** lower that limit to 0.10. Covers, which the guard was made for, are now recognised
+separately.
+
+**Tried** on 233: the crop box is exactly the two words.
+
+**Check:** `check_pages` without page numbers (the covers of every book), dark designed pages
+inside books, and `tests/test_crop.py`. The same limit also decides when the search for a page
+edge in colourless scans is skipped, so rerun *The Book of Why* as well.
+
+### D. Finger specks in the margin
+
+**Cause:** `_fingertips` only accepts a patch within 5% of the scan's width from the side.
+These sit 8 to 14% in, or up to 45% where half of the scan is empty. It also requires the
+patch to be clear of the text column of the whole page, which fails when the page is tilted
+or has a wide footnote line.
+
+**Fix:** drop the distance limit, compare the patch with the text on its own rows only, and
+lower the smallest size a little (0.0003 to 0.00025 of the scan).
+
+**Tried** on 237 pages of six books, only to see which patches it finds. In *Liberating
+Romans* it found 24 patches, all real fingertips, including every page listed. The one false
+hit was *God's Greater Glory* 99: yellow highlighting after a short last line. So it needs a
+guard, for example that no more than about half of the patch lies inside the page's text
+column.
+
+**Check:** highlighted pages first (*Justification of God* 20 to 70, *God's Greater Glory* 23,
+52, 54, 77, 99, 134, 151, *Kept for Jesus* 137, 143, 164). Do A first, as it settles two pages.
+
+### E. Marks that Review doesn't mention
+
+The specks matter mainly because nobody is told about them. Two ideas that don't depend on
+finding every cause:
+
+- **Say so in Review.** After processing, look for marks outside the text column that are
+  larger than a letter and not level with a line of print (page numbers and side notes are),
+  and add the reason "mark in the margin". Count the hits on the nine books first; if there
+  are more than a few per book, the limit is too low.
+- **An eraser.** A box drawn on the page that is painted white, stored with the page's own
+  settings like a manual crop, so that "Apply all" keeps it. This would deal with anything the
+  automatic steps miss, F included.
+
+### F. Thumbs in scans without colour
+
+**Cause, page 6:** `_beyond_page_edge` misses it on every count. The scan is too narrow (0.80
+of its height, 0.95 needed), the edge line lies too far left (21%, 25 to 75% allowed) and
+shows in 79% of the rows (85% needed), and an empty page has no print to tell which side is
+the page.
+
+**Cause, page 432:** the line is found and everything beyond it removed, but the thumb reaches
+over the edge onto the page.
+
+**Fix:** for 432, also remove dark pieces that hang together with the removed line and carry
+no letters. For 6, don't loosen the limits for one empty page: marking it with the **Blank**
+button already exports it clean.
 
 ## What works and should stay that way
 
