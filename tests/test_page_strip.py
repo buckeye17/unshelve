@@ -37,6 +37,14 @@ def test_confirmed_order_is_not_flagged():
     assert _review_reasons(_page(0, page_number=_pn("inferred"))) == []
 
 
+def test_doubtful_crop_is_flagged_until_set_by_hand():
+    def page(**crop):
+        return _page(0, transforms={"crop": {"params": {}, **crop}})
+    assert _review_reasons(page(confidence=0.4)) == ["check crop"]
+    assert _review_reasons(page(confidence=0.99)) == []
+    assert _review_reasons(page(confidence=None, manual_override=True)) == []
+
+
 def test_review_reasons_combine():
     page = _page(0, detected_blank=True, page_number=_pn("suspect"))
     assert _review_reasons(page) == ["possible blank", "breaks page order"]

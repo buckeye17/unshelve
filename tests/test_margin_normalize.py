@@ -221,3 +221,28 @@ def test_renormalize_page_recomputes_scale_target(tmp_path):
     assert (w, h) != (84, 104)
     assert w / h == pytest.approx((tw + 40) / (th + 60), abs=0.01)
     assert out["scale_params"]["target_width_px"] == w
+
+
+def test_page_number_beside_the_text_does_not_shift_it():
+    """A number in the outer margin widens the crop box on one side only.
+    The text itself must stay centred, on left and right pages alike."""
+    from pipeline.book.margins import book_design, pads_for_page
+
+    def crop(box, column_x):
+        return {"crop_box": box, "column_x": column_x,
+                "page_box": [0, 0, 1800, 2800], "image_size": [1800, 2800]}
+
+    left = crop([200, 150, 1600, 2600], [300, 1600])     # number on the left
+    right = crop([200, 150, 1600, 2600], [200, 1500])    # number on the right
+    none = crop([250, 150, 1550, 2600], [250, 1550])
+    design = book_design([(f"p{i}.jpg", {"crop": {"params": c}})
+                          for i, c in enumerate([left, right, none] * 3)])
+    assert design["text_w"] == 1300
+    for c in (left, right, none):
+        pad = pads_for_page(design, c)
+        assert pad[0] + (c["column_x"][0] - c["crop_box"][0]) == 250
+        assert pad[0] + pad[2] + c["crop_box"][2] - c["crop_box"][0] == 1800
+
+    # A manual box inside the recorded column falls back to the box
+    narrow = crop([1650, 150, 1750, 2600], [300, 1600])
+    assert pads_for_page(design, narrow)[0] == 850

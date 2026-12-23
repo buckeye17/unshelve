@@ -107,9 +107,31 @@ _BAND_JUNK_DELTA = 155
 # however dark (crease shadows between fingers measure like ink). Page
 # furniture is safe: numbers and running heads sit within the column.
 # The ink-share cap keeps the rule from ever gutting an unusual layout.
+# (Some books set the page number in the outer margin instead, wholly
+# outside the column: see _FURNITURE_* below.)
 _COLUMN_MIN_WIDTH_FRAC = 0.45
 _COLUMN_SLACK_FRAC = 0.02
 _COLUMN_JUNK_MAX_SHARE = 0.15
+
+# Print, as opposed to a finger edge or shadow, whatever the page-wide paper
+# estimate says. The two rules above compare a blob's median pixel with the
+# whole page's paper level, which misjudges thin small-cap headers and text
+# on shaded paper: real lines measure down to ~120 that way. Against the
+# paper right around it, the dark part of a blob separates cleanly on the
+# sample library: print >= ~149, finger edges <= ~95. What else passes that
+# contrast is told apart by shape: page-edge slivers are far narrower than a
+# digit, and speckle arcs and fingernail rims are a single sparse stroke.
+_PRINT_LOCAL_DELTA = 135
+_PRINT_HEIGHT_RANGE = (0.3, 2.0)    # of the median text-line height
+_PRINT_MIN_WIDTH = 0.3              # of the median text-line height
+_PRINT_MIN_FILL = 0.2               # ink share of a single-stroke blob's box
+
+# A page number in the outer margin: a print blob beside the column, no
+# wider than a few digits, close to the column and level with (or outside)
+# the first or last line. Hands and edge marks beside the body fail this.
+_FURNITURE_MAX_WIDTH = 4.0          # of the median text-line height
+_FURNITURE_MAX_GAP_FRAC = 0.12      # of the scan width
+_FURNITURE_LEVEL_SLACK = 1.0        # of the median text-line height
 
 # The world outside the page — the scanner bed and the hand holding the
 # book — is always connected to the scan border through non-paper pixels:
@@ -133,8 +155,35 @@ _COLUMN_JUNK_MAX_SHARE = 0.15
 # scanner bed clear 90 easily; flesh midtones that don't are warm.
 _FOREIGN_DARK_DELTA = 90
 _FOREIGN_WARM_DELTA = 30
+# Paper itself can be tinted toward an edge (a pinkish cast along the bottom
+# of a page reads +30..+44 over the page's median), and once tinted paper
+# counts as foreign the region runs straight into the text. Flesh always has
+# a strongly warm core (medians +48..+100), so weakly warm pixels only count
+# within a short reach of one: enough for a hand's pale rim, never enough to
+# carry the region across a tinted margin.
+_FOREIGN_WARM_CORE_DELTA = 48
+_FOREIGN_WARM_REACH_FRAC = 0.012    # of the scan height
 _FOREIGN_CLOSE_PX = 5
 _FOREIGN_MAX_FRAC = 0.9
+# A page held in front of the scanner bed: bed and hand can fill nearly half
+# the scan, so the scan as a whole is not "mostly paper-bright" although
+# what lies inside them is. The scan still counts as paper when the part not
+# connected to the border is this large and this bright.
+_HELD_PAGE_MIN_FRAC = 0.4
+_HELD_PAGE_BRIGHT_FRAC = 0.85
+# A removed region this large and mostly this black is the scanner bed, so the
+# hand is a hand: the design-page guard below does not apply.
+_BED_LEVEL = 40
+_BED_MIN_FRAC = 0.5
+_BED_MIN_AREA_FRAC = 0.15              # of the scan, bed and hand together
+# A border-connected region that carries this many letter-like marks is not
+# (only) a hand: it is tinted paper or a cover's title band. It is left in
+# place, since a visible hand is a smaller loss than erased text, and the page
+# is reported with a low confidence. On the sample library real hands and
+# scanner bed carry no such marks at all.
+_COVERED_PRINT_MIN_MARKS = 10
+_COVERED_PRINT_ROW_MARKS = 5        # marks close together on one line
+_COVERED_PRINT_CONFIDENCE = 0.4
 # Design-page guard: on a cover, warm or dark design (a tan title band,
 # a frame touching the clipped scan edge) is border-connected exactly
 # like a hand, and no geometric test separates the two reliably. What
@@ -170,7 +219,11 @@ def _foreign_border_mask(image: np.ndarray, gray: np.ndarray,
         rb = image[..., 0].astype(np.int16) - image[..., 2].astype(np.int16)
         bright = gray >= paper - 20
         paper_rb = float(np.median(rb[bright])) if bright.any() else 0.0
-        foreign |= rb >= paper_rb + _FOREIGN_WARM_DELTA
+        core = (rb >= paper_rb + _FOREIGN_WARM_CORE_DELTA).astype(np.uint8)
+        core = cv2.morphologyEx(core, cv2.MORPH_OPEN, kernel)
+        reach = 2 * max(1, int(_FOREIGN_WARM_REACH_FRAC * gray.shape[0])) + 1
+        near = cv2.dilate(core, np.ones((reach, reach), np.uint8)) > 0
+        foreign |= near & (rb >= paper_rb + _FOREIGN_WARM_DELTA)
     m = cv2.morphologyEx(foreign.astype(np.uint8), cv2.MORPH_CLOSE, kernel)
     _, lbl = cv2.connectedComponents(m, connectivity=8)
     border = np.unique(np.concatenate(
@@ -184,11 +237,10 @@ def _foreign_border_mask(image: np.ndarray, gray: np.ndarray,
     return mask
 
 
-def _checked_foreign_mask(image: np.ndarray, gray: np.ndarray, paper: float,
-                          ink: np.ndarray) -> np.ndarray | None:
-    """The foreign-border mask, or None when it should not be applied:
+def _design_checked(foreign: np.ndarray, gray: np.ndarray, paper: float,
+                    ink: np.ndarray) -> np.ndarray | None:
+    """*foreign*, or None when it should not be applied:
     nothing to remove, or the design-page guard fired (see _DESIGN_*)."""
-    foreign = _foreign_border_mask(image, gray, paper)
     removed = (ink > 0) & foreign
     removed_px = int(removed.sum())
     if not removed_px:
@@ -202,6 +254,87 @@ def _checked_foreign_mask(image: np.ndarray, gray: np.ndarray, paper: float,
         if kept_delta >= _DESIGN_MIN_KEPT_DELTA:
             return None
     return foreign
+
+
+def _removal_mask(image: np.ndarray, gray: np.ndarray, ink: np.ndarray,
+                  ) -> tuple[bool, np.ndarray | None, int]:
+    """(is this a scan of a paper page, foreign mask to remove or None,
+    letter-like marks on regions left in place because they carry print).
+
+    compute() and apply() both decide through here, so what is painted out
+    is exactly what was left out of the crop box."""
+    paper = float(np.percentile(gray, 75))
+    foreign = _foreign_border_mask(image, gray, paper)
+    # Judged on what is left, not on the whole scan: a hand can be as bright
+    # as paper.
+    rest = ~foreign
+    held = bool(foreign.any()) and rest.mean() >= _HELD_PAGE_MIN_FRAC and \
+        float((gray[rest] > _BLANK_BRIGHT_LEVEL).mean()) \
+        >= _HELD_PAGE_BRIGHT_FRAC
+    if not held and not _is_paperish(gray):
+        return False, None, 0
+    on_bed = held and foreign.mean() >= _BED_MIN_AREA_FRAC and \
+        float((gray[foreign] < _BED_LEVEL).mean()) >= _BED_MIN_FRAC
+    foreign, print_marks = _without_print(foreign, gray, ink)
+    if on_bed and foreign.any():
+        return True, foreign, print_marks
+    return True, _design_checked(foreign, gray, paper, ink), print_marks
+
+
+def covered_print_marks(gray: np.ndarray, ink: np.ndarray,
+                        mask: np.ndarray) -> np.ndarray:
+    """Centres, one (x, y) row each, of the letter-like marks (letter-sized,
+    on a light background and clearly darker than it) lying at least 80%
+    under *mask*. Only marks that stand in a row with others count: letters
+    do, creases in skin do not."""
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (ink > 0).astype(np.uint8))
+    ys, xs = np.nonzero(labels)
+    ids = labels[ys, xs]
+    count = np.maximum(np.bincount(ids, minlength=n), 1)
+    inside = np.bincount(ids, weights=mask[ys, xs], minlength=n) / count
+    mean = np.bincount(ids, weights=gray[ys, xs], minlength=n) / count
+
+    # Local background: the brightest grey nearby, at quarter resolution.
+    h, w = gray.shape
+    small = cv2.resize(gray, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
+    back = cv2.resize(cv2.dilate(small, np.ones((9, 9), np.uint8)), (w, h))
+    bw, bh = stats[:, 2], stats[:, 3]
+    cx = np.minimum(stats[:, 0] + bw // 2, w - 1)
+    cy = np.minimum(stats[:, 1] + bh // 2, h - 1)
+    local = back[cy, cx].astype(float)
+
+    letter = ((bh > h * .004) & (bh < h * .02)
+              & (bw > h * .0015) & (bw < h * .05)
+              & (local > 110) & (local - mean > 60))
+    letter[0] = False
+    ids = np.flatnonzero(letter & (inside > .8))
+    if ids.size < _COVERED_PRINT_ROW_MARKS:
+        return np.zeros((0, 2), int)
+    x, y = stats[ids, 0] + bw[ids] / 2.0, stats[ids, 1] + bh[ids] / 2.0
+    in_row = (np.abs(y[:, None] - y[None]) < h * .003) \
+        & (np.abs(x[:, None] - x[None]) < h * .05)
+    keep = in_row.sum(axis=1) >= _COVERED_PRINT_ROW_MARKS
+    return np.stack([x, y], axis=1)[keep].astype(int)
+
+
+def _without_print(mask: np.ndarray, gray: np.ndarray, ink: np.ndarray,
+                   ) -> tuple[np.ndarray, int]:
+    """(*mask* minus its regions that carry print, letter-like marks found
+    on those regions). See _COVERED_PRINT_*."""
+    marks = covered_print_marks(gray, ink, mask)
+    if len(marks) < _COVERED_PRINT_MIN_MARKS:
+        return mask, 0
+    n, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)
+    # A mark's centre can fall in a hole of the mask (the inside of an "o")
+    grown = cv2.dilate(labels.astype(np.float32),
+                       np.ones((15, 15), np.uint8)).astype(int)
+    per_region = np.bincount(grown[marks[:, 1], marks[:, 0]], minlength=n)
+    per_region[0] = 0
+    printed = np.flatnonzero(per_region >= _COVERED_PRINT_MIN_MARKS)
+    if not printed.size:
+        return mask, 0
+    return mask & ~np.isin(labels, printed), int(per_region[printed].sum())
 
 
 def _in_border_band(box: list[int], w: int, h: int) -> bool:
@@ -332,13 +465,21 @@ def _trim_stray_marks(comps: list[dict], w: int, h: int,
     return kept
 
 
-def _blank_page_result(gray: np.ndarray, warnings: list[str],
-                       message: str) -> ToolResult:
+def _blank_page_result(gray: np.ndarray, warnings: list[str], message: str,
+                       foreign: np.ndarray | None = None) -> ToolResult:
     """Fallback for pages with no printed content: crop to the physical
     paper (walked outward from a central seed) so the margin stage still
     emits a properly-sized blank page instead of a crop of a shadow."""
     h, w = gray.shape
-    seed = [w // 4, h // 4, 3 * w // 4, 3 * h // 4]
+    left, right = 0, w
+    if foreign is not None:
+        # The page need not be at the centre of the scan when it is held in
+        # front of the scanner bed: seed from the columns that are paper.
+        paper_cols = np.flatnonzero(foreign.mean(axis=0) < 0.5)
+        if paper_cols.size:
+            left, right = int(paper_cols[0]), int(paper_cols[-1]) + 1
+    quarter = (right - left) // 4
+    seed = [left + quarter, h // 4, right - quarter, 3 * h // 4]
     page_box = _detect_page_box(gray, seed, warnings)
     return ToolResult(
         stage="crop", tool_name="tight_text_crop",
@@ -361,15 +502,13 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     # Remove the hand and the scanner bed at pixel level before any
     # component is formed (see _FOREIGN_* above).
     paper = float(np.percentile(gray, 75))
-    paperish = _is_paperish(gray)
-    if paperish:
-        foreign = _checked_foreign_mask(image, gray, paper, ink)
-        if foreign is not None:
-            ink[foreign] = 0
-            warnings.append(
-                "Ignored material connected to the scan border "
-                "(hand or scanner bed)."
-            )
+    paperish, foreign, print_marks = _removal_mask(image, gray, ink)
+    if foreign is not None:
+        ink[foreign] = 0
+        warnings.append(
+            "Ignored material connected to the scan border "
+            "(hand or scanner bed)."
+        )
 
     # Merge characters/words into line blobs (horizontal close only — it
     # does not extend the ink's true extents)
@@ -387,7 +526,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     if not comps:
         if paperish:
             return _blank_page_result(
-                gray, warnings, "No content detected; cropped to the paper.")
+                gray, warnings, "No content detected; cropped to the paper.",
+                foreign)
         return ToolResult(
             stage="crop", tool_name="tight_text_crop",
             params={"crop_box": [0, 0, w, h], "page_box": [0, 0, w, h],
@@ -448,9 +588,36 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
                 if vals.size else 0.0
         return c["ink_delta"]
 
+    max_width = max(c["box"][2] - c["box"][0] for c in comps)
+    line_h = float(np.median(
+        [c["box"][3] - c["box"][1] for c in comps
+         if c["box"][2] - c["box"][0] >= _COLUMN_MIN_WIDTH_FRAC * max_width]))
+
+    def _is_print(c: dict) -> bool:
+        """See _PRINT_* above."""
+        x0, y0, x1, y1 = c["box"]
+        lo, hi = _PRINT_HEIGHT_RANGE
+        if not (lo * line_h <= y1 - y0 <= hi * line_h
+                and x1 - x0 >= _PRINT_MIN_WIDTH * line_h):
+            return False
+        sel = (labels[y0:y1, x0:x1] == c["id"]) & (ink[y0:y1, x0:x1] > 0)
+        if not sel.any():
+            return False
+        around = gray[max(0, y0 - 8):y1 + 8, max(0, x0 - 8):x1 + 8]
+        delta = float(np.percentile(around, 85)) \
+            - float(np.percentile(gray[y0:y1, x0:x1][sel], 25))
+        if delta < _PRINT_LOCAL_DELTA:
+            return False
+        if float(sel.mean()) >= _PRINT_MIN_FILL:
+            return True
+        _, _, marks, _ = cv2.connectedComponentsWithStats(
+            sel.astype(np.uint8), connectivity=8)
+        return int((marks[1:, 3] > 0.3 * line_h).sum()) >= 2
+
     dark = [c for c in comps
             if not (_in_border_band(list(c["box"]), w, h)
-                    and _ink_delta(c) < _BAND_JUNK_DELTA)]
+                    and _ink_delta(c) < _BAND_JUNK_DELTA
+                    and not _is_print(c))]
     if dark:
         if len(dark) < len(comps):
             warnings.append(
@@ -462,15 +629,34 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     # A hand holding the page reaches past the border band; its pieces all
     # sit beside the text column, so anchor the column on the line-like
     # blobs and drop whatever lies wholly outside its horizontal span.
+    # Exception: a page number printed in the outer margin (_FURNITURE_*).
     max_width = max(c["box"][2] - c["box"][0] for c in comps)
     core = [c for c in comps
             if c["box"][2] - c["box"][0] >= _COLUMN_MIN_WIDTH_FRAC * max_width]
+    page_numbers: list[dict] = []
     if core:
         slack = _COLUMN_SLACK_FRAC * w
         span_l = min(c["box"][0] for c in core) - slack
         span_r = max(c["box"][2] for c in core) + slack
         beside = [c for c in comps
                   if c["box"][2] <= span_l or c["box"][0] >= span_r]
+        column = [c for c in comps if c not in beside] or core
+        first = min(column, key=lambda c: c["box"][1])["box"]
+        last = max(column, key=lambda c: c["box"][3])["box"]
+
+        def _is_page_number(c: dict) -> bool:
+            x0, y0, x1, y1 = c["box"]
+            level = _FURNITURE_LEVEL_SLACK * line_h
+            centre = (y0 + y1) / 2.0
+            return (x1 - x0 <= _FURNITURE_MAX_WIDTH * line_h
+                    and max(span_l - x1, x0 - span_r)
+                    <= _FURNITURE_MAX_GAP_FRAC * w
+                    and (centre <= first[3] + level
+                         or centre >= last[1] - level)
+                    and _is_print(c))
+
+        page_numbers = [c for c in beside if _is_page_number(c)]
+        beside = [c for c in beside if c not in page_numbers]
         total_ink = sum(c["area"] for c in comps) or 1
         if beside and len(beside) < len(comps) and \
                 sum(c["area"] for c in beside) / total_ink \
@@ -491,7 +677,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         if paperish:
             return _blank_page_result(
                 gray, warnings,
-                "Kept components contained no ink; cropped to the paper.")
+                "Kept components contained no ink; cropped to the paper.",
+                foreign)
         return ToolResult(
             stage="crop", tool_name="tight_text_crop",
             params={"crop_box": [0, 0, w, h], "page_box": [0, 0, w, h],
@@ -523,7 +710,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         return _blank_page_result(
             gray, warnings,
             "No printed content found (blank page or scan artefacts); "
-            "cropped to the paper.")
+            "cropped to the paper.", foreign)
 
     kept_share = sum(c["area"] for c in comps) / float(total_ink_all)
     confidence = round(min(1.0, kept_share), 3)
@@ -531,13 +718,26 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         confidence = round(confidence * 0.5, 3)
         warnings.append("Content box covers under 5% of the scan; verify the crop.")
 
+    if print_marks:
+        confidence = min(confidence, _COVERED_PRINT_CONFIDENCE)
+        warnings.append(
+            f"Kept a region at the scan border that carries about "
+            f"{print_marks} letters; check for a hand or tinted paper.")
+
     # Paper boundary around the text — the margin stage uses it to rebuild
     # clean margins that preserve the text's placement on the physical page.
     page_box = _detect_page_box(gray, box, warnings)
 
+    # Horizontal extent of the text without a page number set beside it, so
+    # the margin stage can centre the text itself on every page.
+    column = [c for c in comps if c not in page_numbers] or comps
+    column_x = [max(box[0], min(c["box"][0] for c in column) - margin),
+                min(box[2], max(c["box"][2] for c in column) + margin)]
+
     return ToolResult(
         stage="crop", tool_name="tight_text_crop",
-        params={"crop_box": box, "page_box": page_box, "image_size": [w, h]},
+        params={"crop_box": box, "page_box": page_box, "image_size": [w, h],
+                "column_x": column_x},
         confidence=confidence, warnings=warnings,
     )
 
@@ -555,10 +755,7 @@ def _paint_foreign(image: np.ndarray, out: np.ndarray,
     left, top, right, bottom = box
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 \
         else image
-    if not _is_paperish(gray):
-        return out
-    paper = float(np.percentile(gray, 75))
-    foreign = _checked_foreign_mask(image, gray, paper, _ink_mask(gray))
+    _, foreign, _ = _removal_mask(image, gray, _ink_mask(gray))
     if foreign is None:
         return out
     sub = foreign[top:bottom, left:right]

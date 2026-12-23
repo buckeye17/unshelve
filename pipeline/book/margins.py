@@ -13,7 +13,8 @@ book's *design* — robust page size, text-block size, and vertical
 placement — and re-derives each page's margin padding from that design:
 
 - every page gets the same canvas (the median detected paper size);
-- text blocks are centred horizontally. The detected side gaps cannot
+- text columns are centred horizontally (a page number set beside the
+  column does not count). The detected side gaps cannot
   support anything finer: on real camera scans the paper is clipped by
   the frame on most sides (measured 48–100 % per side on two full
   books), so per-page gaps measure camera framing, not the book's
@@ -75,8 +76,16 @@ def _crop_geometry(crop_params: dict) -> dict | None:
     pw, ph = pb[2] - pb[0], pb[3] - pb[1]
     if tw <= 0 or th <= 0 or pw <= 0 or ph <= 0:
         return None
+    # The text column inside the box: narrower than the box when a page
+    # number stands beside the text (absent for other tools, or stale after a
+    # manual crop, so clamp it and fall back to the whole box).
+    left, right = crop_params.get("column_x") or (cb[0], cb[2])
+    left, right = max(left, cb[0]), min(right, cb[2])
+    if right <= left:
+        left, right = cb[0], cb[2]
     return {
         "text_w": tw, "text_h": th, "page_w": pw, "page_h": ph,
+        "column": [left - cb[0], right - cb[0]],
         "gaps": [max(0, cb[0] - pb[0]), max(0, cb[1] - pb[1]),
                  max(0, pb[2] - cb[2]), max(0, pb[3] - cb[3])],
         # The crop stage's blank path crops to the paper itself
@@ -97,10 +106,13 @@ def book_design(named_transforms: list[tuple[str, dict]]) -> dict | None:
     if len(geoms) < _MIN_CONTRIBUTORS:
         return None
 
-    med_tw = statistics.median(g["text_w"] for g in geoms)
+    def column_w(g: dict) -> int:
+        return g["column"][1] - g["column"][0]
+
+    med_tw = statistics.median(column_w(g) for g in geoms)
     med_th = statistics.median(g["text_h"] for g in geoms)
     full = [g for g in geoms
-            if g["text_w"] >= _FULL_FRAC * med_tw
+            if column_w(g) >= _FULL_FRAC * med_tw
             and g["text_h"] >= _FULL_FRAC * med_th] or geoms
 
     # Vertical placement of a full text block: median share of the
@@ -128,9 +140,12 @@ def pads_for_page(design: dict, crop_params: dict) -> list[int] | None:
     W, H = design["canvas"]
     tw, th = g["text_w"], g["text_h"]
 
-    # Horizontal: centred (bare paper included). A text box wider than the
-    # canvas (a failed crop) gets zero pads: never crop content here.
-    pad_l = max(0, (W - tw) // 2)
+    # Horizontal: the text column centred (bare paper included), so a page
+    # number beside it does not push the text off centre. A text box wider
+    # than the canvas (a failed crop) gets zero pads: never crop content here.
+    col_l, col_r = g["column"]
+    pad_l = int((W - (col_r - col_l)) // 2 - col_l)
+    pad_l = min(max(0, pad_l), max(0, W - tw))
     pad_r = max(0, W - tw - pad_l)
 
     if g["blankish"]:
@@ -233,6 +248,9 @@ def renormalize_page(input_dir: str | Path, filename: str, pad_px: list[int],
     if not tf or not (tf.get("margin") or {}).get("params"):
         raise ValueError(f"{filename}: no cached margin transforms")
     cfg_by_stage = {c["stage"]: c for c in stage_configs}
+    # A manual value kept for a stage that is switched off is not applied
+    all_tf, tf = tf, {s: e for s, e in tf.items()
+                      if (e or {}).get("enabled", True)}
 
     current = cache.load_image(cache.stage_path(filename, "crop"))
     if current is None:
@@ -274,7 +292,7 @@ def renormalize_page(input_dir: str | Path, filename: str, pad_px: list[int],
 
     cache.save_image(cache.processed_path(filename), current)
     cache.save_thumbnail(filename, current)
-    cache.save_transforms(filename, tf)
+    cache.save_transforms(filename, all_tf)
     # Per-stage cache images from an earlier manual edit are stale now
     for stage in ("margin", "scale", "binarize"):
         p = cache.stage_path(filename, stage)

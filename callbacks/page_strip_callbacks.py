@@ -26,9 +26,15 @@ _PROCESSING_PLACEHOLDER_ID = "strip-processing-placeholder"
 # worth a human look even when the verdict was "content".
 _BLANK_CONFIDENT = 0.9
 
+# At or below this the crop itself is in doubt: most of the ink was dropped
+# (usually a cover), or a region was kept that may be a hand.
+_CROP_DOUBTFUL = 0.45
+
 
 def _review_reasons(page: dict) -> list[str]:
     """Why this page wants a human look (empty = it doesn't).
+
+    Crop: the crop stage was not confident, and nobody set it by hand.
 
     Blankness: a blank suggestion awaiting acceptance, or an uncertain
     blank verdict.
@@ -45,6 +51,11 @@ def _review_reasons(page: dict) -> list[str]:
     These are the signals that put the warning dot on the card; the
     reasons are shown on it verbatim."""
     reasons = []
+    crop = (page.get("transforms") or {}).get("crop") or {}
+    crop_conf = crop.get("confidence")
+    if not page.get("is_blank", False) and not crop.get("manual_override") \
+            and crop_conf is not None and crop_conf <= _CROP_DOUBTFUL:
+        reasons.append("check crop")
     if not page.get("is_blank", False):
         conf = page.get("blank_confidence")
         if page.get("detected_blank"):

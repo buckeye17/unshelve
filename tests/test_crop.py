@@ -336,6 +336,147 @@ def test_tight_text_crop_design_page_guard():
     assert int(band_row.mean()) < 120, "design band was painted over"
 
 
+def make_held_page(paper=(215, 220, 226)) -> tuple[np.ndarray, list[int]]:
+    """A 1000x1400 page of letter-sized marks in rows, as (image, body ink
+    box). Large enough for the size-relative rules of tight_text_crop."""
+    page = np.full((1400, 1000, 3), paper, dtype=np.uint8)
+    for y in range(200, 1200, 30):
+        for x in range(200, 800, 14):
+            if (x // 14) % 7:                    # word gaps
+                page[y:y + 14, x:x + 8] = 25
+    ys, xs = np.nonzero(page[..., 0] < 128)
+    return page, [int(xs.min()), int(ys.min()),
+                  int(xs.max()) + 1, int(ys.max()) + 1]
+
+
+def _tight(page):
+    from pipeline.registry import get_tool
+    tool = get_tool("crop", "tight_text_crop")
+    result = tool["compute"](page, {})
+    return result, tool["apply"](page, result)
+
+
+def _assert_box(box, expected, why):
+    assert max(abs(a - b) for a, b in zip(box, expected)) <= 4, \
+        f"{why}: {box} vs {expected}"
+
+
+def test_tight_text_crop_keeps_text_on_tinted_paper():
+    """A pinkish cast along the bottom of the page is warmer than the paper
+    and connected to the scan edge like a hand, but it is paper: the lines
+    printed on it must stay in the box and must not be painted out."""
+    page, expected = make_held_page()
+    tint = np.zeros_like(page, dtype=np.int16)
+    tint[1100:] = (18, -8, -20)                  # ~38 warmer, a little darker
+    page = np.clip(page.astype(np.int16) + tint, 0, 255).astype(np.uint8)
+
+    result, out = _tight(page)
+    _assert_box(result["params"]["crop_box"], expected, "tinted lines cropped")
+    left, top, right, bottom = result["params"]["crop_box"]
+    assert np.array_equal(out, page[top:bottom, left:right]), \
+        "text on tinted paper was painted over"
+
+
+def test_tight_text_crop_keeps_region_that_carries_print():
+    """However warm it is, a border region with rows of letters on it is not
+    a hand (a cover's title band): keep it, and flag the page."""
+    page, _ = make_held_page()
+    band = page[1000:1400]
+    band[band[..., 0] > 128] = (205, 165, 125)
+    result, out = _tight(page)
+    left, top, right, bottom = result["params"]["crop_box"]
+    assert bottom >= 1180, f"lines on the band were cropped away: {bottom}"
+    assert np.array_equal(out, page[top:bottom, left:right])
+    assert result["confidence"] <= 0.4
+    assert any("carries about" in w for w in result["warnings"])
+
+
+@pytest.mark.parametrize("y", [140, 1240])
+@pytest.mark.parametrize("x", [130, 850])
+def test_tight_text_crop_keeps_page_number_in_outer_margin(x, y):
+    """Some books print the page number beside the text column, level with
+    the header or footer. It is content, unlike an edge mark at mid-page."""
+    page, body = make_held_page()
+    for x0 in range(400, 600, 14):               # running head / foot
+        if (x0 // 14) % 7:
+            page[y:y + 14, x0:x0 + 8] = 25
+    for x0 in (x, x + 12):                       # two digits
+        page[y:y + 14, x0:x0 + 8] = 25
+    expected = [min(x, body[0]), min(y, body[1]),
+                max(x + 20, body[2]), max(y + 14, body[3])]
+    box = _tight(page)[0]["params"]["crop_box"]
+    _assert_box(box, expected, "page number cropped away")
+
+    page[690:704, 90:110] = 25                   # same size, beside the body
+    box = _tight(page)[0]["params"]["crop_box"]
+    _assert_box(box, expected, "mark beside the body moved the box")
+
+
+def test_tight_text_crop_keeps_thin_header_near_the_edge():
+    """Thin small capitals read lighter than body print, and shading near
+    the edge lightens them further; a finger's edge is lighter still."""
+    page, body = make_held_page(paper=(225, 228, 232))
+    for x0 in range(350, 650, 14):
+        if (x0 // 14) % 7:
+            page[100:114, x0:x0 + 8] = 85
+    box = _tight(page)[0]["params"]["crop_box"]
+    _assert_box(box, [body[0], 100, body[2], body[3]], "header cropped away")
+
+
+def test_tight_text_crop_removes_hand_when_bed_fills_half_the_scan():
+    """Bed and hand can cover so much of the scan that it is no longer
+    mostly paper-bright. The held page still is, so both must go."""
+    page, body = make_held_page()
+    scan = np.full((1400, 1900, 3), 6, dtype=np.uint8)
+    scan[:, 900:] = page
+    scan[600:900, 200:1060] = (200, 145, 120)    # hand over the paper edge
+    for y in range(620, 890, 20):                # creases, wide as a word
+        scan[y:y + 6, 940:1040] = (90, 50, 40)
+    result, out = _tight(scan)
+    _assert_box(result["params"]["crop_box"],
+                [body[0] + 900, body[1], body[2] + 900, body[3]],
+                "bed or hand in the crop")
+    assert result["confidence"] > 0.9
+    rb = out[..., 0].astype(np.int16) - out[..., 2].astype(np.int16)
+    assert int(rb.max()) < 30, "hand survived into the output"
+
+
+def _held_scan(page: np.ndarray, hand_rows=(600, 900)) -> np.ndarray:
+    """*page* at the right of a scan otherwise filled by bed and a hand."""
+    scan = np.full((1400, 2000, 3), 6, dtype=np.uint8)
+    scan[:, 1000:] = page
+    top, bottom = hand_rows
+    scan[top:bottom, 200:1100] = (230, 180, 160)
+    for y in range(top + 20, bottom - 10, 20):
+        scan[y:y + 6, 300:1040] = (90, 50, 40)
+    return scan
+
+
+def test_tight_text_crop_blank_page_held_off_centre():
+    """The scan's centre is not on the page here; the paper still is what a
+    blank page must be cropped to."""
+    result, _ = _tight(_held_scan(
+        np.full((1400, 1000, 3), (215, 220, 226), dtype=np.uint8)))
+    left, top, right, bottom = result["params"]["crop_box"]
+    assert left >= 990 and right == 2000 and bottom - top == 1400
+
+
+@pytest.mark.parametrize("hand_rows", [(600, 900), (500, 1050)])
+def test_tight_text_crop_sparse_page_held_by_a_hand(hand_rows):
+    """On a page with little print the hand is a large share of the ink,
+    like a cover's design. The scanner bed around it says it is a hand, also
+    when the hand is so large and bright that the scan passes for paper."""
+    page = np.full((1400, 1000, 3), (215, 220, 226), dtype=np.uint8)
+    for y in range(200, 440, 30):
+        for x in range(200, 800, 14):
+            if (x // 14) % 7:
+                page[y:y + 14, x:x + 8] = 25
+    scan = _held_scan(page, hand_rows)
+    result, _ = _tight(scan)
+    left = result["params"]["crop_box"][0]
+    assert left >= 1195, f"hand is still in the crop: {left}"
+
+
 NEW_TOOLS = ["edge_profile_crop", "text_region_crop", "page_quad_crop",
              "tight_text_crop"]
 
