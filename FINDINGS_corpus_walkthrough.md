@@ -7,29 +7,33 @@ and run with default settings. The results were checked with contact sheets, pag
 samples and the scripts below. The manual controls, saving, reopening and exports
 were tried on *Kept for Jesus* and two small test books.
 
-Nothing here has been fixed yet. Each numbered item can be taken on its own unless
-it says otherwise. Each cause is marked:
+**Status:** items 1 to 4 are fixed and item 6 mostly is. Each of those starts with a
+"Fixed" note saying what was checked and what is left; the text below the note, including
+its line numbers, describes the app before the fix. The nine books have **not** been rerun
+in full since, so the tables below are still the old results.
+
+Each numbered item can be taken on its own unless it says otherwise. Each cause is marked:
 
 - **Seen**: observed in the app or its output.
 - **Code**: read in the code only. Reproduce it before fixing it.
 
 ## Contents
 
-| # | Problem | Priority |
-|---|---|---|
-| 1 | Text at page bottoms is erased as if it were a hand | High: loses content |
-| 2 | Page numbers outside the text width are deleted | High: loses content |
-| 3 | Opening a stage's settings turns off the stages below it, including for "Apply all" | High: damages output |
-| 4 | Manual fixes are lost, or change the whole book | High: damages output |
-| 5 | Text recognition never runs, so text and EPUB exports are empty | High: missing feature |
-| 6 | Hands and scanner bed drawn on the page | Medium |
-| 7 | Covers damaged | Medium |
-| 8 | The app loses track of processed pages, runs and blanks | Medium |
-| 9 | Correctly numbered pages flagged as out of order | Medium |
-| 10 | PDF export settings | Medium |
-| 11 | Smaller interface issues | Low |
+| # | Problem | Priority | Status |
+|---|---|---|---|
+| 1 | Text at page bottoms is erased as if it were a hand | High: loses content | Fixed |
+| 2 | Page numbers outside the text width are deleted | High: loses content | Fixed |
+| 3 | Opening a stage's settings turns off the stages below it, including for "Apply all" | High: damages output | Fixed |
+| 4 | Manual fixes are lost, or change the whole book | High: damages output | Fixed |
+| 5 | Text recognition never runs, so text and EPUB exports are empty | High: missing feature | Open |
+| 6 | Hands and scanner bed drawn on the page | Medium | Mostly fixed |
+| 7 | Covers damaged | Medium | Open |
+| 8 | The app loses track of processed pages, runs and blanks | Medium | Open, small parts done |
+| 9 | Correctly numbered pages flagged as out of order | Medium | Open, recheck first |
+| 10 | PDF export settings | Medium | Open |
+| 11 | Smaller interface issues | Low | Open |
 
-Suggested order: 1 and 2 together (same file), then 3, then 4 (partly caused by 3).
+Suggested next: 5, which was waiting for 1 and 2. Rerun a book or two before starting 9.
 
 ## How to test
 
@@ -54,7 +58,8 @@ Suggested order: 1 and 2 together (same file), then 3, then 4 (partly caused by 
 In Git Bash, write paths as `C:/...`. A `/c/...` path containing an apostrophe
 (*God's Greater Glory*) is not converted and fails.
 
-`pytest tests -q` gave 178 passed before this work. The tests miss every problem below.
+`pytest tests -q` gave 178 passed before the fixes and 196 after. The new tests cover
+items 1 to 4 and 6; the tests still miss the open items.
 
 ## Results by book
 
@@ -77,6 +82,15 @@ of damaged pages: only *Excusing Sinners* is confirmed to lose body text.
 ---
 
 ## 1. Text at page bottoms is erased as if it were a hand
+
+> **Fixed.** Warm areas now need a strongly skin-coloured core, and a region at the scan
+> edge that carries rows of print is kept. If print would still be covered, crop confidence
+> drops and the page shows in Review as "check crop".
+>
+> **Checked:** `check_text_erased` finds 0 of 256 pages in *Excusing Sinners* (was 60). The
+> ten pages below keep all their text, and the five pages with real hands are still clean.
+> `check_text_erased` now uses the crop's own mask, so its counts can't be compared with
+> the "Covered print" column. The other eight books were sampled, not run in full.
 
 **Seen.** In *Excusing Sinners*, words and whole lines at the bottom of pages are
 painted over. 60 of 256 pages have 10 or more covered marks. Ten pages at the low end
@@ -119,6 +133,13 @@ were not sampled for this. Their counts are low (4, 1 and 3).
 
 ## 2. Page numbers outside the text width are deleted
 
+> **Fixed.** Small print level with the first or last line is kept. The margin stage
+> centres the text column without the number, so pages stay aligned.
+>
+> **Checked:** every page named below keeps its number and header. On scans 100 to 139,
+> order was confirmed for 40 of 40 pages in each of *Excusing Sinners*, *Middle Knowledge*
+> and *Problem of Evil*, with no off-size pages. Whole books were not rerun.
+
 **Seen.** Sampled pages that lost their printed number:
 
 | Book | Lost | Pages |
@@ -153,6 +174,9 @@ book's page layout from that box. Check that margins stay consistent
 
 ## 3. Opening a stage's settings turns off the stages below it
 
+> **Fixed.** The preview limit is kept apart from the on/off switches, and a "Preview:
+> after ..." badge shows when it applies. **Checked** in the app on a 10-page book.
+
 **Seen.** Expanding a section in the pipeline panel disables every stage below it.
 "Apply all" pressed with a section open ran the whole book with only three stages. The
 page strip kept showing the old, clean thumbnails, so nothing looked wrong.
@@ -173,6 +197,14 @@ own on/off switch.
 section is open or closed, and thumbnails always match the processed image.
 
 ## 4. Manual fixes are lost, or change the whole book
+
+> **Fixed.** The tool choice in the panel is now "Tool (this page)", and a page's own tool
+> and values are used whenever it is processed. Manual Crop starts from the automatic box,
+> "Reset page" reprocesses the page, and step-through writes the finished page only after
+> its last stage.
+>
+> **Checked** in the app on a 10-page book: a manual crop survived "Apply all" with the
+> section open, save, reload and reopen, and changed no other page.
 
 Do this after item 3, which causes part of it.
 
@@ -227,6 +259,22 @@ data warns instead of reporting success.
 
 ## 6. Hands and scanner bed drawn on the page
 
+> **Mostly fixed.** When bed and hand covered much of the scan, it no longer passed for a
+> paper page and hand removal was skipped. It is now judged on what is left.
+>
+> **Checked:** 374 scans spread over the library, and the pages listed below. Text pages of
+> *Kept for Jesus*, *Middle Knowledge* and *God's Greater Glory* are clean.
+>
+> **Left:**
+> - *The Book of Why* 2, 417, 425, 429, 432: no colour to detect.
+> - *Liberating Romans* 114, 167, 171: finger smudges.
+> - *Elect in the Son* 233 and blank page *Kept for Jesus* 20: a thumb and a dark edge.
+> - Blank pages *Kept for Jesus* 2 and *A Biblical and Theological Critique* 2 lose a
+>   strip of empty paper at the bottom. No print is lost.
+>
+> These have ordinary confidence, so don't count on them showing in Review. The lead below
+> (sending off-size pages to Review) has not been tried.
+
 **Seen.** The hand or scanner bed stays in as dark outlines, usually with the page at the
 wrong size. Crop confidence is mostly high, so few are flagged for it.
 
@@ -256,6 +304,9 @@ both involve the hand mask.
 
 ## 7. Covers damaged
 
+> **Open.** The fix for item 1 brought back "Calvinism" on the front of *Problem of Evil*.
+> The other covers were not worked on.
+
 **Seen:**
 - *Kept for Jesus*: author's name, and the back cover's text, logo and barcode
 - *Middle Knowledge*, *Liberating Romans*, *Excusing Sinners*: back cover
@@ -273,6 +324,10 @@ the paper.
 **Done when:** covers keep their colour and all their printing.
 
 ## 8. The app loses track of processed pages, runs and blanks
+
+> **Open, small parts done.** Opening a book now takes stage values from the cache rather
+> than the project file, and new results replace a page's old ones instead of mixing with
+> them. Lost responses, refreshing and blank flags are untouched.
 
 **Seen:**
 - The "processed" count was wrong for every book (table above), although every page was on
@@ -298,6 +353,8 @@ the paper.
 open book and any run in progress, and reopening restores blank flags.
 
 ## 9. Correctly numbered pages flagged as out of order
+
+> **Open.** Item 2 is fixed, so rerun these books first: the check now has more numbers.
 
 **Seen.** Flagged pages whose number was read correctly:
 
