@@ -23,13 +23,37 @@ from store.project import Project
 @callback(
     Output("store-project", "data"),
     Output("store-ui",      "data"),
+    Output("store-pipeline-status", "data"),
+    Output("store-loading",         "data"),
+    Output("interval-thumb-poll",   "disabled"),
     Input("_app-init", "children"),
 )
 def cb_init_app(_):
-    """Fire on initial load.  Attempt to restore last project from disk."""
-    # For now simply return defaults; persistence could be added via a
-    # known "last used" path stored in a local config file.
-    return DEFAULT_PROJECT, DEFAULT_UI
+    """Fires on every page load. A refresh returns to the open book as it
+    was, unsaved changes included, and to a run in progress."""
+    from runtime import recall_open_book, run_status, running_book, same_folder
+    project, ui = recall_open_book()
+    if not project or not Path(project["input_dir"]).is_dir():
+        return DEFAULT_PROJECT, DEFAULT_UI, no_update, no_update, no_update
+    # The browser may have missed the last results of a run
+    from store.cache import ImageCache
+    _hydrate_from_cache(
+        project, ImageCache(Path(project["input_dir"]) / CACHE_DIR_NAME))
+    running = same_folder(running_book(), project["input_dir"])
+    generating = not _thumb_done.is_set()
+    return (project, {**DEFAULT_UI, **(ui or {})},
+            run_status() if running else no_update, generating, not generating)
+
+
+@callback(
+    Input("store-project", "data"),
+    Input("store-ui",      "data"),
+)
+def cb_remember_open_book(project, ui):
+    """Keep the server's copy of the open book for cb_init_app."""
+    from runtime import remember_open_book
+    if project and project.get("input_dir"):
+        remember_open_book(project, ui)
 
 
 # ── Open dialog toggle ─────────────────────────────────────────────────────────
@@ -38,10 +62,11 @@ def cb_init_app(_):
     Output("open-dialog", "style"),
     Input("btn-open", "n_clicks"),
     Input("btn-open-cancel", "n_clicks"),
-    Input("btn-open-confirm", "n_clicks"),
     prevent_initial_call=True,
 )
-def cb_toggle_open_dialog(open_clicks, cancel_clicks, confirm_clicks):
+def cb_toggle_open_dialog(open_clicks, cancel_clicks):
+    """The dialog also closes when a book has opened (cb_load_project); after
+    a mistake it stays, so the path can be corrected."""
     trigger = ctx.triggered_id
     hidden = {"display": "none"}
     visible = {"display": "flex"}
@@ -61,20 +86,26 @@ def cb_toggle_open_dialog(open_clicks, cancel_clicks, confirm_clicks):
     Output("interval-thumb-poll",     "disabled", allow_duplicate=True),
     Output("store-pipeline-status",   "data",     allow_duplicate=True),
     Output("store-accordion",         "data",     allow_duplicate=True),
+    Output("open-error",              "children"),
     Input("btn-open-confirm", "n_clicks"),
+    Input("dir-input", "n_submit"),
     State("dir-input", "value"),
     prevent_initial_call=True,
 )
-def cb_load_project(n_clicks, dir_path):
-    if not dir_path or not dir_path.strip():
-        raise PreventUpdate
-
-    dir_path = dir_path.strip()
+def cb_load_project(n_clicks, n_submit=None, dir_path=None):
+    # Windows' "Copy as path" puts quotes around the path
+    dir_path = (dir_path or "").strip().strip('"\'').strip()
+    if not dir_path:
+        return _not_opened("Enter the folder that holds the book.")
     p = Path(dir_path)
-    if not p.exists() or not p.is_dir():
-        notify = _toast(f"Directory not found: {dir_path}", "error")
-        return (no_update, no_update, no_update, notify,
-                no_update, no_update, no_update, no_update)
+    if not p.is_dir():
+        return _not_opened(f"Folder not found: {dir_path}")
+
+    from runtime import run_status, running_book, same_folder
+    busy_with = running_book()
+    if busy_with and not same_folder(busy_with, p):
+        return _not_opened(f"Still processing {Path(busy_with).name}. "
+                           f"Wait for it to finish, or stop it first.")
 
     # Collect image files — a book directory holds its scans in jpgs/;
     # a flat folder of images is also accepted.
@@ -85,11 +116,8 @@ def cb_load_project(n_clicks, dir_path):
         key=lambda x: x.name,
     )
     if not images:
-        notify = _toast(
-            f"No page images found in {img_dir} — expected scans there "
-            f"or in a jpgs subfolder.", "error")
-        return (no_update, no_update, no_update, notify,
-                no_update, no_update, no_update, no_update)
+        return _not_opened(f"No page images found in {img_dir}. The scans "
+                           f"belong there or in a jpgs subfolder.")
 
     # Load or create project
     proj_file = p / PROJECT_FILE_NAME
@@ -133,13 +161,16 @@ def cb_load_project(n_clicks, dir_path):
     # executor + interval-pipeline polling as the "Apply all" button.
     from store.cache import ImageCache
     cache = ImageCache(p / CACHE_DIR_NAME)
-    _hydrate_transforms_from_cache(project_dict, cache)
-    _hydrate_page_numbers_from_cache(project_dict, cache)
+    _hydrate_from_cache(project_dict, cache)
     unprocessed = [
         pg for pg in project_dict["pages"]
         if not pg.get("is_blank") and not cache.processed_path(pg["filename"]).exists()
     ]
-    if unprocessed:
+    # An empty list takes the previous book's notice off the screen
+    notify = []
+    if busy_with:
+        pipeline_status = run_status()  # already under way: follow that run
+    elif unprocessed:
         from runtime import submit_pipeline
         submit_pipeline(
             {**project_dict, "pages": unprocessed},
@@ -156,7 +187,6 @@ def cb_load_project(n_clicks, dir_path):
         }
         # No toast here: the centred progress modal opens immediately and
         # already says what is happening.
-        notify = no_update
     else:
         pipeline_status = no_update
         notify = _toast(f"Loaded {len(project.pages)} pages from {p.name}", "success")
@@ -165,7 +195,29 @@ def cb_load_project(n_clicks, dir_path):
     # store-loading=True, enable the poll interval; close any open section
     accordion = {"expanded": None}
     return (project_dict, ui, {"display": "none"}, notify,
-            True, False, pipeline_status, accordion)
+            True, False, pipeline_status, accordion, "")
+
+
+def _not_opened(message: str) -> tuple:
+    """cb_load_project's result when nothing was opened: the dialog stays,
+    showing *message*."""
+    return (no_update,) * 8 + (message,)
+
+
+def _hydrate_from_cache(project_dict: dict, cache) -> None:
+    """Bring the pages up to date with what processing left on disk."""
+    _hydrate_transforms_from_cache(project_dict, cache)
+    _hydrate_blanks_from_cache(project_dict, cache)
+    _hydrate_page_numbers_from_cache(project_dict, cache)
+
+
+def _hydrate_blanks_from_cache(project_dict: dict, cache) -> None:
+    """Fill the blank-page suggestions from cached *_blank.json files."""
+    for pg in project_dict["pages"]:
+        data = cache.load_blank(pg["filename"])
+        if data and data.get("detected_blank") is not None:
+            pg["detected_blank"] = data["detected_blank"]
+            pg["blank_confidence"] = data.get("confidence")
 
 
 def _hydrate_transforms_from_cache(project_dict: dict, cache) -> None:
@@ -188,19 +240,23 @@ def _hydrate_transforms_from_cache(project_dict: dict, cache) -> None:
 
 
 def _hydrate_page_numbers_from_cache(project_dict: dict, cache) -> None:
-    """Fill page-number entries from cached *_pagenum.json detections when the
-    project file has none.  Re-runs only the (instant) continuity validation —
-    no OCR — so reopening a fully-processed book still shows its page-number
-    flags; pages without a cached detection stay "unknown"."""
+    """Fill page-number entries from cached *_pagenum.json detections, which
+    are at least as new as the project file.  Re-runs only the (instant)
+    continuity validation — no OCR; pages without a cached detection stay
+    "unknown".  Until the pass has read most of the book (a run in progress,
+    or one that was stopped) that would flag every page, so nothing is
+    filled in then."""
+    from pipeline.book.review import is_cover
     pages = project_dict["pages"]
-    if any(pg.get("page_number") for pg in pages):
-        return  # project file already carries verified entries
+    found = sum(cache.page_number_path(pg["filename"]).exists() for pg in pages)
+    if found < 0.5 * len(pages):
+        return
     candidates = []
     found_any = False
     for pg in pages:
         cands = []
         try:
-            data = cache.load_page_number(pg["filename"])
+            data = None if is_cover(pg) else cache.load_page_number(pg["filename"])
             cands = (data.get("candidates") or []) if data else []
         except Exception:
             pass
@@ -208,9 +264,11 @@ def _hydrate_page_numbers_from_cache(project_dict: dict, cache) -> None:
         candidates.append(cands)
     if not found_any:
         return
-    from pipeline.book.page_numbers import resolve_page_numbers
-    for pg, entry in zip(pages, resolve_page_numbers(candidates)):
-        pg["page_number"] = entry
+    from pipeline.book.page_numbers import (entries_for, resolve_page_numbers,
+                                            store_page_number)
+    for pg, entry in zip(pages, entries_for(
+            pages, resolve_page_numbers(candidates))):
+        pg["page_number"] = store_page_number(entry)
 
 
 def _merge_missing_stages(project: Project) -> None:
@@ -297,8 +355,6 @@ def cb_thumb_poll(n_intervals):
 # ── Save project ───────────────────────────────────────────────────────────────
 
 @callback(
-    Output("save-confirm",  "children"),
-    Output("save-confirm",  "style"),
     Output("notify-area",   "children", allow_duplicate=True),
     Input("btn-save", "n_clicks"),
     State("store-project", "data"),
@@ -306,15 +362,15 @@ def cb_thumb_poll(n_intervals):
 )
 def cb_save_project(n_clicks, project_data):
     if not project_data or not project_data.get("input_dir"):
-        return no_update, no_update, _toast("No project to save.", "warning")
+        return _toast("No project to save.", "warning")
 
     try:
         project = Project.from_dict(project_data)
         proj_file = Path(project_data["input_dir"]) / PROJECT_FILE_NAME
         project.save(proj_file)
-        return "✓ Saved", {"color": "var(--success)", "fontSize": "11px"}, no_update
+        return _toast("Saved.", "success")
     except Exception as exc:
-        return no_update, no_update, _toast(f"Save failed: {exc}", "error")
+        return _toast(f"Save failed: {exc}", "error")
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────

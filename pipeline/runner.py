@@ -37,6 +37,10 @@ def apply_stage(image: np.ndarray, stage: str, tool_name: str, params: dict,
     return processed, dict(result)
 
 
+# Stages that would spoil a cover. Orientation, deskew and scale still run.
+_NOT_FOR_COVERS = {"enhance", "margin", "binarize"}
+
+
 def run_stage(image: np.ndarray, cfg: dict, entry: dict | None = None,
               file_path: str | None = None,
               prior: dict | None = None) -> tuple[np.ndarray, dict]:
@@ -46,10 +50,17 @@ def run_stage(image: np.ndarray, cfg: dict, entry: dict | None = None,
     *entry* is the page's stored entry for the stage (see
     store.project.page_overrides). A manual value is applied as it is; a
     page's own tool is computed with its defaults. Otherwise the book's tool
-    runs, with any book-wide manual values (Settings panel) merged in."""
+    runs, with any book-wide manual values (Settings panel) merged in.
+
+    A cover is recognised at the crop stage and left alone by the stages in
+    _NOT_FOR_COVERS, unless one was set by hand on that page."""
+    from pipeline.book.covers import is_outer_scan, looks_like_cover
     from pipeline.registry import get_tool, page_tool
     entry = entry or {}
     stage, tool_name = cfg["stage"], page_tool(cfg, entry)
+    if stage == "crop" and not entry.get("tool_override") \
+            and is_outer_scan(file_path) and looks_like_cover(image):
+        tool_name = "cover_crop"
 
     if entry.get("manual_override") and not entry.get("from_settings") \
             and entry.get("params"):
@@ -57,6 +68,10 @@ def run_stage(image: np.ndarray, cfg: dict, entry: dict | None = None,
         result = {"stage": stage, "tool_name": tool_name,
                   "params": dict(entry["params"]), "confidence": None,
                   "warnings": [], "manual_override": True}
+    elif stage in _NOT_FOR_COVERS and not entry.get("tool_override") \
+            and ((prior or {}).get("crop") or {}).get("cover"):
+        return image, {"stage": stage, "tool_name": tool_name, "params": {},
+                       "confidence": None, "warnings": ["Left out: a cover."]}
     else:
         own_tool = tool_name != cfg["tool_name"]
         params = {} if own_tool else dict(cfg.get("params") or {})
@@ -166,6 +181,7 @@ def reapply_page_with_override(
     Saves per-stage caches, the processed image and thumbnail, and returns
     the page's updated transforms in store format.
     """
+    from pipeline.book.covers import is_outer_scan
     from pipeline.registry import get_tool, page_tool
     from store.cache import ImageCache, load_image
     from store.project import page_overrides, store_entry
@@ -192,7 +208,10 @@ def reapply_page_with_override(
         if stage == override_stage:
             if tool_name:
                 entry["tool"] = tool_name
-                entry["tool_override"] = tool_name != cfg["tool_name"]
+                # On an outer scan the book's own tool is a choice as well:
+                # it says that the page is no cover
+                entry["tool_override"] = tool_name != cfg["tool_name"] or (
+                    stage == "crop" and is_outer_scan(file_path))
             if override_params is None:
                 # Reset to automatic: recompute from the stage config
                 current, result = run_stage(
@@ -325,12 +344,71 @@ def _worker(args: tuple) -> dict:
 
 # ── Batch runner ───────────────────────────────────────────────────────────────
 
+class RunCancelled(Exception):
+    """The user stopped the batch run."""
+
+
+def _check_cancel(cancel) -> None:
+    """*cancel* is an event (a Manager proxy in worker processes) or None."""
+    if cancel is not None and cancel.is_set():
+        raise RunCancelled()
+
+
+def _start_page_worker() -> None:
+    """Pool initializer for the workers that process pages, one per core.
+    Left alone, OpenCV would also start a thread per core in each of them,
+    and all those threads waiting for each other made a book take several
+    times as long."""
+    import cv2
+    cv2.setNumThreads(1)
+    _background_priority()
+
+
+def _background_priority() -> None:
+    """Pool initializer: run below normal priority. A batch keeps every core
+    busy, and at equal priority the web server's answers can take so long
+    that the browser gives up on them."""
+    import os
+    import sys
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            kernel32.SetPriorityClass(kernel32.GetCurrentProcess(), 0x4000)
+        else:
+            os.nice(5)
+    except Exception:
+        pass    # only a courtesy
+
+
+def _run_in_pool(worker, args_list: list[tuple], cancel, on_done) -> None:
+    """Run *worker* over *args_list* on every core, calling
+    on_done(args, future) as each one finishes. When cancelled, the jobs
+    already started are still finished and reported, then RunCancelled is
+    raised."""
+    import concurrent.futures
+    with concurrent.futures.ProcessPoolExecutor(
+            initializer=_start_page_worker) as executor:
+        futures = {executor.submit(worker, args): args for args in args_list}
+        for future in concurrent.futures.as_completed(futures):
+            if future.cancelled():
+                continue
+            on_done(futures[future], future)
+            if cancel is not None and cancel.is_set():
+                for other in futures:
+                    other.cancel()      # no effect on those already started
+    _check_cancel(cancel)
+
+
 def process_all(
     project: dict,
     stage_configs: list[dict],
     progress_queue,  # multiprocessing.Queue
     scope: str = "full_pipeline_all_pages",
     all_pages: list[dict] | None = None,
+    cancel=None,
 ) -> None:
     """Submit all pages to a ProcessPoolExecutor and report progress via queue.
 
@@ -338,8 +416,10 @@ def process_all(
     own pages but differs when the batch covers a subset (auto-process on
     open).  The page-number verification pass always runs over the whole
     book, reading cached crops, after the per-page work.
+
+    Setting the event *cancel* stops the run early; the final "done" message
+    says so.
     """
-    import concurrent.futures
     from config import images_dir
     from store.project import page_overrides
 
@@ -365,29 +445,26 @@ def process_all(
     total = len(args_list)
     progress_queue.put({"type": "start", "total": total, "scope": scope})
 
-    try:
-        with concurrent.futures.ProcessPoolExecutor() as executor:
-            futures = {executor.submit(_worker, args): args[0] for args in args_list}
-            for future in concurrent.futures.as_completed(futures):
-                page_index = futures[future]
-                try:
-                    result = future.result()
-                    progress_queue.put({"type": "page_done", **result})
-                except Exception as exc:
-                    progress_queue.put({
-                        "type": "page_error",
-                        "page_index": page_index,
-                        "error": str(exc),
-                    })
+    def _page_finished(args: tuple, future) -> None:
+        try:
+            progress_queue.put({"type": "page_done", **future.result()})
+        except Exception as exc:
+            progress_queue.put({"type": "page_error", "page_index": args[0],
+                                "error": str(exc)})
 
-        _normalize_margins(input_dir, all_pages or pages, stage_configs,
-                           progress_queue)
-        _detect_blank_pages(input_dir, all_pages or pages, progress_queue)
-        _verify_page_numbers(input_dir, all_pages or pages, progress_queue)
-        _recognise_text(input_dir, all_pages or pages, stage_configs,
-                        progress_queue)
+    cancelled = False
+    book = all_pages or pages
+    try:
+        _run_in_pool(_worker, args_list, cancel, _page_finished)
+        _normalize_margins(input_dir, book, stage_configs, progress_queue,
+                           cancel)
+        _detect_blank_pages(input_dir, book, progress_queue, cancel)
+        _verify_page_numbers(input_dir, book, progress_queue, cancel)
+        _recognise_text(input_dir, book, stage_configs, progress_queue, cancel)
+    except RunCancelled:
+        cancelled = True
     finally:
-        progress_queue.put({"type": "done"})
+        progress_queue.put({"type": "done", "cancelled": cancelled})
 
 
 # ── Book pass: margin normalisation ────────────────────────────────────────────
@@ -402,7 +479,8 @@ def _margin_render_worker(args: tuple) -> dict:
 
 
 def _normalize_margins(input_dir: Path, pages: list[dict],
-                       stage_configs: list[dict], progress_queue) -> None:
+                       stage_configs: list[dict], progress_queue,
+                       cancel=None) -> None:
     """Book pass: derive the book's page/margin design from every page's
     crop geometry and bring each page's margin pads onto it, re-rendering
     the pipeline tail of the pages whose pads change.
@@ -412,7 +490,6 @@ def _normalize_margins(input_dir: Path, pages: list[dict],
     and single-page edits then compute normalised pads directly, and this
     pass finds (almost) nothing to re-render.
     """
-    import concurrent.futures
     from pipeline.book.margins import normalization_plan
     from store.cache import ImageCache
 
@@ -434,26 +511,30 @@ def _normalize_margins(input_dir: Path, pages: list[dict],
 
         progress_queue.put({"type": "margin_start", "total": len(todo)})
         results: list[dict] = []
-        if todo:
-            done = 0
-            args_list = [(index, filename, str(input_dir), pad, stage_configs)
-                         for index, filename, pad in todo]
-            with concurrent.futures.ProcessPoolExecutor() as executor:
-                futures = {executor.submit(_margin_render_worker, args): args
-                           for args in args_list}
-                for future in concurrent.futures.as_completed(futures):
-                    done += 1
-                    progress_queue.put({"type": "margin_progress",
-                                        "done": done})
-                    try:
-                        results.append(future.result())
-                    except Exception as exc:
-                        progress_queue.put({
-                            "type": "margin_error",
-                            "error": f"{futures[future][1]}: {exc}",
-                        })
-        progress_queue.put({"type": "margin_pages", "results": results,
-                            "design": design})
+        done = 0
+
+        def _page_rendered(args: tuple, future) -> None:
+            nonlocal done
+            done += 1
+            progress_queue.put({"type": "margin_progress", "done": done})
+            try:
+                results.append(future.result())
+            except Exception as exc:
+                progress_queue.put({"type": "margin_error",
+                                    "error": f"{args[1]}: {exc}"})
+
+        try:
+            if todo:
+                _run_in_pool(
+                    _margin_render_worker,
+                    [(index, filename, str(input_dir), pad, stage_configs)
+                     for index, filename, pad in todo],
+                    cancel, _page_rendered)
+        finally:    # also when cancelled: these pages did change
+            progress_queue.put({"type": "margin_pages", "results": results,
+                                "design": design})
+    except RunCancelled:
+        raise
     except Exception as exc:
         progress_queue.put({"type": "margin_error", "error": str(exc)})
 
@@ -471,70 +552,81 @@ def _get_verify_executor():
     global _verify_executor
     if _verify_executor is None:
         import concurrent.futures
-        _verify_executor = concurrent.futures.ProcessPoolExecutor(max_workers=1)
+        _verify_executor = concurrent.futures.ProcessPoolExecutor(
+            max_workers=1, initializer=_background_priority)
     return _verify_executor
 
 
+def _reporter(progress_queue, message_type: str, cancel):
+    """Progress callback for a pass in the verify process: reports the count
+    and stops the pass once the run is cancelled."""
+    def progress(done: int) -> None:
+        if progress_queue is not None:
+            progress_queue.put({"type": message_type, "done": done})
+        _check_cancel(cancel)
+    return progress
+
+
 def _blank_worker(input_dir_str: str, pages: list[dict],
-                  progress_queue=None) -> list[dict]:
+                  progress_queue=None, cancel=None) -> list[dict]:
     """Top-level worker (picklable for spawn): detect blank pages over the
     raw scans, reporting per-page progress on *progress_queue* if given."""
     from pipeline.book.blank_pages import blank_entries
-    progress = None
-    if progress_queue is not None:
-        progress = lambda k: progress_queue.put(
-            {"type": "blank_progress", "done": k})
-    return blank_entries(input_dir_str, pages, progress=progress)
+    return blank_entries(input_dir_str, pages, progress=_reporter(
+        progress_queue, "blank_progress", cancel))
 
 
 def compute_blank_pages(input_dir, pages: list[dict],
-                        progress_queue=None) -> list[dict]:
+                        progress_queue=None, cancel=None) -> list[dict]:
     """Detect (cached) blank pages in the verify worker process; blocks
     until done. See pipeline.book.blank_pages."""
     future = _get_verify_executor().submit(
-        _blank_worker, str(input_dir), pages, progress_queue)
+        _blank_worker, str(input_dir), pages, progress_queue, cancel)
     return future.result()
 
 
-def _detect_blank_pages(input_dir: Path, pages: list[dict], progress_queue) -> None:
+def _detect_blank_pages(input_dir: Path, pages: list[dict], progress_queue,
+                        cancel=None) -> None:
     """Book pass: flag pages that look physically blank (cached per page).
     The batch thread blocks on the worker process."""
     try:
         progress_queue.put({"type": "blank_start", "total": len(pages)})
-        entries = compute_blank_pages(input_dir, pages, progress_queue)
+        entries = compute_blank_pages(input_dir, pages, progress_queue, cancel)
         progress_queue.put({"type": "blank_pages", "results": entries})
+    except RunCancelled:
+        raise
     except Exception as exc:
         progress_queue.put({"type": "blank_error", "error": str(exc)})
 
 
 def _page_number_worker(input_dir_str: str, pages: list[dict],
-                        progress_queue=None) -> list[dict]:
+                        progress_queue=None, cancel=None) -> list[dict]:
     """Top-level worker (picklable for spawn): detect + validate page
     numbers, reporting per-page progress on *progress_queue* if given."""
     from pipeline.book.page_numbers import page_number_entries
-    progress = None
-    if progress_queue is not None:
-        progress = lambda k: progress_queue.put(
-            {"type": "verify_progress", "done": k})
-    return page_number_entries(input_dir_str, pages, progress=progress)
+    return page_number_entries(input_dir_str, pages, progress=_reporter(
+        progress_queue, "verify_progress", cancel))
 
 
 def compute_page_numbers(input_dir, pages: list[dict],
-                         progress_queue=None) -> list[dict]:
+                         progress_queue=None, cancel=None) -> list[dict]:
     """Detect (cached) and validate page numbers in the verify worker
     process; blocks until done. See pipeline.book.page_numbers."""
     future = _get_verify_executor().submit(
-        _page_number_worker, str(input_dir), pages, progress_queue)
+        _page_number_worker, str(input_dir), pages, progress_queue, cancel)
     return future.result()
 
 
-def _verify_page_numbers(input_dir: Path, pages: list[dict], progress_queue) -> None:
+def _verify_page_numbers(input_dir: Path, pages: list[dict], progress_queue,
+                         cancel=None) -> None:
     """Book pass: detect printed page numbers (cached per page) and check the
     sequence's continuity. The batch thread blocks on the worker process."""
     try:
         progress_queue.put({"type": "verify_start", "total": len(pages)})
-        entries = compute_page_numbers(input_dir, pages, progress_queue)
+        entries = compute_page_numbers(input_dir, pages, progress_queue, cancel)
         progress_queue.put({"type": "page_numbers", "results": entries})
+    except RunCancelled:
+        raise
     except Exception as exc:
         progress_queue.put({"type": "verify_error", "error": str(exc)})
 
@@ -549,7 +641,7 @@ def _text_worker(input_dir_str: str, filename: str, tool_name: str,
 
 
 def recognise_text(input_dir, pages: list[dict], stage_configs: list[dict],
-                   progress=None) -> str | None:
+                   progress=None, cancel=None) -> str | None:
     """Read the text of every processed page that has none yet, in the verify
     worker process; blocks until done. Does nothing when the OCR stage is off.
 
@@ -570,6 +662,7 @@ def recognise_text(input_dir, pages: list[dict], stage_configs: list[dict],
 
     failures: list[str] = []
     for done, page in enumerate(todo, 1):
+        _check_cancel(cancel)
         try:
             _get_verify_executor().submit(
                 _text_worker, str(input_dir), page["filename"], *settings,
@@ -593,13 +686,17 @@ def recognise_text(input_dir, pages: list[dict], stage_configs: list[dict],
 
 
 def _recognise_text(input_dir: Path, pages: list[dict],
-                    stage_configs: list[dict], progress_queue) -> None:
+                    stage_configs: list[dict], progress_queue,
+                    cancel=None) -> None:
     """Book pass: the OCR stage. Last, because it reads the final images."""
     try:
         error = recognise_text(
             input_dir, pages, stage_configs,
             progress=lambda done, total: progress_queue.put(
-                {"type": "text_progress", "done": done, "total": total}))
+                {"type": "text_progress", "done": done, "total": total}),
+            cancel=cancel)
+    except RunCancelled:
+        raise
     except Exception as exc:
         error = f"Text recognition failed: {exc}"
     if error:

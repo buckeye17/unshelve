@@ -132,6 +132,70 @@ def test_unnumbered_run_at_book_start_is_unknown():
         ["unknown", "unknown", "verified", "verified"]
 
 
+def test_neighbouring_misreads_do_not_fail_a_correct_page():
+    """Liberating Romans 181 to 187: footnote numbers and lost first digits
+    around correctly read pages."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+    numbers = list(range(150, 180))
+    for i, misread in ((12, 70), (13, 9), (15, 55), (16, 3)):
+        numbers[i] = misread
+    res = resolve_page_numbers([[_cand(n)] for n in numbers])
+    assert [r["number"] for r in res] == list(range(150, 180))
+    assert {r["status"] for r in (res[11], res[14], res[17])} == {"verified"}
+    assert {res[i]["status"] for i in (12, 13, 15, 16)} == {"inferred"}
+
+
+def test_run_of_lost_first_digits_is_restored():
+    """Liberating Romans 124 to 128 read 12 to 16 for pages 112 to 116, which
+    agree with each other but not with the book."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+    numbers = list(range(100, 130))
+    numbers[12:17] = [12, 13, 14, 15, 16]
+    res = resolve_page_numbers([[_cand(n)] for n in numbers])
+    assert [r["number"] for r in res] == list(range(100, 130))
+    assert {r["status"] for r in res} == {"verified"}
+
+
+def test_last_numbered_page_before_an_index_is_verified():
+    # Elect in the Son 240: only index entries follow
+    statuses = _statuses(_arabic(236, 237, 238, 239, 240, 23, 117, 65))
+    assert statuses[4] == "verified"
+    assert statuses[5:] == ["suspect"] * 3
+
+
+def test_wider_window_still_reports_a_missing_scan():
+    numbers = list(range(1, 21)) + list(range(22, 41))
+    statuses = _statuses(_arabic(*numbers))
+    assert [i for i, s in enumerate(statuses) if s != "verified"] == [19, 20]
+
+
+def test_pages_scanned_twice_are_named():
+    """The Book of Why: scans 256 and 257 repeat 254 and 255."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+    numbers = [240, 241, 242, 243, 244, 245, 244, 245, 246, 247, 248, 249]
+    res = resolve_page_numbers([[_cand(n)] for n in numbers])
+    assert {i: r["duplicate_of"] for i, r in enumerate(res)
+            if r.get("duplicate_of") is not None} == {4: 6, 5: 7, 6: 4, 7: 5}
+    assert res[5]["status"] == res[6]["status"] == "suspect"
+    assert res[3]["status"] == res[8]["status"] == "verified"
+
+
+def test_swapped_scans_are_not_explained_away():
+    from pipeline.book.page_numbers import resolve_page_numbers
+    numbers = [10, 11, 12, 13, 15, 14, 16, 17, 18, 19]
+    res = resolve_page_numbers([[_cand(n)] for n in numbers])
+    assert [r["status"] for r in res][4:6] == ["suspect", "suspect"]
+
+
+def test_duplicates_are_named_by_page_index():
+    from pipeline.book.page_numbers import entries_for, store_page_number
+    pages = [{"index": 7}, {"index": 9}]
+    out = entries_for(pages, [{"number": 1, "status": "suspect",
+                               "duplicate_of": 1}, {"number": 2}])
+    assert out[0]["duplicate_of"] == 9 and out[0]["index"] == 7
+    assert store_page_number(out[1])["duplicate_of"] is None
+
+
 # ── Candidate fallback (resolve_page_numbers) ──────────────────────────────────
 
 def _cand(n, conf=0.9, kind="arabic", source="footer"):

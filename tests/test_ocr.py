@@ -368,19 +368,18 @@ def test_progress_and_errors_reach_the_app(monkeypatch):
     q = queue.Queue()
     monkeypatch.setattr(runtime, "_pipeline_queue", q)
     monkeypatch.setattr(runtime, "_pipeline_state", {
-        **runtime._pipeline_state, "running": True, "text_on": True,
-        "pending_results": [], "errors": [], "stage_done": {}})
+        **runtime._fresh_state(running=True, text_on=True)})
     q.put({"type": "text_progress", "done": 2, "total": 3})
     snapshot = runtime.poll_pipeline()[0]
     assert (snapshot["phase"], snapshot["text_done"]) == ("text", 2)
-    _, bars, label, _ = cb_render_progress_modal(snapshot)
+    _, bars, label, *_ = cb_render_progress_modal(snapshot)
     assert label == "Reading text: 2 / 3 pages"
     assert len(bars) == 4
 
     q.put({"type": "text_error", "error": "Tesseract is not installed"})
     q.put({"type": "done"})
     status = {"running": True}
-    _, _, toast = cb_poll_pipeline(1, status, {"pages": []})
+    _, _, toast = cb_poll_pipeline(1, status)
     assert "Tesseract is not installed" in str(toast)
 
 
@@ -396,7 +395,8 @@ def read_book(book):
     return book
 
 
-PDF = {"include_ocr_layer": True}
+PDF = {"page_size": "A4", "margin_left": 10, "margin_right": 10,
+       "margin_top": 10, "margin_bottom": 10, "include_ocr_layer": True}
 
 
 def _export(kind, project, out: Path):

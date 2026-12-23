@@ -6,6 +6,8 @@ import plotly.graph_objects as go
 from dash import callback, Output, Input, State, Patch, ctx, html, no_update
 from dash.exceptions import PreventUpdate
 
+from callbacks.busy import BLOCK_CLICKS
+
 
 # ── Figure builder ─────────────────────────────────────────────────────────────
 
@@ -455,6 +457,7 @@ def _shape_to_box(relayout: dict, figure: dict) -> list[int] | None:
     State("store-project", "data"),
     State("store-ui",      "data"),
     prevent_initial_call=True,
+    running=BLOCK_CLICKS,
 )
 def cb_manual_crop_draw(relayout, figure, project, ui):
     """A rectangle drawn or dragged on the editor while Manual Crop is being

@@ -80,9 +80,10 @@ def display_names_for_stage(stage: str) -> list[dict]:
 
 
 def page_tool(cfg: dict, entry: dict | None) -> str:
-    """The tool one page uses for a stage: its own choice when it has one,
-    else the book's (*cfg*)."""
+    """The tool one page uses for a stage: its own when it has one (chosen by
+    hand, or because it was recognised as a cover), else the book's (*cfg*)."""
     entry = entry or {}
-    if entry.get("tool_override") and entry.get("tool"):
+    if entry.get("tool") and (entry.get("tool_override")
+                              or entry["tool"] == "cover_crop"):
         return entry["tool"]
     return cfg["tool_name"]

@@ -19,6 +19,8 @@ class TransformEntry(BaseModel):
     # False: the stage was switched off when the page was last processed, and
     # the entry only keeps this page's own choices for when it is back on.
     enabled: bool = True
+    # The stage broke off with an error and left the page as it was.
+    failed: bool = False
 
 
 def store_entry(entry: dict) -> dict:
@@ -32,6 +34,8 @@ def store_entry(entry: dict) -> dict:
         "from_settings": bool(entry.get("from_settings", False)),
         "tool_override": bool(entry.get("tool_override", False)),
         "enabled": bool(entry.get("enabled", True)),
+        "failed": bool(entry.get("failed", False)) or any(
+            w.startswith("ERROR:") for w in entry.get("warnings") or []),
     }
 
 
@@ -76,6 +80,8 @@ class PageNumberEntry(BaseModel):
     kind: Optional[str] = None            # "arabic" | "roman"
     confidence: Optional[float] = None
     status: str = "unknown"
+    # Index of the other copy, for a page that was scanned twice
+    duplicate_of: Optional[int] = None
 
 
 class Page(BaseModel):
@@ -89,6 +95,9 @@ class Page(BaseModel):
     detected_blank: Optional[bool] = None
     blank_confidence: Optional[float] = None
     page_number: Optional[PageNumberEntry] = None
+    # Reasons for review that the user has looked at and accepted. Another
+    # reason turning up later still sends the page to Review.
+    reviewed: list[str] = Field(default_factory=list)
 
 
 class StageConfig(BaseModel):
@@ -103,11 +112,11 @@ class StageConfig(BaseModel):
 
 class PdfExportSettings(BaseModel):
     output_path: Optional[str] = None
-    page_size: str = "A4"
-    margin_top: float = 10.0
-    margin_bottom: float = 10.0
-    margin_left: float = 10.0
-    margin_right: float = 10.0
+    page_size: str = "Detected"
+    margin_top: float = 0.0
+    margin_bottom: float = 0.0
+    margin_left: float = 0.0
+    margin_right: float = 0.0
     symmetric_margins: bool = True
     colour_mode: str = "Colour"
     jpeg_quality: int = 85

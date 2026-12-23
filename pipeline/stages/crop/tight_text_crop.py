@@ -89,6 +89,13 @@ _MIN_BOX_SHARP = 0.01   # sharp-pixel fraction inside the content box
 _BLANK_CONFIDENCE = 0.5
 _BLANK_BRIGHT_LEVEL = 170
 _BLANK_BRIGHT_FRAC = 0.6
+# None of that holds against rows of letters, though. A page that ends after a
+# few lines has all its text near the top edge and is mostly empty paper, so
+# it can fail each test above. Letter-like marks standing in rows (see
+# covered_print_marks) settle it: none on any labelled blank page, 10 on the
+# sparsest page measured, a half title of four words.
+_PRINT_ROW_MARKS = 8
+_PRINT_ROW_CONTRAST = 100
 # A content box confined entirely to this outer fraction of the scan on one
 # side is a page-stack edge or holding finger, never a text block (real
 # content starts near the margin but extends inward).
@@ -184,6 +191,24 @@ _BED_MIN_AREA_FRAC = 0.15              # of the scan, bed and hand together
 _COVERED_PRINT_MIN_MARKS = 10
 _COVERED_PRINT_ROW_MARKS = 5        # marks close together on one line
 _COVERED_PRINT_CONFIDENCE = 0.4
+# A fingertip whose tip is bleached to paper white, or that a deskewed scan's
+# blank corner cuts off, does not reach the scan border. It is still removed
+# when it is strongly warm, close to a side of the scan, no larger than a
+# fingertip and clear of the text column (a highlighted word is not).
+_FINGERTIP_MAX_GAP_FRAC = 0.05      # of the scan width, to the side
+_FINGERTIP_MAX_WIDTH_FRAC = 0.2
+_FINGERTIP_MAX_HEIGHT_FRAC = 0.12
+_FINGERTIP_MIN_AREA_FRAC = 0.0003
+# A scan far wider than a page shows the hand on the far side of the page's
+# edge. In harsh black-and-white scans neither hand nor bed has a tone to go
+# by, but the edge is a dark line down the whole scan with print on one side
+# of it only.
+_SPREAD_MIN_ASPECT = 0.95
+_SPREAD_LINE_ROWS = 0.85            # share of rows in which the line shows
+_SPREAD_LINE_BAND = 0.04            # how far it may lean, of the scan width
+_SPREAD_LINE_PIECE = 0.05           # taller than any letter, of the height
+_SPREAD_LINE_RANGE = (0.25, 0.75)
+_SPREAD_MAX_OTHER_MARKS = 0.1       # letter-like marks beyond it
 # Design-page guard: on a cover, warm or dark design (a tan title band,
 # a frame touching the clipped scan edge) is border-connected exactly
 # like a hand, and no geometric test separates the two reliably. What
@@ -237,6 +262,90 @@ def _foreign_border_mask(image: np.ndarray, gray: np.ndarray,
     return mask
 
 
+def _fingertips(image: np.ndarray, gray: np.ndarray, paper: float,
+                ink: np.ndarray, foreign: np.ndarray | None,
+                ) -> np.ndarray | None:
+    """Fingertips near a side of the scan that do not touch its border, and
+    so are not in *foreign* yet, or None. See _FINGERTIP_*."""
+    if image.ndim != 3:
+        return None
+    h, w = gray.shape
+    rb = image[..., 0].astype(np.int16) - image[..., 2].astype(np.int16)
+    bright = gray >= paper - 20
+    paper_rb = float(np.median(rb[bright])) if bright.any() else 0.0
+    kernel = np.ones((_FOREIGN_CLOSE_PX, _FOREIGN_CLOSE_PX), np.uint8)
+    warm = cv2.morphologyEx(
+        (rb >= paper_rb + _FOREIGN_WARM_CORE_DELTA).astype(np.uint8),
+        cv2.MORPH_OPEN, kernel)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        cv2.morphologyEx(warm, cv2.MORPH_CLOSE, kernel), connectivity=8)
+    found, column = [], None
+    for i in range(1, n):
+        x, y, bw, bh, area = (int(v) for v in stats[i])
+        if area < _FINGERTIP_MIN_AREA_FRAC * h * w \
+                or bw > _FINGERTIP_MAX_WIDTH_FRAC * w \
+                or bh > _FINGERTIP_MAX_HEIGHT_FRAC * h \
+                or min(x, w - x - bw) > _FINGERTIP_MAX_GAP_FRAC * w:
+            continue
+        if foreign is not None:
+            box = np.s_[y:y + bh, x:x + bw]
+            if foreign[box][labels[box] == i].mean() > 0.5:
+                continue
+        if column is None:
+            marks = covered_print_marks(gray, ink, np.ones(gray.shape, bool))
+            if not len(marks):
+                return None     # no text to tell a finger from design by
+            column = np.percentile(marks[:, 0], (1, 99))
+        if x + bw < column[0] or x > column[1]:
+            found.append(i)
+    if not found:
+        return None
+    # The shadow along its lower edge belongs to it
+    chosen = np.zeros(n, np.uint8)
+    chosen[found] = 1
+    tip = chosen[labels]
+    reach = 2 * max(1, int(_FOREIGN_WARM_REACH_FRAC * h)) + 1
+    near = cv2.dilate(tip, np.ones((reach, reach), np.uint8)) > 0
+    return near & ((tip > 0) | (gray < paper - 20)
+                   | (rb >= paper_rb + _FOREIGN_WARM_DELTA))
+
+
+def _beyond_page_edge(gray: np.ndarray, ink: np.ndarray) -> np.ndarray | None:
+    """The part of a wide scan beyond the edge of the page, or None. See
+    _SPREAD_*."""
+    h, w = gray.shape
+    if w < _SPREAD_MIN_ASPECT * h:
+        return None
+    dark = (gray < _BLANK_BRIGHT_LEVEL - 30).astype(np.uint8)
+    band = max(5, int(_SPREAD_LINE_BAND * w))
+    rows = cv2.dilate(dark, np.ones((1, band), np.uint8)).mean(axis=0)
+    first, last = (int(f * w) for f in _SPREAD_LINE_RANGE)
+    x = first + int(np.argmax(rows[first:last]))
+    if rows[x] < _SPREAD_LINE_ROWS:
+        return None
+    marks = covered_print_marks(gray, ink, np.ones(gray.shape, bool))
+    left = int((marks[:, 0] < x).sum())
+    right = len(marks) - left
+    if len(marks) < _PRINT_ROW_MARKS \
+            or min(left, right) > _SPREAD_MAX_OTHER_MARKS * len(marks):
+        return None
+    beyond = np.zeros(gray.shape, bool)
+    if left > right:
+        beyond[:, max(0, x - band):] = True
+    else:
+        beyond[:, :x + band] = True
+    # The line leans, so the strip around it can hold the ends of text lines
+    strip = slice(max(0, x - band), x + band)
+    beyond[:, strip] &= dark[:, strip] > 0
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        beyond.astype(np.uint8), connectivity=8)
+    # What hangs together with the far side, and the pieces of the line
+    gone = stats[:, cv2.CC_STAT_HEIGHT] > _SPREAD_LINE_PIECE * h
+    gone[np.unique(labels[:, -1 if left > right else 0])] = True
+    gone[0] = False
+    return gone[labels]
+
+
 def _design_checked(foreign: np.ndarray, gray: np.ndarray, paper: float,
                     ink: np.ndarray) -> np.ndarray | None:
     """*foreign*, or None when it should not be applied:
@@ -264,6 +373,20 @@ def _removal_mask(image: np.ndarray, gray: np.ndarray, ink: np.ndarray,
     compute() and apply() both decide through here, so what is painted out
     is exactly what was left out of the crop box."""
     paper = float(np.percentile(gray, 75))
+    paperish, foreign, print_marks = _border_removal(image, gray, ink, paper)
+    if paperish:
+        for extra in (_fingertips(image, gray, paper, ink, foreign),
+                      _beyond_page_edge(gray, ink)
+                      if foreign is None or foreign.mean() < _BED_MIN_AREA_FRAC
+                      else None):
+            if extra is not None:
+                foreign = extra if foreign is None else foreign | extra
+    return paperish, foreign, print_marks
+
+
+def _border_removal(image: np.ndarray, gray: np.ndarray, ink: np.ndarray,
+                    paper: float) -> tuple[bool, np.ndarray | None, int]:
+    """_removal_mask for what is connected to the scan border by its tone."""
     foreign = _foreign_border_mask(image, gray, paper)
     # Judged on what is left, not on the whole scan: a hand can be as bright
     # as paper.
@@ -281,10 +404,10 @@ def _removal_mask(image: np.ndarray, gray: np.ndarray, ink: np.ndarray,
     return True, _design_checked(foreign, gray, paper, ink), print_marks
 
 
-def covered_print_marks(gray: np.ndarray, ink: np.ndarray,
-                        mask: np.ndarray) -> np.ndarray:
+def covered_print_marks(gray: np.ndarray, ink: np.ndarray, mask: np.ndarray,
+                        contrast: float = 60) -> np.ndarray:
     """Centres, one (x, y) row each, of the letter-like marks (letter-sized,
-    on a light background and clearly darker than it) lying at least 80%
+    on a light background and darker than it by *contrast*) lying at least 80%
     under *mask*. Only marks that stand in a row with others count: letters
     do, creases in skin do not."""
     n, labels, stats, _ = cv2.connectedComponentsWithStats(
@@ -306,7 +429,7 @@ def covered_print_marks(gray: np.ndarray, ink: np.ndarray,
 
     letter = ((bh > h * .004) & (bh < h * .02)
               & (bw > h * .0015) & (bw < h * .05)
-              & (local > 110) & (local - mean > 60))
+              & (local > 110) & (local - mean > contrast))
     letter[0] = False
     ids = np.flatnonzero(letter & (inside > .8))
     if ids.size < _COVERED_PRINT_ROW_MARKS:
@@ -481,10 +604,15 @@ def _blank_page_result(gray: np.ndarray, warnings: list[str], message: str,
     quarter = (right - left) // 4
     seed = [left + quarter, h // 4, right - quarter, 3 * h // 4]
     page_box = _detect_page_box(gray, seed, warnings)
+    # Without a single sharp edge on it the paper is blank for certain, and
+    # the last stage can leave out its shading and show-through.
+    from pipeline.book.blank_pages import SHARP_BLANK, central_sharp_fraction
+    l, t, r, b = page_box
+    blank = central_sharp_fraction(gray[t:b, l:r]) < SHARP_BLANK
     return ToolResult(
         stage="crop", tool_name="tight_text_crop",
         params={"crop_box": list(page_box), "page_box": list(page_box),
-                "image_size": [w, h]},
+                "image_size": [w, h], "blank": blank},
         confidence=_BLANK_CONFIDENCE,
         warnings=warnings + [message],
     )
@@ -706,7 +834,10 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     box_sharp = central_sharp_fraction(gray[box[1]:box[3], box[0]:box[2]])
     if paperish and \
             (ink_delta < _MIN_INK_DELTA or box_sharp < _MIN_BOX_SHARP or
-             _in_border_band(box, w, h)):
+             _in_border_band(box, w, h)) and \
+            len(covered_print_marks(gray, ink * keep_mask,
+                                    np.ones(gray.shape, bool),
+                                    _PRINT_ROW_CONTRAST)) < _PRINT_ROW_MARKS:
         return _blank_page_result(
             gray, warnings,
             "No printed content found (blank page or scan artefacts); "

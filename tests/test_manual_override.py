@@ -281,9 +281,9 @@ def test_manual_crop_starts_from_the_current_box_and_survives(processed_page):
     assert again["crop"] == edited["crop"]
     assert np.array_equal(_final(input_dir, filename), edited_image)
 
-    project = cb_load_project(1, str(input_dir))[0]
+    project = cb_load_project(1, None, str(input_dir))[0]
     Project.from_dict(project).save(input_dir / "project.unshelve.json")
-    reopened = cb_load_project(1, str(input_dir))[0]["pages"][0]["transforms"]
+    reopened = cb_load_project(1, None, str(input_dir))[0]["pages"][0]["transforms"]
     assert reopened["crop"] == edited["crop"]
 
     reset = reset_page(input_dir, filename, configs)
@@ -377,7 +377,7 @@ def test_reopen_without_project_file_hydrates_transforms(processed_page):
         "orientation", {"rotation_degrees": -90},
     )
 
-    out = cb_load_project(1, str(input_dir))
+    out = cb_load_project(1, None, str(input_dir))
     page = out[0]["pages"][0]
     restored = page["transforms"]
 

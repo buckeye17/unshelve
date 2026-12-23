@@ -477,6 +477,74 @@ def test_tight_text_crop_sparse_page_held_by_a_hand(hand_rows):
     assert left >= 1195, f"hand is still in the crop: {left}"
 
 
+def test_tight_text_crop_removes_a_fingertip_off_the_border():
+    """Bleached at its tip or cut off by deskewing, it does not touch the
+    scan border."""
+    page, body = make_held_page((255, 255, 255))
+    for x in range(214, 980, 14):       # running head, wider than the text
+        page[150:164, x:x + 8] = 25
+    page[700:780, 930:985] = (235, 150, 70)
+    result, out = _tight(page)
+    box = result["params"]["crop_box"]
+    assert box[1] <= 154 and box[2] >= 970, "running head cut"
+    warm = out[..., 0].astype(int) - out[..., 2]
+    assert warm.max() < 20
+
+
+def test_tight_text_crop_keeps_highlighting():
+    page, body = make_held_page((255, 255, 255))
+    ink = page[..., 0] < 128
+    mark = np.zeros(ink.shape, bool)
+    mark[500:514, 214:330] = True
+    page[mark & ~ink] = (255, 240, 60)
+    result, out = _tight(page)
+    _assert_box(result["params"]["crop_box"], body, "text cut")
+    assert (out.astype(int)[..., 0] - out[..., 2] > 100).sum() > 500
+
+
+@pytest.mark.parametrize("lean", [0, 60])
+@pytest.mark.parametrize("hand_on_left", [False, True])
+def test_tight_text_crop_drops_a_drawn_hand_beyond_the_page_edge(
+        lean, hand_on_left):
+    """In a harsh black-and-white scan a hand is only an outline on white."""
+    import cv2
+    page, body = make_held_page((255, 255, 255))
+    scan = np.full((1400, 2000, 3), 255, dtype=np.uint8)
+    scan[:, :1000] = page
+    cv2.line(scan, (1000 + lean // 2, 0), (1000 - lean // 2, 1399),
+             (20, 20, 20), 8)
+    cv2.ellipse(scan, (1900, 700), (350, 260), 0, 90, 270, (30, 30, 30), 6)
+    cv2.line(scan, (1650, 650), (1800, 720), (30, 30, 30), 6)
+    if hand_on_left:
+        scan = scan[:, ::-1].copy()
+        body = [2000 - body[2], body[1], 2000 - body[0], body[3]]
+    result, _ = _tight(scan)
+    _assert_box(result["params"]["crop_box"], body, "hand kept or text cut")
+
+
+def test_tight_text_crop_keeps_both_pages_of_a_spread():
+    import cv2
+    page, body = make_held_page((255, 255, 255))
+    scan = np.hstack([page, page])
+    cv2.line(scan, (1000, 0), (1000, 1399), (20, 20, 20), 8)
+    result, _ = _tight(scan)
+    left, _, right, _ = result["params"]["crop_box"]
+    assert left <= body[0] + 4 and right >= 1000 + body[2] - 4
+
+
+def test_a_line_on_a_shown_through_page_is_not_blank():
+    """The end of a chapter: little small print over strong show-through was
+    taken for a blank page and erased."""
+    from tests.test_blank_pages import _as_rgb, _paper, _show_through
+    page = _as_rgb(_show_through(_paper(1400, 1000)))
+    for x in range(200, 800, 14):
+        if (x // 14) % 7:
+            page[200:210, x:x + 5] = 25
+    result, _ = _tight(page)
+    assert not result["params"].get("blank"), result["warnings"]
+    _assert_box(result["params"]["crop_box"], [214, 200, 779, 210], "not the print")
+
+
 NEW_TOOLS = ["edge_profile_crop", "text_region_crop", "page_quad_crop",
              "tight_text_crop"]
 

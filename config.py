@@ -44,7 +44,9 @@ PROJECT_FILE_NAME = "project.unshelve.json"
 # ── Server ────────────────────────────────────────────────────────────────────
 APP_TITLE = "Unshelve"
 PORT = int(os.environ.get("PORT", 8050))
-DEBUG = True
+# Dash's developer tools draw over the buttons at the bottom of the page, so
+# they are off unless asked for.
+DEBUG = os.environ.get("UNSHELVE_DEBUG", "") not in ("", "0")
 
 # ── Pipeline ──────────────────────────────────────────────────────────────────
 STAGE_ORDER = ["orientation", "deskew", "dewarp", "crop", "enhance", "margin",
@@ -103,8 +105,8 @@ DEFAULT_PROJECT = {
     "stage_configs": DEFAULT_STAGE_CONFIGS,
     "export_settings": {
         "pdf": {
-            "output_path": None, "page_size": "A4",
-            "margin_top": 10, "margin_bottom": 10, "margin_left": 10, "margin_right": 10,
+            "output_path": None, "page_size": "Detected",
+            "margin_top": 0, "margin_bottom": 0, "margin_left": 0, "margin_right": 0,
             "symmetric_margins": True, "colour_mode": "Colour",
             "jpeg_quality": 85, "lossless": False, "include_ocr_layer": True,
             "custom_width_mm": 210, "custom_height_mm": 297,

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from dash import callback, Output, Input, State, Patch, ctx, ALL, MATCH, html, no_update
 from dash.exceptions import PreventUpdate
+from callbacks.busy import BLOCK_CLICKS
 
 from config import STAGE_ORDER, DEFAULT_PIPELINE_STATUS, DEFAULT_STEP_THROUGH
 
@@ -173,6 +174,7 @@ def cb_toggle_stage_enabled(n_clicks_list, project):
     State("store-project", "data"),
     State("store-ui",      "data"),
     prevent_initial_call=True,
+    running=BLOCK_CLICKS,
 )
 def cb_update_stage_tool(values, project, ui):
     """Switch a stage's tool for the selected page and immediately re-run the
@@ -244,14 +246,11 @@ def _refresh_page_numbers(proj_patch, project) -> None:
     out of the web server); everything else replays from cache, and the
     continuity statuses of the whole book are recomputed (pure arithmetic)."""
     try:
+        from pipeline.book.page_numbers import store_page_number
         from pipeline.runner import compute_page_numbers
         entries = compute_page_numbers(project["input_dir"], project.get("pages", []))
         for i, entry in enumerate(entries):
-            proj_patch["pages"][i]["page_number"] = {
-                "number": entry.get("number"), "kind": entry.get("kind"),
-                "confidence": entry.get("confidence"),
-                "status": entry.get("status", "unknown"),
-            }
+            proj_patch["pages"][i]["page_number"] = store_page_number(entry)
     except Exception:
         pass  # verification must never break a page edit
 
@@ -285,6 +284,7 @@ def _result_schema_spec(stage: str, tool_name: str, param: str) -> dict:
     State("store-project", "data"),
     State("store-ui",      "data"),
     prevent_initial_call=True,
+    running=BLOCK_CLICKS,
 )
 def cb_override_result_param(values, project, ui):
     """User adjusted a computed-value control: re-apply the pipeline for the
@@ -369,6 +369,7 @@ def cb_override_result_param(values, project, ui):
     State("store-project", "data"),
     State("store-ui",      "data"),
     prevent_initial_call=True,
+    running=BLOCK_CLICKS,
 )
 def cb_reset_result_param(n_clicks_list, project, ui):
     """Recompute the stage's automatic values for the selected page and clear

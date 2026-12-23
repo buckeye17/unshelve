@@ -11,6 +11,8 @@ from pathlib import Path
 from dash import callback, Output, Input, State, Patch, ctx, ALL, no_update
 from dash.exceptions import PreventUpdate
 
+from callbacks.busy import BLOCK_CLICKS
+
 
 # ── Select page ───────────────────────────────────────────────────────────────
 
@@ -36,23 +38,84 @@ def cb_select_page(n_clicks_list):
     Input("btn-next", "n_clicks"),
     State("store-ui",      "data"),
     State("store-project", "data"),
+    State("page-strip-filter", "value"),
     prevent_initial_call=True,
 )
-def cb_navigate_page(prev_clicks, next_clicks, ui, project):
+def cb_navigate_page(prev_clicks, next_clicks, ui, project, strip_filter=None):
+    """Go to the neighbouring page in the strip: with the Review filter on,
+    that is the next page needing review."""
     if not project or not project.get("pages"):
         raise PreventUpdate
     current = ui.get("selected_page_index", 0)
-    n_pages = len(project["pages"])
-    trigger = ctx.triggered_id
-    if trigger == "btn-prev":
-        new_idx = max(0, current - 1)
-    else:
-        new_idx = min(n_pages - 1, current + 1)
+    new_idx = _neighbour(project["pages"], current,
+                         -1 if ctx.triggered_id == "btn-prev" else 1,
+                         review_only=strip_filter == "review")
     if new_idx == current:
         raise PreventUpdate
     p = Patch()
     p["selected_page_index"] = new_idx
     return p
+
+
+def _neighbour(pages: list[dict], current: int, step: int,
+               review_only: bool) -> int:
+    """The page before (*step* -1) or after (1) *current*, or *current*
+    itself when there is none."""
+    from pipeline.book.review import book_facts, review_reasons
+    facts = book_facts(pages) if review_only else None
+    i = current + step
+    while 0 <= i < len(pages):
+        if not review_only or review_reasons(pages[i], facts):
+            return i
+        i += step
+    return current
+
+
+# ── Mark as reviewed ───────────────────────────────────────────────────────────
+
+def _selected_reasons(ui, project) -> tuple[int, dict | None, list, list]:
+    """(place, page, all its reasons for review, those still open)."""
+    from pipeline.book.review import all_reasons, book_facts, review_reasons
+    pages = (project or {}).get("pages") or []
+    sel = (ui or {}).get("selected_page_index", 0)
+    if not (0 <= sel < len(pages)):
+        return sel, None, [], []
+    facts = book_facts(pages)
+    return sel, pages[sel], all_reasons(pages[sel], facts), \
+        review_reasons(pages[sel], facts)
+
+
+@callback(
+    Output("store-project", "data", allow_duplicate=True),
+    Input("btn-reviewed", "n_clicks"),
+    State("store-ui",      "data"),
+    State("store-project", "data"),
+    prevent_initial_call=True,
+)
+def cb_mark_reviewed(n_clicks, ui, project):
+    """Accept the page's present reasons for review, or take that back."""
+    sel, page, reasons, still_open = _selected_reasons(ui, project)
+    if not n_clicks or not reasons:
+        raise PreventUpdate
+    p = Patch()
+    p["pages"][sel]["reviewed"] = reasons if still_open else []
+    return p
+
+
+@callback(
+    Output("btn-reviewed", "children"),
+    Output("btn-reviewed", "className"),
+    Output("btn-reviewed", "style"),
+    Input("store-ui",      "data"),
+    Input("store-project", "data"),
+)
+def cb_render_reviewed_button(ui, project):
+    _, _, reasons, still_open = _selected_reasons(ui, project)
+    if not reasons:
+        return "", "btn btn-sm", {"display": "none"}
+    if still_open:
+        return "Mark reviewed", "btn btn-sm", {}
+    return "✓ Reviewed", "btn btn-sm active", {}
 
 
 # ── Reset page transforms ──────────────────────────────────────────────────────
@@ -64,6 +127,7 @@ def cb_navigate_page(prev_clicks, next_clicks, ui, project):
     State("store-ui",      "data"),
     State("store-project", "data"),
     prevent_initial_call=True,
+    running=BLOCK_CLICKS,
 )
 def cb_reset_page(n_clicks, ui, project):
     """Drop this page's own choices (tools and manual values) and process it

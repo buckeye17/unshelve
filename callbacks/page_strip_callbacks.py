@@ -21,56 +21,6 @@ from dash.exceptions import PreventUpdate
 _PROCESSING_PLACEHOLDER_ID = "strip-processing-placeholder"
 
 
-# A blank verdict below this confidence means the classifier was not sure
-# either way (0.7: ambiguous sharpness band, 0.6: no detector available) —
-# worth a human look even when the verdict was "content".
-_BLANK_CONFIDENT = 0.9
-
-# At or below this the crop itself is in doubt: most of the ink was dropped
-# (usually a cover), or a region was kept that may be a hand.
-_CROP_DOUBTFUL = 0.45
-
-
-def _review_reasons(page: dict) -> list[str]:
-    """Why this page wants a human look (empty = it doesn't).
-
-    Crop: the crop stage was not confident, and nobody set it by hand.
-
-    Blankness: a blank suggestion awaiting acceptance, or an uncertain
-    blank verdict.
-
-    Order: page-number tracking exists to prove the scans are complete,
-    unique and in order, so a page is flagged whenever that arithmetic
-    could not confirm its position — "suspect" (the number sequence
-    breaks around it: a missing, duplicated or misordered scan, or a
-    stubborn misread) and "unknown" (nothing to verify against) both
-    mean unconfirmed order. "verified" and "inferred" both prove it.
-    No entry at all means the book pass has not run, which flags
-    nothing.
-
-    These are the signals that put the warning dot on the card; the
-    reasons are shown on it verbatim."""
-    reasons = []
-    crop = (page.get("transforms") or {}).get("crop") or {}
-    crop_conf = crop.get("confidence")
-    if not page.get("is_blank", False) and not crop.get("manual_override") \
-            and crop_conf is not None and crop_conf <= _CROP_DOUBTFUL:
-        reasons.append("check crop")
-    if not page.get("is_blank", False):
-        conf = page.get("blank_confidence")
-        if page.get("detected_blank"):
-            reasons.append("possible blank")
-        elif (page.get("detected_blank") is False
-              and conf is not None and conf < _BLANK_CONFIDENT):
-            reasons.append("uncertain blank")
-    status = (page.get("page_number") or {}).get("status")
-    if status == "suspect":
-        reasons.append("breaks page order")
-    elif status == "unknown":
-        reasons.append("order unconfirmed")
-    return reasons
-
-
 def _blank_thumb_src(pages: list[dict]) -> str:
     """Small white data-URI thumbnail at the book page's aspect ratio, so
     an accepted blank shows in the strip as it will appear at export."""
@@ -106,6 +56,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
                          current):
     from dash import html
     from components.page_strip import make_page_card
+    from pipeline.book.review import book_facts, is_processed, review_reasons
 
     pages = (project or {}).get("pages", [])
     if not pages:
@@ -146,9 +97,10 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
     blank_src = None
 
     review_only = (strip_filter == "review")
+    facts = book_facts(pages)
     cards = []
     for i, page in enumerate(pages):
-        reasons = _review_reasons(page)
+        reasons = review_reasons(page, facts)
         if review_only and not reasons:
             continue
         filename = page.get("filename", "")
@@ -174,7 +126,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
             # Nothing left to do on an accepted blank: it exports as the
             # white canvas the thumbnail shows.
             status = "done"
-        elif transforms:
+        elif is_processed(page):
             status = "done"
         else:
             status = "pending"
@@ -189,7 +141,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
                 else str(pn["number"])
             pn_label = f"({num_txt})" if pn.get("status") == "inferred" \
                 else f"#{num_txt}"
-        if reasons and status == "done":
+        if reasons:
             status = "warning"
 
         cards.append(make_page_card(

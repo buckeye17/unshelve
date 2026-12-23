@@ -41,9 +41,9 @@ def test_open_directory_auto_processes_and_updates_thumbnails(scan_dir):
     from callbacks.project_callbacks import cb_load_project, _thumb_done
     from runtime import get_pipeline_queue
 
-    out = cb_load_project(1, str(scan_dir))
+    out = cb_load_project(1, None, str(scan_dir))
     (project_dict, ui, dlg_style, notify,
-     loading, poll_disabled, pipe_status, accordion_state) = out
+     loading, poll_disabled, pipe_status, accordion_state, error) = out
 
     # Pipeline was auto-submitted for both pages
     assert isinstance(pipe_status, dict), "pipeline was not auto-submitted on open"
@@ -81,5 +81,5 @@ def test_open_directory_auto_processes_and_updates_thumbnails(scan_dir):
 
     # Re-opening the same directory must not resubmit the pipeline
     from dash import no_update
-    out2 = cb_load_project(1, str(scan_dir))
+    out2 = cb_load_project(1, None, str(scan_dir))
     assert out2[6] is no_update

@@ -21,13 +21,30 @@ _PAGE_SIZES_MM = {
 }
 
 
-def _get_page_dims(settings: dict) -> tuple[float, float]:
+# The resolution the scale stage makes pages for (uniform_scale)
+_PROCESSED_DPI = 300
+
+
+def _get_page_dims(settings: dict, pages: list[dict],
+                   margins: tuple[float, float, float, float],
+                   ) -> tuple[float, float]:
+    """(width, height) of the PDF's pages in mm. *margins* are left, top,
+    right, bottom."""
     ps = settings.get("page_size", "A4")
     if ps == "Custom":
-        return float(settings.get("custom_width_mm", 210)), float(settings.get("custom_height_mm", 297))
+        size = (float(settings.get("custom_width_mm") or 0),
+                float(settings.get("custom_height_mm") or 0))
+        if min(size) <= 0:
+            raise ValueError("Enter a width and a height for the custom page size.")
+        return size
     if ps == "Detected":
-        return _PAGE_SIZES_MM["A4"]  # fallback; caller overrides per-page if needed
-    return _PAGE_SIZES_MM.get(ps, _PAGE_SIZES_MM["A4"])
+        # The book's own page; margins go around it
+        from pipeline.book.blank_pages import blank_canvas_size
+        w, h = blank_canvas_size(pages)
+        left, top, right, bottom = margins
+        return (w * 25.4 / _PROCESSED_DPI + left + right,
+                h * 25.4 / _PROCESSED_DPI + top + bottom)
+    return _PAGE_SIZES_MM[ps]
 
 
 def _convert_colour(image: np.ndarray, mode: str) -> np.ndarray:
@@ -70,11 +87,14 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
     img_dir = images_dir(input_dir)
     cache = ImageCache(input_dir / ".unshelve")
 
-    page_w_mm, page_h_mm = _get_page_dims(settings)
-    mt = float(settings.get("margin_top", 10))
-    mb = float(settings.get("margin_bottom", 10))
-    ml = float(settings.get("margin_left", 10))
-    mr = float(settings.get("margin_right", 10))
+    ml, mt, mr, mb = (float(settings.get(f"margin_{side}", 0))
+                      for side in ("left", "top", "right", "bottom"))
+    page_w_mm, page_h_mm = _get_page_dims(settings, project.get("pages", []),
+                                          (ml, mt, mr, mb))
+    usable_w = page_w_mm - ml - mr
+    usable_h = page_h_mm - mt - mb
+    if min(ml, mt, mr, mb) < 0 or usable_w <= 0 or usable_h <= 0:
+        raise ValueError("The margins leave no room for the page.")
     colour_mode = settings.get("colour_mode", "Colour")
     lossless = bool(settings.get("lossless", False))
     quality = int(settings.get("jpeg_quality", 85))
@@ -90,11 +110,9 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
     if project.get("export_settings", {}).get("epub", {}).get("title"):
         pdf.set_title(project["export_settings"]["epub"]["title"])
 
-    usable_w = page_w_mm - ml - mr
-    usable_h = page_h_mm - mt - mb
-
     warnings: list[str] = []
     ocr_by_index: dict[int, dict] = {}
+    unreadable: list[int] = []
     left_out = 0    # words the PDF's font has no letters for
     if include_ocr:
         texts = page_texts(project, cache)
@@ -122,19 +140,17 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
         elif proc_path.exists():
             image = cache.load_image(proc_path)
         else:
-            raw_path = img_dir / filename
-            if not raw_path.exists():
+            try:
+                image = load_image(img_dir / filename)
+            except Exception:       # damaged, or no longer there
+                unreadable.append(page["index"] + 1)
                 continue
-            image = load_image(raw_path)
 
         image = _convert_colour(image, colour_mode)
         img_bytes, fmt = _image_to_bytes(image, lossless, quality)
 
         h_px, w_px = image.shape[:2]
         # Fit image into usable area maintaining aspect ratio
-        scale = min(usable_w / w_px, usable_h / h_px) * (w_px / 1.0)  # mm per pixel
-        scale = min(usable_w / (w_px / (w_px / usable_w)), usable_h / (h_px / (h_px / usable_h)))
-        # Simpler: convert via ratio
         fit_w = usable_w
         fit_h = fit_w * (h_px / w_px)
         if fit_h > usable_h:
@@ -156,6 +172,13 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
     if left_out:
         warnings.append(f"{left_out} word(s) in other alphabets could not be "
                         f"made searchable.")
+
+    if unreadable:
+        if not pdf.page:
+            raise ValueError("None of the pages could be read.")
+        warnings.insert(0, f"{len(unreadable)} page(s) could not be read and "
+                           f"were left out: "
+                           f"{', '.join(map(str, unreadable))}.")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     pdf.output(str(output_path))

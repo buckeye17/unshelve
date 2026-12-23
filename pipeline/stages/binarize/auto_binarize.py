@@ -125,6 +125,16 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         window_size += 1
     preserve = bool(params.get("preserve_highlights", True))
 
+    if ((params.get("prior_transforms") or {}).get("crop") or {}).get("blank"):
+        # Bare paper: only shading and show-through are left to clean away
+        return ToolResult(
+            stage="binarize", tool_name="auto_binarize",
+            params={"apply_binarization": 1, "blank": True,
+                    "window_size": window_size, "k": _SAUVOLA_K,
+                    "preserve_highlights": preserve},
+            confidence=0.9, warnings=["Blank page: shown as clean white."],
+        )
+
     colour_frac, midtone_frac, grey_std, highlight_frac = \
         _measure(image, preserve)
     warnings: list[str] = []
@@ -162,6 +172,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
 def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
     if not int(result["params"].get("apply_binarization", 0)):
         return image
+    if result["params"].get("blank"):
+        return np.full_like(image, 255)
     window_size = int(result["params"].get("window_size", 41))
     if window_size % 2 == 0:
         window_size += 1

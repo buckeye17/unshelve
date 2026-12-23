@@ -7,10 +7,10 @@ and run with default settings. The results were checked with contact sheets, pag
 samples and the scripts below. The manual controls, saving, reopening and exports
 were tried on *Kept for Jesus* and two small test books.
 
-**Status:** items 1 to 5 are fixed and item 6 mostly is. Each of those starts with a
-"Fixed" note saying what was checked and what is left; the text below the note, including
-its line numbers, describes the app before the fix. The nine books have **not** been rerun
-in full since, so the tables below are still the old results.
+**Status (2026-12-23):** all eleven items are fixed, apart from the leftovers named in their
+notes. Each item starts with a "Fixed" note saying what was checked and what is left; the
+text below the note, including its line numbers, describes the app before the fix. All nine
+books have been rerun in full with the final code: see "Results after the fixes".
 
 Each numbered item can be taken on its own unless it says otherwise. Each cause is marked:
 
@@ -26,14 +26,12 @@ Each numbered item can be taken on its own unless it says otherwise. Each cause 
 | 3 | Opening a stage's settings turns off the stages below it, including for "Apply all" | High: damages output | Fixed |
 | 4 | Manual fixes are lost, or change the whole book | High: damages output | Fixed |
 | 5 | Text recognition never runs, so text and EPUB exports are empty | High: missing feature | Fixed |
-| 6 | Hands and scanner bed drawn on the page | Medium | Mostly fixed |
-| 7 | Covers damaged | Medium | Open |
-| 8 | The app loses track of processed pages, runs and blanks | Medium | Open, small parts done |
-| 9 | Correctly numbered pages flagged as out of order | Medium | Open, recheck first |
-| 10 | PDF export settings | Medium | Open |
-| 11 | Smaller interface issues | Low | Open |
-
-Suggested next: 5, which was waiting for 1 and 2. Rerun a book or two before starting 9.
+| 6 | Hands and scanner bed drawn on the page | Medium | Fixed |
+| 7 | Covers damaged | Medium | Fixed |
+| 8 | The app loses track of processed pages, runs and blanks | Medium | Fixed |
+| 9 | Correctly numbered pages flagged as out of order | Medium | Fixed |
+| 10 | PDF export settings | Medium | Fixed |
+| 11 | Smaller interface issues | Low | Fixed |
 
 ## How to test
 
@@ -42,8 +40,10 @@ Suggested next: 5, which was waiting for 1 and 2. Rerun a book or two before sta
   somewhere local first**. Copies are 1 to 3.2 GB each.
 - **Page numbers in this file** are the scan's position in the app's page strip,
   starting at 1. They are not the printed number or the number in the filename.
-- **Time:** a full book takes 6 to 11 minutes on this machine, using every core.
-  Run one book at a time.
+- **Time:** processing took about 1.2 seconds a page in the last run (5 minutes for 250
+  pages), and reading the page numbers another 3 to 7 minutes a book, with several jobs
+  sharing the machine. Not timed in the app.
+  Run one book at a time in the app.
 - **Already processed:** *Arminian Theology* and *Calvinism: A Biblical and
   Theological Critique* were left out of this round.
 
@@ -51,17 +51,44 @@ Suggested next: 5, which was waiting for 1 and 2. Rerun a book or two before sta
 # Pages where the hand removal covers print. Works on unprocessed scans, under a minute a book.
 .venv\Scripts\python.exe -m tests.check_text_erased "<book>"
 
-# Summary, order breaks and contact sheets for a book the app has processed.
+# Process whole books without the app, several in a row. Writes .unshelve into each: use copies.
+.venv\Scripts\python.exe -m tests.process_books "<book>" "<book>"
+
+# A few pages next to their scans, processed on the fly. Writes nothing into the books.
+.venv\Scripts\python.exe -m tests.check_pages out.png "<book>:2,417,425"
+
+# Summary, covers, Review list with reasons, order breaks and contact sheets for a processed book.
 .venv\Scripts\python.exe -m tests.audit_processed_book "<book>" "<output folder>"
 ```
 
 In Git Bash, write paths as `C:/...`. A `/c/...` path containing an apostrophe
 (*God's Greater Glory*) is not converted and fails.
 
-`pytest tests -q` gave 178 passed before the fixes and 238 after. The new tests cover
-items 1 to 6; the tests still miss the open items.
+`pytest tests -q` gave 178 passed before the fixes and 295 after. `check_sparse_print` measures
+the limits that tell a nearly empty page from a blank one; rerun it before changing them.
 
-## Results by book
+## Results after the fixes
+
+"In Review" is the number of pages the app asks you to look at, for any reason; possible
+blanks are among them. "Covered print" is as below.
+
+| Book | Scans | Order confirmed | Processed | In Review | Possible blanks | Covered print |
+|---|---|---|---|---|---|---|
+| Kept for Jesus | 206 | 192 | 206 | 24 | 15 | 0 |
+| Calvinism and Middle Knowledge | 312 | 294 | 312 | 23 | 11 | 0 |
+| Calvinism and the Problem of Evil | 322 | 308 | 322 | 12 | 5 | 0 |
+| The Book of Why | 432 | 417 | 432 | 21 | 3 | 0 |
+| Elect in the Son | 242 | 233 | 242 | 22 | 9 | 0 |
+| God's Greater Glory | 253 | 235 | 253 | 22 | 8 | 0 |
+| Liberating Romans | 250 | 235 | 250 | 13 | 2 | 0 |
+| Justification of God | 246 | 238 | 246 | 12 | 7 | 0 |
+| Excusing Sinners and Blaming God | 256 | 238 | 256 | 18 | 6 | 0 |
+
+These books were run with `process_books`, which uses the app's own pipeline; "Processed" is
+the number of finished pages on disk. The app itself was tried on a small book
+(item 8).
+
+## Results before the fixes
 
 "Covered print" is the number of pages where `check_text_erased` finds 10 or more
 letter-like marks under the hand mask. It is a list of pages to look at, not a count
@@ -90,7 +117,7 @@ of damaged pages: only *Excusing Sinners* is confirmed to lose body text.
 > **Checked:** `check_text_erased` finds 0 of 256 pages in *Excusing Sinners* (was 60). The
 > ten pages below keep all their text, and the five pages with real hands are still clean.
 > `check_text_erased` now uses the crop's own mask, so its counts can't be compared with
-> the "Covered print" column. The other eight books were sampled, not run in full.
+> the old "Covered print" column. All nine books now give 0.
 
 **Seen.** In *Excusing Sinners*, words and whole lines at the bottom of pages are
 painted over. 60 of 256 pages have 10 or more covered marks. Ten pages at the low end
@@ -138,7 +165,7 @@ were not sampled for this. Their counts are low (4, 1 and 3).
 >
 > **Checked:** every page named below keeps its number and header. On scans 100 to 139,
 > order was confirmed for 40 of 40 pages in each of *Excusing Sinners*, *Middle Knowledge*
-> and *Problem of Evil*, with no off-size pages. Whole books were not rerun.
+> and *Problem of Evil*, with no off-size pages. The full runs since then agree (see the table).
 
 **Seen.** Sampled pages that lost their printed number:
 
@@ -280,21 +307,24 @@ data warns instead of reporting success.
 
 ## 6. Hands and scanner bed drawn on the page
 
-> **Mostly fixed.** When bed and hand covered much of the scan, it no longer passed for a
-> paper page and hand removal was skipped. It is now judged on what is left.
+> **Fixed**, except for the pages under "Left". When bed and hand covered much of the scan,
+> it no longer passed for a paper page and hand removal was skipped; it is now judged on what
+> is left. Fingertips that don't reach the scan's border are removed as well. In scans without
+> colour (*The Book of Why*) the hand lies beyond the page's edge, a dark line down the whole
+> scan with print on one side only, and everything beyond that line is dropped.
 >
-> **Checked:** 374 scans spread over the library, and the pages listed below. Text pages of
-> *Kept for Jesus*, *Middle Knowledge* and *God's Greater Glory* are clean.
+> Pages whose size differs from the rest of the book by more than 3% now show in Review as
+> "unusual size".
+>
+> **Checked:** all nine books in full; every page listed below was looked at.
 >
 > **Left:**
-> - *The Book of Why* 2, 417, 425, 429, 432: no colour to detect.
-> - *Liberating Romans* 114, 167, 171: finger smudges.
-> - *Elect in the Son* 233 and blank page *Kept for Jesus* 20: a thumb and a dark edge.
-> - Blank pages *Kept for Jesus* 2 and *A Biblical and Theological Critique* 2 lose a
->   strip of empty paper at the bottom. No print is lost.
->
-> These have ordinary confidence, so don't count on them showing in Review. The lead below
-> (sending off-size pages to Review) has not been tried.
+> - *Elect in the Son* 233 keeps a strip of the page's edge. It shows in Review ("check crop").
+> - *The Book of Why* 6, an empty page, keeps part of a thumb, and back cover 432 a few specks
+>   beside the text. Both show in Review, though only for their missing page number.
+> - *Liberating Romans* 116, 118, 122 and 130 keep a finger speck in the margin, and 205, 229
+>   and 231 a dark strip along the bottom edge. No text is touched, and they are **not** in
+>   Review.
 
 **Seen.** The hand or scanner bed stays in as dark outlines, usually with the page at the
 wrong size. Crop confidence is mostly high, so few are flagged for it.
@@ -325,8 +355,19 @@ both involve the hand mask.
 
 ## 7. Covers damaged
 
-> **Open.** The fix for item 1 brought back "Calvinism" on the front of *Problem of Evil*.
-> The other covers were not worked on.
+> **Fixed.** The first and last scan are treated as a cover when they look like one: dark, or
+> with colour on at least 3% of the scan. A cover is only straightened and scaled. It keeps
+> its colour, is not cleaned, and takes no part in the page numbering.
+>
+> If the guess is wrong, choose another tool under Crop for that page. For a cover elsewhere
+> in the book, choose "Cover (keep whole, in colour)".
+>
+> **Checked:** first and last scans of all eleven books in the library, side by side with the
+> results (`check_pages`). All covers listed below keep their colour and printing, and
+> ordinary first and last pages are still cleaned.
+>
+> **Left:** *The Book of Why* has no colour, so its covers are handled as pages. All print
+> is kept.
 
 **Seen:**
 - *Kept for Jesus*: author's name, and the back cover's text, logo and barcode
@@ -346,9 +387,22 @@ the paper.
 
 ## 8. The app loses track of processed pages, runs and blanks
 
-> **Open, small parts done.** Opening a book now takes stage values from the cache rather
-> than the project file, and new results replace a page's old ones instead of mixing with
-> them. Lost responses, refreshing and blank flags are untouched.
+> **Fixed.** The browser now tells the server how many page results it has, and gets the rest,
+> so a lost response costs nothing. The server remembers the open book: a refresh returns to
+> it, to the same page and to a run in progress. Reopening restores blank flags, joins a run
+> that is already going, and is refused while another book is processing.
+>
+> Two causes of "the server did not respond" are gone. The browser no longer uploads the whole
+> book twice a second during a run, and page processing runs below normal priority.
+>
+> **Also found and fixed:** clicking elsewhere while a change to one page was being applied
+> could drop the change from the open book, although the page image already showed it, and
+> "Apply all" then lost it. Clicks are now blocked until the change is in ("Applying to this
+> page…"). A page that was never processed, for example a damaged scan, had a green dot; it now
+> shows in Review as "not processed", and a page where a step broke off as "<step> failed".
+>
+> **Checked** in the app on a book of 26 scans, one of them damaged: refresh during and after
+> a run, stopping, reopening, and changing a page's tool while clicking elsewhere.
 
 **Seen:**
 - The "processed" count was wrong for every book (table above), although every page was on
@@ -375,7 +429,18 @@ open book and any run in progress, and reopening restores blank flags.
 
 ## 9. Correctly numbered pages flagged as out of order
 
-> **Open.** Item 2 is fixed, so rerun these books first: the check now has more numbers.
+> **Fixed.** When the two nearest numbers disagree with a page, the twelve nearest on that side
+> vote. Numbers that lost their first digit are restored when the pages around agree on the
+> full number, and single misreads inside a run that is otherwise complete are bridged. A page
+> scanned twice is named as "duplicate scan" on both copies.
+>
+> **Checked** on all nine books: order is confirmed on 2,390 of 2,519 scans, up from 1,608. All
+> the correct pages listed below are confirmed, and *The Book of Why* 254 to 257 are reported as
+> duplicates. What is left in Review is mostly front matter without printed numbers.
+>
+> **Left:** a correct page can still be flagged where the numbers around it are misread.
+> *Middle Knowledge* 302 is one: the two numbers read after it are footnote numbers that happen
+> to count up like pages.
 
 **Seen.** Flagged pages whose number was read correctly:
 
@@ -406,6 +471,16 @@ item 2, which gives the check many more numbers.
 
 ## 10. PDF export settings
 
+> **Fixed.** A margin of 0 is respected, "Custom" has width and height fields, and impossible
+> sizes or margins give a message. The new default size is "Same as the book": the page at 300
+> DPI, with any extra margins added around it. **The default margins are now 0 instead of
+> 10 mm**, because processed pages already have margins.
+>
+> Pages that can't be read are named in a warning. A missing one used to be left out silently,
+> and a damaged one stopped the export.
+>
+> **Checked:** every size and the margins in tests, and a 120 × 180 mm export from the app.
+
 PDF export itself worked: 206 pages in 22 seconds, 201.6 MB.
 
 **Code**, not run:
@@ -419,6 +494,26 @@ PDF export itself worked: 206 pages in 22 seconds, 201.6 MB.
 **Done when:** a margin of 0 is respected and every size offered gives that size.
 
 ## 11. Smaller interface issues
+
+> **Fixed**, all of them:
+> - The developer toolbar is off. Set `UNSHELVE_DEBUG=1` to get it back.
+> - "Saved." is a notice that goes away. Notices no longer cover Prev and Next.
+> - Enter submits the Open dialog, paths may be in quotes, and mistakes are explained in the
+>   dialog, which stays open.
+> - With the Review filter on, Prev and Next go through the pages needing review. "Mark
+>   reviewed" takes a page off the list until it gets a new reason.
+> - The Export window is readable throughout.
+> - A run shows the time left in the current step and has a Stop button. Finished pages are
+>   kept.
+> - Blank pages come out white.
+>
+> **The "header-only" pages were a bigger problem than a grey background.** *Problem of Evil*
+> 318, *Excusing Sinners* 197 and *Liberating Romans* 171 hold a few lines of text, and all but
+> the header was being erased because the crop took them for blank. A page with rows of
+> letters is no longer blank to the crop; where the crop and the blank check disagree, the page
+> shows in Review as "check crop".
+>
+> **Checked** in the app.
 
 All **Seen**:
 

@@ -52,7 +52,6 @@ def build_navbar() -> html.Div:
         html.Button("Open…", id="btn-open",   className="btn btn-sm", n_clicks=0),
         html.Button("Save",  id="btn-save",   className="btn btn-sm", n_clicks=0),
         html.Button("Settings", id="btn-settings", className="btn btn-sm", n_clicks=0),
-        html.Span("",         id="save-confirm", className="save-confirm"),
         html.Button("Export ↗", id="btn-export", className="btn btn-sm btn-accent", n_clicks=0),
     ], className="navbar")
 
@@ -83,6 +82,7 @@ def build_open_dialog() -> html.Div:
                 debounce=True,
                 style={"width": "100%"},
             ),
+            html.Div("", id="open-error", className="open-dialog-error"),
             html.Div([
                 html.Button("Open", id="btn-open-confirm",
                             className="btn btn-accent", n_clicks=0),
@@ -119,6 +119,10 @@ app.layout = dmc.MantineProvider(
 
         # ── Notification area ─────────────────────────────────────────────────
         html.Div(id="notify-area", className="notify-area", children=[]),
+
+        # ── Shield while a page change is applied (callbacks/busy.py) ─────────
+        html.Div(html.Div("Applying to this page…", className="edit-busy-label"),
+                 id="edit-busy", className="edit-busy"),
 
         # ── Open dialog (modal overlay) ───────────────────────────────────────
         build_open_dialog(),

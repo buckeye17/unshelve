@@ -27,6 +27,11 @@ def build_editor_layout() -> html.Div:
             html.Button("Accept blanks", id="btn-accept-blanks",
                         className="btn btn-sm", n_clicks=0,
                         style={"display": "none"}),
+            html.Button("", id="btn-reviewed",
+                        className="btn btn-sm", n_clicks=0,
+                        style={"display": "none"},
+                        title="This page is fine: take it out of the Review "
+                              "list (click again to put it back)"),
             html.Button("◻ Blank", id="btn-toggle-blank",
                         className="btn btn-sm", n_clicks=0,
                         title="Mark/unmark this page as a blank page "

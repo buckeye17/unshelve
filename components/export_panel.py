@@ -34,51 +34,61 @@ def build_export_modal() -> dmc.Modal:
                                 debounce=True,
                                 style={"width": "100%"},
                             )),
-                            _field("Page size", dcc.Dropdown(
-                                id="pdf-page-size", className="field-select",
-                                options=[{"label": v, "value": v}
-                                         for v in ["A4", "Letter", "Custom"]],
-                                value="A4",
-                                clearable=False, searchable=False,
+                            _field("Page size", dmc.Select(
+                                id="pdf-page-size", size="xs",
+                                data=[{"label": "Same as the book",
+                                       "value": "Detected"},
+                                      *({"label": v, "value": v}
+                                        for v in ("A4", "Letter", "Custom"))],
+                                value="Detected",
+                                allowDeselect=False,
                             )),
+                            html.Div([
+                                _millimetres("Width (mm)", "pdf-custom-width",
+                                             210, least=1),
+                                _millimetres("Height (mm)", "pdf-custom-height",
+                                             297, least=1),
+                            ], id="pdf-custom-size", style={"display": "none"}),
+                            # The processed pages already have margins of
+                            # their own; these are added around them.
                             _row([
-                                _field("Margin top (mm)", dcc.Input(
-                                    id="pdf-margin-top", type="number",
-                                    className="field-input", value=10, style={"width": "100%"})),
-                                _field("Margin bottom (mm)", dcc.Input(
-                                    id="pdf-margin-bottom", type="number",
-                                    className="field-input", value=10, style={"width": "100%"})),
+                                _millimetres("Extra margin top (mm)",
+                                             "pdf-margin-top", 0),
+                                _millimetres("Extra margin bottom (mm)",
+                                             "pdf-margin-bottom", 0),
                             ]),
                             _row([
-                                _field("Margin left (mm)", dcc.Input(
-                                    id="pdf-margin-left", type="number",
-                                    className="field-input", value=10, style={"width": "100%"})),
-                                _field("Margin right (mm)", dcc.Input(
-                                    id="pdf-margin-right", type="number",
-                                    className="field-input", value=10, style={"width": "100%"})),
+                                _millimetres("Extra margin left (mm)",
+                                             "pdf-margin-left", 0),
+                                _millimetres("Extra margin right (mm)",
+                                             "pdf-margin-right", 0),
                             ]),
-                            _field("Colour mode", dcc.Dropdown(
-                                id="pdf-colour-mode", className="field-select",
-                                options=[{"label": v, "value": v}
-                                         for v in ["Colour", "Greyscale", "Black & White"]],
+                            _field("Colour mode", dmc.Select(
+                                id="pdf-colour-mode", size="xs",
+                                data=["Colour", "Greyscale", "Black & White"],
                                 value="Colour",
-                                clearable=False, searchable=False,
+                                allowDeselect=False,
                             )),
                             html.Div([
                                 html.Div("JPEG quality", className="field-label"),
-                                dcc.Slider(
+                                dmc.Slider(
                                     id="pdf-jpeg-quality",
                                     min=1, max=100, step=1, value=85,
-                                    marks={1: "1", 50: "50", 100: "100"},
-                                    tooltip={"placement": "bottom", "always_visible": True},
+                                    marks=[{"value": v, "label": str(v)}
+                                           for v in (1, 50, 85, 100)],
+                                    labelAlwaysOn=True, color="#a07850", size="sm",
+                                    mt=26, mb=22,
                                 ),
                             ], className="param-row"),
-                            _checklist("Include OCR text layer", "pdf-include-ocr", True),
+                            dmc.Checkbox(
+                                id="pdf-include-ocr", checked=True, size="xs",
+                                label="Include OCR text layer"),
                             html.Button("Export PDF", id="btn-export-pdf",
                                         className="btn btn-accent", n_clicks=0,
                                         style={"marginTop": "8px", "width": "100%"}),
                             html.Div("", id="export-pdf-status",
                                      style={"fontSize": "11px", "color": "var(--success)",
+                                            "overflowWrap": "anywhere",
                                             "marginTop": "6px"}),
                         ], className="export-tab-body",
                            style={"position": "relative"}),
@@ -96,18 +106,18 @@ def build_export_modal() -> dmc.Modal:
                                 debounce=True,
                                 style={"width": "100%"},
                             )),
-                            _field("Format", dcc.Dropdown(
-                                id="text-format", className="field-select",
-                                options=[{"label": v, "value": v}
-                                         for v in ["Plain text", "Markdown", "HTML"]],
+                            _field("Format", dmc.Select(
+                                id="text-format", size="xs",
+                                data=["Plain text", "Markdown", "HTML"],
                                 value="Plain text",
-                                clearable=False, searchable=False,
+                                allowDeselect=False,
                             )),
                             html.Button("Export Text", id="btn-export-text",
                                         className="btn btn-accent", n_clicks=0,
                                         style={"marginTop": "8px", "width": "100%"}),
                             html.Div("", id="export-text-status",
                                      style={"fontSize": "11px", "color": "var(--success)",
+                                            "overflowWrap": "anywhere",
                                             "marginTop": "6px"}),
                         ], className="export-tab-body",
                            style={"position": "relative"}),
@@ -143,18 +153,18 @@ def build_export_modal() -> dmc.Modal:
                                     className="field-input", debounce=True,
                                     style={"width": "100%"})),
                             ]),
-                            _field("Embed images", dcc.Dropdown(
-                                id="epub-embed-images", className="field-select",
-                                options=[{"label": v, "value": v}
-                                         for v in ["None", "All pages as fallback"]],
+                            _field("Embed images", dmc.Select(
+                                id="epub-embed-images", size="xs",
+                                data=["None", "All pages as fallback"],
                                 value="None",
-                                clearable=False, searchable=False,
+                                allowDeselect=False,
                             )),
                             html.Button("Export EPUB", id="btn-export-epub",
                                         className="btn btn-accent", n_clicks=0,
                                         style={"marginTop": "8px", "width": "100%"}),
                             html.Div("", id="export-epub-status",
                                      style={"fontSize": "11px", "color": "var(--success)",
+                                            "overflowWrap": "anywhere",
                                             "marginTop": "6px"}),
                         ], className="export-tab-body",
                            style={"position": "relative"}),
@@ -174,16 +184,12 @@ def _field(label: str, control) -> html.Div:
     ], className="param-row")
 
 
+def _millimetres(label: str, id_: str, value: float, least: float = 0) -> html.Div:
+    return html.Div(_field(label, dmc.NumberInput(
+        id=id_, value=value, min=least, max=2000, decimalScale=1, size="xs",
+    )), style={"flex": "1"})
+
+
 def _row(children: list) -> html.Div:
     return html.Div(children, style={"display": "flex", "gap": "8px"})
 
-
-def _checklist(label: str, id_: str, default: bool) -> dcc.Checklist:
-    """Single-item checklist rendered as a labelled checkbox."""
-    return dcc.Checklist(
-        id=id_,
-        options=[{"label": f" {label}", "value": "yes"}],
-        value=["yes"] if default else [],
-        style={"fontSize": "12px", "color": "var(--text)"},
-        inputStyle={"accentColor": "var(--accent)", "marginRight": "4px"},
-    )

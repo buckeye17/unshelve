@@ -8,7 +8,7 @@ import pytest
 
 from pipeline.book.blank_pages import (
     central_sharp_fraction, detect_blank, blank_entries,
-    _SHARP_CONTENT, _SHARP_BLANK,
+    _SHARP_CONTENT, SHARP_BLANK,
 )
 
 
@@ -61,8 +61,8 @@ TEXT_PAGE = _as_rgb(_print_text(_paper()))
 # ── Sharpness feature ──────────────────────────────────────────────────────────
 
 def test_sharp_fraction_separates_print_from_show_through():
-    assert central_sharp_fraction(BLANK) < _SHARP_BLANK
-    assert central_sharp_fraction(BLANK_SHOW_THROUGH) < _SHARP_BLANK
+    assert central_sharp_fraction(BLANK) < SHARP_BLANK
+    assert central_sharp_fraction(BLANK_SHOW_THROUGH) < SHARP_BLANK
     assert central_sharp_fraction(TEXT_PAGE) >= _SHARP_CONTENT
 
 
@@ -206,6 +206,27 @@ def test_crop_keeps_sparse_real_text(tmp_path):
     assert not any("blank" in w.lower() for w in res["warnings"])
     l, t, r, b = res["params"]["crop_box"]
     assert t <= y and b >= y + line_h
+
+
+def test_page_cropped_as_blank_comes_out_white():
+    """Show-through used to be drawn as black specks on blank pages."""
+    from pipeline.registry import get_tool
+    crop = compute_crop(BLANK_SHOW_THROUGH)
+    assert crop["params"]["blank"]
+    tool = get_tool("binarize", "auto_binarize")
+    result = tool["compute"](BLANK_SHOW_THROUGH, {
+        "prior_transforms": {"crop": crop["params"]}})
+    assert (tool["apply"](BLANK_SHOW_THROUGH, result) == 255).all()
+
+
+def test_disputed_blank_is_reviewed():
+    from pipeline.book.review import all_reasons
+    page = {"index": 0, "detected_blank": False, "blank_confidence": 0.95,
+            "transforms": {"crop": {"confidence": 0.9,
+                                    "params": {"blank": True}}}}
+    assert "check crop" in all_reasons(page)
+    page["detected_blank"] = True
+    assert "check crop" not in all_reasons(page)
 
 
 def compute_crop(image):

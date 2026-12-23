@@ -28,83 +28,63 @@ def cb_toggle_pipeline_interval(status):
     Output("notify-area",          "children", allow_duplicate=True),
     Input("interval-pipeline", "n_intervals"),
     State("store-pipeline-status", "data"),
-    State("store-project",         "data"),
     prevent_initial_call=True,
 )
-def cb_poll_pipeline(n_intervals, status, project):
+def cb_poll_pipeline(n_intervals, status):
     """Apply the server-side progress snapshot to the client stores.
 
     runtime.poll_pipeline() owns the counting: it drains the queue into
     server-side state under a lock and returns absolute values.  This callback
     must never derive progress from its own (possibly stale) store State —
     interval ticks overlap in flight, and read-modify-write through the store
-    silently loses completions."""
+    silently loses completions.  It does not take the project as State either:
+    that would upload the whole book twice a second."""
     if not (status or {}).get("running", False):
         raise PreventUpdate
 
-    from runtime import poll_pipeline
-    from store.project import store_transforms
-    snapshot, results, page_numbers, blank_pages, margin_pages = poll_pipeline()
+    from callbacks.project_callbacks import _toast
+    from pipeline.book.page_numbers import store_page_number
+    from runtime import poll_pipeline, run_layout
+    snapshot, results, page_numbers, blank_pages, margin_pages = \
+        poll_pipeline(status.get("results_seen", 0))
+    layout = run_layout()
+    place, accepted_blank = layout["positions"], layout["blank"]
 
-    pages = project.get("pages", [])
     proj_patch = Patch()
-    for msg in results:
-        page_index = msg["page_index"]
-        transforms = msg.get("transforms", {})
-        list_idx = next((i for i, p in enumerate(pages) if p["index"] == page_index), None)
-        if list_idx is None:
-            continue
-        # Replace the page's values rather than merging: a stage that did not
-        # run must not keep the values of an earlier run.
-        proj_patch["pages"][list_idx]["transforms"] = \
-            store_transforms(transforms)
+    # A page can come up more than once; only its latest values matter.
+    # They replace the page's values rather than merging: a stage that did
+    # not run must not keep the values of an earlier run.
+    for index, transforms in {r["page_index"]: r["transforms"]
+                              for r in results}.items():
+        if index in place:
+            proj_patch["pages"][place[index]]["transforms"] = transforms
 
     toast = no_update
     if margin_pages and status.get("margin_pages_applied", False):
         margin_pages = None   # already in the store; don't re-patch or re-toast
     if margin_pages:
-        from callbacks.project_callbacks import _toast
-        by_index = {p["index"]: i for i, p in enumerate(pages)}
-        n_applied = 0
-        for entry in margin_pages.get("results") or []:
-            list_idx = by_index.get(entry["index"])
-            if list_idx is None:
-                continue
-            transforms = pages[list_idx].get("transforms") or {}
-            if transforms.get("margin"):
-                proj_patch["pages"][list_idx]["transforms"]["margin"][
-                    "params"]["pad_px"] = entry["pad_px"]
-                n_applied += 1
-            if entry.get("scale_params") and transforms.get("scale"):
-                proj_patch["pages"][list_idx]["transforms"]["scale"][
-                    "params"] = entry["scale_params"]
-        design = margin_pages.get("design")
-        if design:
-            cfg_idx = next(
-                (i for i, c in enumerate(project.get("stage_configs") or [])
-                 if c.get("stage") == "margin"), None)
-            if cfg_idx is not None:
-                proj_patch["stage_configs"][cfg_idx]["params"]["book_design"] \
-                    = design
-        if n_applied:
-            W, H = (margin_pages.get("design") or {}).get("canvas", ["?", "?"])
+        design, n_changed = margin_pages["design"], margin_pages["changed"]
+        if design and layout["margin_config"] is not None:
+            proj_patch["stage_configs"][layout["margin_config"]]["params"][
+                "book_design"] = design
+        if n_changed:
+            W, H = (design or {}).get("canvas", ["?", "?"])
             toast = _toast(
-                f"Margins normalised on {n_applied} page(s) — "
+                f"Margins normalised on {n_changed} page(s) — "
                 f"all pages now share a {W}×{H} canvas.", "success")
 
     if blank_pages and status.get("blank_pages_applied", False):
         blank_pages = None    # already in the store; don't re-patch or re-toast
     if blank_pages:
-        from callbacks.project_callbacks import _toast
-        by_index = {p["index"]: i for i, p in enumerate(pages)}
         n_detected = 0
         for entry in blank_pages:
-            list_idx = by_index.get(entry["index"])
-            if list_idx is None:
+            if entry["index"] not in place:
                 continue
-            proj_patch["pages"][list_idx]["detected_blank"] = entry.get("detected_blank")
-            proj_patch["pages"][list_idx]["blank_confidence"] = entry.get("confidence")
-            if entry.get("detected_blank") and not pages[list_idx].get("is_blank"):
+            page = proj_patch["pages"][place[entry["index"]]]
+            page["detected_blank"] = entry.get("detected_blank")
+            page["blank_confidence"] = entry.get("confidence")
+            if entry.get("detected_blank") \
+                    and entry["index"] not in accepted_blank:
                 n_detected += 1
         if n_detected:
             toast = _toast(
@@ -112,78 +92,64 @@ def cb_poll_pipeline(n_intervals, status, project):
                 f"strip and accept with the Blank button in the editor.",
                 "warning")
 
-    pn_applied = status.get("page_numbers_applied", False)
-    if page_numbers and pn_applied:
+    if page_numbers and status.get("page_numbers_applied", False):
         page_numbers = None   # already in the store; don't re-patch or re-toast
     if page_numbers:
-        from callbacks.project_callbacks import _toast
-        by_index = {p["index"]: i for i, p in enumerate(pages)}
         counts = {"verified": 0, "inferred": 0, "suspect": 0, "unknown": 0}
+        duplicates = 0
         for entry in page_numbers:
-            list_idx = by_index.get(entry["index"])
-            if list_idx is None:
+            if entry["index"] not in place:
                 continue
-            proj_patch["pages"][list_idx]["page_number"] = {
-                "number": entry.get("number"), "kind": entry.get("kind"),
-                "confidence": entry.get("confidence"),
-                "status": entry.get("status", "unknown"),
-            }
-            counts[entry.get("status", "unknown")] = \
-                counts.get(entry.get("status", "unknown"), 0) + 1
+            stored = store_page_number(entry)
+            proj_patch["pages"][place[entry["index"]]]["page_number"] = stored
+            if entry.get("cover"):
+                continue
+            counts[stored["status"]] = counts.get(stored["status"], 0) + 1
+            duplicates += stored["duplicate_of"] is not None
         # What the user cares about is page ORDER (no missing, duplicated
         # or misordered scans), which the number arithmetic proves for
         # verified and inferred pages and nothing else.
         confirmed = counts["verified"] + counts["inferred"]
         unconfirmed = counts["suspect"] + counts["unknown"]
+        twice = (f" {duplicates // 2} page(s) were scanned twice."
+                 if duplicates else "")
         if unconfirmed:
             toast = _toast(
                 f"Page order: {confirmed} of {confirmed + unconfirmed} "
                 f"page(s) confirmed in sequence — {unconfirmed} need review "
-                f"(use the Review filter in the page strip).", "warning")
+                f"(use the Review filter in the page strip).{twice}", "warning")
         else:
             toast = _toast(
                 f"Page order confirmed: all {confirmed} page(s) are in "
                 f"sequence with no gaps or duplicates.", "success")
 
+    if snapshot["cancelled"] and not snapshot["running"]:
+        if snapshot["done"] < snapshot["total"]:
+            text = (f"Stopped after {snapshot['done']} of {snapshot['total']} "
+                    f"pages. The other pages are as they were; Apply all "
+                    f"processes the whole book.")
+        else:
+            text = ("Stopped before the checks of the whole book (margins, "
+                    "blanks, page numbers) were finished. Apply all runs "
+                    "them again.")
+        toast = _toast(text, "warning")
+
     if snapshot["text_error"] and not status.get("text_error"):
-        from callbacks.project_callbacks import _toast
         toast = _toast(snapshot["text_error"], "error")
 
-    prog = status.get("progress", {})
-    status_changed = (
-        snapshot["done"] != prog.get("done", 0)
-        or snapshot["total"] != prog.get("total", 0)
-        or snapshot["running"] != status.get("running")
-        or snapshot["errors"] != status.get("errors", [])
-        or snapshot["phase"] != status.get("phase", "pages")
-        or snapshot["verify_done"] != status.get("verify_done", 0)
-        or snapshot["blank_done"] != status.get("blank_done", 0)
-        or snapshot["margin_done"] != status.get("margin_done", 0)
-        or snapshot["text_done"] != status.get("text_done", 0)
-        or snapshot["text_total"] != status.get("text_total", 0)
-        or snapshot["text_error"] != status.get("text_error")
-        or snapshot["stage_done"] != status.get("stage_done", {})
-    )
-    if not results and not status_changed and page_numbers is None \
-            and blank_pages is None and margin_pages is None:
+    # Everything the snapshot says goes into the status store as it is, except
+    # the page count, which the store keeps under "progress".
+    news = {**{k: v for k, v in snapshot.items() if k not in ("done", "total")},
+            "progress": {"done": snapshot["done"], "total": snapshot["total"]}}
+    changed = {k: v for k, v in news.items() if status.get(k) != v}
+    if not changed.keys() - {"seconds_left"} and not results \
+            and page_numbers is None and blank_pages is None \
+            and margin_pages is None:
         raise PreventUpdate
 
     status_patch = Patch()
-    status_patch["progress"]["done"] = snapshot["done"]
-    status_patch["progress"]["total"] = snapshot["total"]
-    status_patch["running"] = snapshot["running"]
-    status_patch["errors"] = snapshot["errors"]
-    status_patch["phase"] = snapshot["phase"]
-    status_patch["verify_done"] = snapshot["verify_done"]
-    status_patch["verify_total"] = snapshot["verify_total"]
-    status_patch["blank_done"] = snapshot["blank_done"]
-    status_patch["blank_total"] = snapshot["blank_total"]
-    status_patch["margin_done"] = snapshot["margin_done"]
-    status_patch["margin_total"] = snapshot["margin_total"]
-    for key in ("text_on", "text_done", "text_total", "text_error"):
-        status_patch[key] = snapshot[key]
-    status_patch["stages"] = snapshot["stages"]
-    status_patch["stage_done"] = snapshot["stage_done"]
+    for key, value in changed.items():
+        status_patch[key] = value
     if margin_pages:
         status_patch["margin_pages_applied"] = True
     if blank_pages:
@@ -215,6 +181,8 @@ def _progress_row(name: str, pct: float, active: bool):
     Output("pipeline-progress-bars",   "children"),
     Output("pipeline-progress-label",  "children"),
     Output("pipeline-progress-errors", "children"),
+    Output("btn-cancel-run",           "children"),
+    Output("btn-cancel-run",           "disabled"),
     Input("store-pipeline-status", "data"),
 )
 def cb_render_progress_modal(status):
@@ -226,7 +194,7 @@ def cb_render_progress_modal(status):
 
     ps = status or {}
     if not ps.get("running"):
-        return False, [], "", ""
+        return False, [], "", "", "Stop", False
 
     prog = ps.get("progress", {})
     done = prog.get("done", 0)
@@ -274,11 +242,39 @@ def cb_render_progress_modal(status):
         label = f"Normalising margins: {m_done} / {m_total} pages"
     else:
         label = f"Processing: {done} / {total} pages"
+    stopping = bool(ps.get("cancelling"))
+    left = ps.get("seconds_left")
+    if left is not None and not stopping:
+        label += f" — {_time_left(left)}"
 
     errors = ps.get("errors") or []
     error_txt = f"{len(errors)} page(s) failed" if errors else ""
 
-    return True, bars, label, error_txt
+    return (True, bars, label, error_txt,
+            "Stopping…" if stopping else "Stop", stopping)
+
+
+def _time_left(seconds: float) -> str:
+    if seconds < 60:
+        return "under a minute left in this step"
+    minutes = round(seconds / 60)
+    return f"about {minutes} minute{'s' if minutes != 1 else ''} left in this step"
+
+
+@callback(
+    Output("btn-cancel-run", "children", allow_duplicate=True),
+    Output("btn-cancel-run", "disabled", allow_duplicate=True),
+    Input("btn-cancel-run", "n_clicks"),
+    prevent_initial_call=True,
+)
+def cb_cancel_run(n_clicks):
+    """Pages already being worked on are finished, so this takes a moment;
+    the poll reports when the run has ended."""
+    if not n_clicks:
+        raise PreventUpdate
+    from runtime import cancel_pipeline
+    cancel_pipeline()
+    return "Stopping…", True
 
 
 # ── Render status bar (rendering callback — no prevent_initial_call) ──────────

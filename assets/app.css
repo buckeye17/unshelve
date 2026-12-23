@@ -105,6 +105,13 @@ html, body {
   color: var(--accent);
 }
 
+.open-dialog-error {
+  color: var(--error);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.open-dialog-error:empty { display: none; }
+
 /* ── Main 3-column layout ───────────────────────────────────────────────────── */
 .main-content {
   display: flex;
@@ -653,6 +660,8 @@ html, body {
   font-size: 12px !important;
 }
 
+.mantine-Tabs-tab:hover { background: var(--surface-2) !important; }
+
 .mantine-Tabs-tab[data-active] {
   color: var(--accent) !important;
   border-color: var(--accent) !important;
@@ -665,7 +674,7 @@ html, body {
 /* ── Notifications ──────────────────────────────────────────────────────────── */
 .notify-area {
   position: fixed;
-  bottom: 32px;
+  bottom: 74px;     /* clear of the status bar and the Prev / Next buttons */
   right: 16px;
   display: flex;
   flex-direction: column;
@@ -684,7 +693,8 @@ html, body {
   border-radius: 3px;
   box-shadow: 0 4px 16px rgba(0,0,0,0.4);
   pointer-events: auto;
-  max-width: 320px;
+  max-width: 420px;
+  overflow-wrap: anywhere;
   /* Auto-dismiss: hold 9.5 s, fade over the last 0.5 s, stay hidden.
      Each toast mounts as a fresh node (_toast sets a unique key), so
      the countdown restarts for every new message. */
@@ -700,12 +710,29 @@ html, body {
 .notify-toast.error   { border-left-color: var(--error); }
 .notify-toast.warning { border-left-color: var(--warning); }
 
-/* ── Save confirmation ──────────────────────────────────────────────────────── */
-.save-confirm {
-  font-size: 11px;
-  color: var(--success);
-  transition: opacity 0.3s;
+/* ── Shield while a page change is applied ─────────────────────────────────── */
+.edit-busy { display: none; }
+.edit-busy.on {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  cursor: progress;
 }
+.edit-busy-label {
+  padding: 10px 16px;
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  color: var(--text);
+  font-size: 12px;
+  /* Not for the many calls that find nothing to do */
+  opacity: 0;
+  animation: edit-busy-appear 0.2s 0.4s forwards;
+}
+@keyframes edit-busy-appear { to { opacity: 1; } }
 
 /* ── Info tooltip icon ──────────────────────────────────────────────────────── */
 .info-icon {

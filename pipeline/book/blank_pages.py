@@ -49,7 +49,7 @@ _SHARP_MAG = 120.0
 _SHARP_CONTENT = 0.02
 # Below this the classical signal alone already says blank; between the two
 # the CRAFT verdict decides with slightly lower confidence.
-_SHARP_BLANK = 0.01
+SHARP_BLANK = 0.01
 
 # CRAFT gate: detector input size and box filters. Boxes smaller than these
 # fractions, or whose centre sits in the border band, are scan artefacts.
@@ -146,10 +146,10 @@ def detect_blank(image: np.ndarray, box_counter=text_box_count) -> dict:
     boxes = box_counter(image)
     if boxes < 0:
         # No detector: classical verdict only, at reduced confidence.
-        return {"detected_blank": sharp < _SHARP_BLANK, "confidence": 0.6,
+        return {"detected_blank": sharp < SHARP_BLANK, "confidence": 0.6,
                 "sharp": round(sharp, 5), "text_boxes": None}
     if boxes == 0:
-        conf = 0.9 if sharp < _SHARP_BLANK else 0.7
+        conf = 0.9 if sharp < SHARP_BLANK else 0.7
         return {"detected_blank": True, "confidence": conf,
                 "sharp": round(sharp, 5), "text_boxes": 0}
     return {"detected_blank": False, "confidence": 0.9,

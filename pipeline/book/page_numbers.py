@@ -16,12 +16,22 @@ missing or duplicated scan breaks one side of each page around it, so
 those pages come out *suspect*.  Unnumbered pages enclosed by two
 agreeing anchors get an *inferred* number; a number with no anchors
 anywhere is *unknown*, as are unnumbered pages outside agreeing anchors.
+
+Several misreads in a row (footnote numbers, index entries) would fail
+their correct neighbours that way, so a side whose nearest anchors
+disagree is put to a vote over a wider window: a long run of agreeing
+pages outvotes scattered misreads. A real break in the scans is not
+outvoted, because everything beyond it agrees on another count.
+
+Pages scanned twice are named as such (``duplicate_of``) when both copies
+carry the same number and each fits in with its own neighbours.
 Arabic and roman numerals form independent sequences (front matter
 restarts the count).
 """
 from __future__ import annotations
 
 import re
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -146,6 +156,23 @@ def detect_page_number(image: np.ndarray) -> dict | None:
 
 # ── Sequence validation (pure arithmetic) ─────────────────────────────────────
 
+# Anchors looked at on each side when the nearest two disagree, and how many
+# of them must agree with a page for the vote to confirm it.
+_VOTE_WINDOW = 12
+_VOTE_MIN = 3
+# A number may be replaced by an inferred one only when it is further than
+# this from the expected number: a misplaced or duplicated scan carries a
+# number close to its neighbours', and must stay flagged.
+_MISPLACED_RANGE = 12
+# A number that lost its first digit is restored when this many pages within
+# the window agree on the full one.
+_LOST_DIGIT_WINDOW = 15
+_LOST_DIGIT_SUPPORT = 8
+# How far apart the two copies of a page scanned twice may lie, and how near
+# another page must be to back each copy's number.
+_DUPLICATE_RANGE = 12
+_DUPLICATE_SUPPORT = 3
+
 def validate_page_numbers(detections: list[dict | None],
                           positions: list[int] | None = None) -> list[dict]:
     """Turn per-page detections into per-page statuses.
@@ -170,12 +197,29 @@ def validate_page_numbers(detections: list[dict | None],
         return found
 
     def _side_ok(i: int, kind: str, num: int, forward: bool) -> bool | None:
-        """True/False: this side's nearest two anchors agree/disagree with
-        the scan order; None: no anchor on this side (vacuously fine)."""
-        anchors = _nearest(i, kind, forward, count=2)
+        """True/False: this side's anchors agree/disagree with the scan
+        order; None: nothing on this side to compare with (fine)."""
+        anchors = _nearest(i, kind, forward, count=_VOTE_WINDOW)
         if not anchors:
             return None
-        return any(num - m == pos[i] - pos[j] for j, _, m in anchors)
+        offsets = [m - pos[j] for j, _, m in anchors]
+        own = num - pos[i]
+        if own in offsets[:2]:
+            return True
+        votes = Counter(offsets)
+        support = votes.pop(own, 0)
+        rival = max(votes.values(), default=0)
+        if support >= _VOTE_MIN and support > rival:
+            return True
+        if rival <= 1 and not support:
+            # Scattered numbers that agree with nothing, not even each other
+            # (an index at the end of the book). They say nothing about a
+            # page that its other side confirms.
+            other = [m - pos[j] for j, _, m in
+                     _nearest(i, kind, not forward, count=_VOTE_WINDOW)]
+            if other.count(own) >= _VOTE_MIN:
+                return None
+        return False
 
     results: list[dict] = []
     for i, det in enumerate(detections):
@@ -219,6 +263,7 @@ def resolve_page_numbers(candidates: list[list[dict]],
     duplicated scan breaks that arithmetic, so it cannot be dropped away).
     Pages with no fitting alternate (index, TOC) stay suspect.
     """
+    candidates = _with_lost_digits(candidates, positions)
     chosen: list[dict | None] = [c[0] if c else None for c in candidates]
     for _ in range(3):
         results = validate_page_numbers(chosen, positions)
@@ -236,7 +281,86 @@ def resolve_page_numbers(candidates: list[list[dict]],
                     break
         if not improved:
             break
-    return validate_page_numbers(chosen, positions)
+    results = validate_page_numbers(chosen, positions)
+    _infer_past_misreads(results, positions)
+    _mark_duplicates(results, positions)
+    return results
+
+
+def _with_lost_digits(candidates: list[list[dict]],
+                      positions: list[int] | None) -> list[list[dict]]:
+    """*candidates* with 112 put first on a page where 12 was read but the
+    pages around count up to 112. OCR loses the first digit of narrow "1"s
+    on whole runs of pages, and such a run agrees with itself."""
+    pos = positions if positions is not None else range(len(candidates))
+    offsets = [Counter({(c["kind"], c["number"] - pos[i]) for c in cands})
+               for i, cands in enumerate(candidates)]
+    out = []
+    for i, cands in enumerate(candidates):
+        near = sum(offsets[max(0, i - _LOST_DIGIT_WINDOW):
+                           i + _LOST_DIGIT_WINDOW + 1], Counter())
+        restored = []
+        for (kind, offset), votes in near.most_common(2):
+            expected = pos[i] + offset
+            if kind != "arabic" or votes < _LOST_DIGIT_SUPPORT or expected < 110 \
+                    or any(c["kind"] == kind and c["number"] == expected
+                           for c in cands):
+                continue
+            restored += [{**c, "number": expected} for c in cands
+                         if c["kind"] == kind and c["number"] >= 10
+                         and str(expected)[1:] == str(c["number"])]
+        out.append(restored[:1] + list(cands))
+    return out
+
+
+def _infer_past_misreads(results: list[dict],
+                         positions: list[int] | None) -> None:
+    """Infer the pages between two verified ones whose numbers fit the scan
+    count, in place. Covers neighbouring misreads, which the page-by-page
+    fallback cannot: each one hides the intact sequence from the other."""
+    pos = positions if positions is not None else range(len(results))
+    verified = [i for i, r in enumerate(results) if r["status"] == "verified"]
+    for a, b in zip(verified, verified[1:]):
+        ra, rb = results[a], results[b]
+        if b - a < 2 or ra["kind"] != rb["kind"] \
+                or rb["number"] - ra["number"] != pos[b] - pos[a]:
+            continue
+        between = {i: ra["number"] + pos[i] - pos[a] for i in range(a + 1, b)}
+        if any(results[i]["number"] is not None
+               and results[i]["kind"] == ra["kind"]
+               and abs(results[i]["number"] - n) <= _MISPLACED_RANGE
+               for i, n in between.items()):
+            continue
+        for i, n in between.items():
+            results[i] = {"number": n, "kind": ra["kind"],
+                          "confidence": None, "status": "inferred"}
+
+
+def _mark_duplicates(results: list[dict],
+                     positions: list[int] | None) -> None:
+    """Set ``duplicate_of`` (list position of the other copy) on both copies
+    of every page that was scanned twice, in place."""
+    pos = positions if positions is not None else range(len(results))
+
+    def fits_in(i: int) -> bool:
+        """Another page close by continues this page's count."""
+        near = range(max(0, i - _DUPLICATE_SUPPORT),
+                     min(len(results), i + _DUPLICATE_SUPPORT + 1))
+        return any(j != i and results[j]["kind"] == results[i]["kind"]
+                   and results[j]["number"] is not None
+                   and results[j]["number"] - pos[j]
+                   == results[i]["number"] - pos[i] for j in near)
+
+    last: dict[tuple, int] = {}
+    for i, res in enumerate(results):
+        if res["number"] is None:
+            continue
+        key = (res["kind"], res["number"])
+        j = last.get(key)
+        if j is not None and pos[i] - pos[j] <= _DUPLICATE_RANGE \
+                and fits_in(i) and fits_in(j):
+            res["duplicate_of"], results[j]["duplicate_of"] = j, i
+        last[key] = i
 
 
 # ── Book pass over the cache ───────────────────────────────────────────────────
@@ -262,7 +386,10 @@ def page_number_entries(input_dir: str | Path, pages: list[dict],
                         progress=None) -> list[dict]:
     """Detect (cached) and validate page numbers for *pages* (dicts with
     "index" and "filename", in scan order).  Returns one entry per page:
-    {"index", "number", "kind", "confidence", "status"}.
+    {"index", "number", "kind", "confidence", "status"}, plus
+    "duplicate_of" (the other copy's index) for a page scanned twice and
+    "cover" for a cover, which carries no page number: a number on it is a
+    price or an ISBN.
 
     *progress* is called with the count of pages detected so far.
     """
@@ -270,9 +397,35 @@ def page_number_entries(input_dir: str | Path, pages: list[dict],
 
     cache = ImageCache(Path(input_dir) / ".unshelve")
     candidates: list[list[dict]] = []
+    covers = set()
     for k, page in enumerate(pages):
-        candidates.append(_cached_or_detect(cache, page["filename"]))
+        crop = (cache.load_transforms(page["filename"]) or {}).get("crop") or {}
+        if (crop.get("params") or {}).get("cover"):
+            covers.add(page["index"])
+        candidates.append([] if page["index"] in covers else
+                          _cached_or_detect(cache, page["filename"]))
         if progress:
             progress(k + 1)
-    statuses = resolve_page_numbers(candidates)
-    return [{"index": page["index"], **st} for page, st in zip(pages, statuses)]
+    entries = entries_for(pages, resolve_page_numbers(candidates))
+    for entry in entries:
+        entry["cover"] = entry["index"] in covers
+    return entries
+
+
+def entries_for(pages: list[dict], statuses: list[dict]) -> list[dict]:
+    """*statuses* (one per page) with each page's own index, and duplicates
+    named by index rather than by list position."""
+    out = []
+    for page, status in zip(pages, statuses):
+        entry = {"index": page["index"], **status}
+        if entry.get("duplicate_of") is not None:
+            entry["duplicate_of"] = pages[entry["duplicate_of"]]["index"]
+        out.append(entry)
+    return out
+
+
+def store_page_number(entry: dict) -> dict:
+    """One page's entry as kept in the project."""
+    return {key: entry.get(key) for key in
+            ("number", "kind", "confidence", "duplicate_of")} \
+        | {"status": entry.get("status") or "unknown"}

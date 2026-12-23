@@ -30,6 +30,27 @@ def _load(path: Path) -> dict:
         return {}
 
 
+def review_pages(names: list[str], cache: ImageCache, order: list[dict],
+                 ) -> tuple[list[int], dict[int, list[str]]]:
+    """(covers, {page: why the app sends it to Review}), from 1."""
+    from pipeline.book.page_numbers import store_page_number
+    from pipeline.book.review import all_reasons, book_facts, is_cover
+    from store.project import store_transforms
+    pages = []
+    for i, name in enumerate(names):
+        blank = _load(cache.blank_path(name))
+        pages.append({
+            "index": i,
+            "transforms": store_transforms(_load(cache.transforms_path(name))),
+            "detected_blank": blank.get("detected_blank"),
+            "blank_confidence": blank.get("confidence"),
+            "page_number": store_page_number({**order[i], "index": i})})
+    facts = book_facts(pages)
+    reasons = {i: all_reasons(page, facts) for i, page in enumerate(pages, 1)}
+    return ([i for i, page in enumerate(pages, 1) if is_cover(page)],
+            {i: r for i, r in reasons.items() if r})
+
+
 def main(book: Path, out_dir: Path) -> None:
     cache_dir = book / ".unshelve"
     if not cache_dir.is_dir():
@@ -56,7 +77,9 @@ def main(book: Path, out_dir: Path) -> None:
         if any("beside the text column" in w
                for w in (tf.get("crop") or {}).get("warnings") or []):
             beside.append(i)
-        candidates.append(_load(cache.page_number_path(name)).get("candidates") or [])
+        cover = ((tf.get("crop") or {}).get("params") or {}).get("cover")
+        candidates.append([] if cover else _load(
+            cache.page_number_path(name)).get("candidates") or [])
         conf = (tf.get("crop") or {}).get("confidence")
         if conf is not None and conf < 0.6:
             low_crop.append((i, conf))
@@ -88,6 +111,8 @@ def main(book: Path, out_dir: Path) -> None:
                 for i, (r, cands) in enumerate(zip(order, candidates), 1)
                 if r["status"] == "suspect"}
     print(f"  breaks page order: {suspects}")
+    covers, review = review_pages(names, cache, order)
+    print(f"  covers: {covers}\n  {len(review)} pages in Review: {review}")
     print(f"  pages where crop dropped marks beside the text: {len(beside)}")
 
     per_sheet = COLS * ROWS

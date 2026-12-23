@@ -55,6 +55,17 @@ def _with_text(project: dict, export):
     return result
 
 
+# ── Custom page size fields ────────────────────────────────────────────────────
+
+@callback(
+    Output("pdf-custom-size", "style"),
+    Input("pdf-page-size", "value"),
+)
+def cb_show_custom_size(page_size):
+    return {"display": "flex" if page_size == "Custom" else "none",
+            "gap": "8px"}
+
+
 # ── Start PDF export ───────────────────────────────────────────────────────────
 
 @callback(
@@ -63,16 +74,19 @@ def _with_text(project: dict, export):
     State("store-project",  "data"),
     State("pdf-output-path","value"),
     State("pdf-page-size",  "value"),
+    State("pdf-custom-width",  "value"),
+    State("pdf-custom-height", "value"),
     State("pdf-margin-top", "value"),
     State("pdf-margin-bottom","value"),
     State("pdf-margin-left", "value"),
     State("pdf-margin-right","value"),
     State("pdf-colour-mode","value"),
     State("pdf-jpeg-quality","value"),
-    State("pdf-include-ocr","value"),
+    State("pdf-include-ocr","checked"),
     prevent_initial_call=True,
 )
 def cb_start_export_pdf(n_clicks, project, out_path, page_size,
+                         custom_w, custom_h,
                          mt, mb, ml, mr, colour_mode, quality, include_ocr):
     if not n_clicks:
         raise PreventUpdate
@@ -85,14 +99,17 @@ def cb_start_export_pdf(n_clicks, project, out_path, page_size,
 
     settings = {
         "output_path": out_path,
-        "page_size": page_size or "A4",
-        "margin_top": float(mt or 10),
-        "margin_bottom": float(mb or 10),
-        "margin_left": float(ml or 10),
-        "margin_right": float(mr or 10),
+        "page_size": page_size or "Detected",
+        "custom_width_mm": custom_w,
+        "custom_height_mm": custom_h,
+        # An emptied field means no margin
+        "margin_top": float(mt or 0),
+        "margin_bottom": float(mb or 0),
+        "margin_left": float(ml or 0),
+        "margin_right": float(mr or 0),
         "colour_mode": colour_mode or "Colour",
         "jpeg_quality": int(quality or 85),
-        "include_ocr_layer": "yes" in (include_ocr or []),
+        "include_ocr_layer": bool(include_ocr),
     }
 
     from runtime import submit_export
