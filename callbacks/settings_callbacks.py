@@ -98,24 +98,15 @@ def _collect_manual_params(param_states: list[dict]) -> dict[str, dict]:
     State({"type": "settings-tool",  "index": ALL}, "value"),
     State({"type": "settings-param", "stage": ALL, "param": ALL}, "value"),
     State("store-project",   "data"),
-    State("store-accordion", "data"),
     prevent_initial_call=True,
 )
-def cb_apply_settings(n_clicks, tool_values, param_values, project, accordion_state):
+def cb_apply_settings(n_clicks, tool_values, param_values, project):
     if not n_clicks or not project:
         raise PreventUpdate
 
     configs = [dict(c) for c in project.get("stage_configs", [])]
 
-    # An expanded accordion section temporarily disables the stages below it;
-    # restore those flags before the project-wide run so it uses the user's
-    # real configuration, and collapse the accordion.
-    saved = (accordion_state or {}).get("saved_enabled") or {}
-    for j_str, was_enabled in saved.items():
-        j = int(j_str)
-        if j < len(configs):
-            configs[j]["enabled"] = was_enabled
-    accordion_reset = {"expanded": None, "saved_enabled": {}}
+    accordion_reset = {"expanded": None}
 
     for item in ctx.states_list[0]:
         idx = item["id"]["index"]

@@ -4,6 +4,7 @@ from dash import html
 import dash_mantine_components as dmc
 
 from config import STAGE_ORDER, STAGE_DISPLAY_NAMES, STAGE_DESCRIPTIONS
+from pipeline.registry import page_tool
 
 
 def build_pipeline_layout() -> html.Div:
@@ -78,10 +79,10 @@ def make_stage_accordion(
     sections = []
     for i, cfg in enumerate(stage_configs):
         stage = cfg["stage"]
-        tool_name = cfg["tool_name"]
         enabled = cfg.get("enabled", True)
         params = cfg.get("params", {})
         transform_entry = (page_transforms or {}).get(stage) or {}
+        tool_name = page_tool(cfg, transform_entry)
 
         if expanded_index is not None:
             is_expanded = (i == expanded_index)
@@ -170,7 +171,7 @@ def _build_stage_body(
 
     # Tool selector
     children.append(html.Div([
-        html.Div("Tool", className="field-label"),
+        html.Div("Tool (this page)", className="field-label"),
         dmc.Select(
             id={"type": "stage-tool-select", "index": stage_index},
             data=tool_options,
@@ -179,7 +180,9 @@ def _build_stage_body(
             searchable=False,
             size="xs",
         ),
-    ]))
+    # The key remounts the Select when its value changes from outside: pages
+    # can differ in tool, and the component keeps showing its old label.
+    ], key=f"tool-{stage}-{tool_name}"))
 
     # Computed-value controls: show what the tool chose for the selected page
     # and let the user override it (applies to the selected page only).

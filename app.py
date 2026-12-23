@@ -107,7 +107,7 @@ app.layout = dmc.MantineProvider(
         dcc.Store(id="store-pipeline-status", data=DEFAULT_PIPELINE_STATUS, storage_type="memory"),
         dcc.Store(id="store-export-status",   data=DEFAULT_EXPORT_STATUS,   storage_type="memory"),
         dcc.Store(id="store-loading",         data=False,                   storage_type="memory"),
-        dcc.Store(id="store-accordion",       data={"expanded": None, "saved_enabled": {}}, storage_type="memory"),
+        dcc.Store(id="store-accordion",       data={"expanded": None}, storage_type="memory"),
 
         # ── Polling intervals ─────────────────────────────────────────────────
         dcc.Interval(id="interval-pipeline",  interval=PIPELINE_POLL_MS, disabled=True, n_intervals=0),

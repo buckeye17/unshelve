@@ -6,7 +6,9 @@ operations should be re-surfaced from the editor panel in a future iteration.
 """
 from __future__ import annotations
 
-from dash import callback, Output, Input, State, Patch, ctx, ALL
+from pathlib import Path
+
+from dash import callback, Output, Input, State, Patch, ctx, ALL, no_update
 from dash.exceptions import PreventUpdate
 
 
@@ -57,16 +59,33 @@ def cb_navigate_page(prev_clicks, next_clicks, ui, project):
 
 @callback(
     Output("store-project", "data", allow_duplicate=True),
+    Output("notify-area",   "children", allow_duplicate=True),
     Input("btn-reset-page", "n_clicks"),
     State("store-ui",      "data"),
     State("store-project", "data"),
     prevent_initial_call=True,
 )
 def cb_reset_page(n_clicks, ui, project):
-    if not project or not project.get("pages"):
+    """Drop this page's own choices (tools and manual values) and process it
+    again with the book's settings."""
+    if not n_clicks or not project or not project.get("pages") \
+            or not project.get("input_dir"):
         raise PreventUpdate
     sel = ui.get("selected_page_index", 0)
+    if not (0 <= sel < len(project["pages"])):
+        raise PreventUpdate
+    page = project["pages"][sel]
+
+    from callbacks.pipeline_callbacks import _refresh_page_numbers
+    from callbacks.project_callbacks import _toast
+    from pipeline.runner import reset_page
+    try:
+        transforms = reset_page(Path(project["input_dir"]), page["filename"],
+                                project.get("stage_configs", []))
+    except Exception as exc:
+        return no_update, _toast(f"Reset failed: {exc}", "error")
     p = Patch()
-    p["pages"][sel]["transforms"] = {}
+    p["pages"][sel]["transforms"] = transforms
     p["pages"][sel]["ocr"] = {}
-    return p
+    _refresh_page_numbers(p, project)
+    return p, _toast("Page reset to its automatic result.", "success")

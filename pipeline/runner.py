@@ -37,6 +37,44 @@ def apply_stage(image: np.ndarray, stage: str, tool_name: str, params: dict,
     return processed, dict(result)
 
 
+def run_stage(image: np.ndarray, cfg: dict, entry: dict | None = None,
+              file_path: str | None = None,
+              prior: dict | None = None) -> tuple[np.ndarray, dict]:
+    """Run one configured stage on a page, respecting what was chosen for
+    that page alone. Returns (processed_image, result dict).
+
+    *entry* is the page's stored entry for the stage (see
+    store.project.page_overrides). A manual value is applied as it is; a
+    page's own tool is computed with its defaults. Otherwise the book's tool
+    runs, with any book-wide manual values (Settings panel) merged in."""
+    from pipeline.registry import get_tool, page_tool
+    entry = entry or {}
+    stage, tool_name = cfg["stage"], page_tool(cfg, entry)
+
+    if entry.get("manual_override") and not entry.get("from_settings") \
+            and entry.get("params"):
+        tool_name = entry.get("tool") or tool_name
+        result = {"stage": stage, "tool_name": tool_name,
+                  "params": dict(entry["params"]), "confidence": None,
+                  "warnings": [], "manual_override": True}
+    else:
+        own_tool = tool_name != cfg["tool_name"]
+        params = {} if own_tool else dict(cfg.get("params") or {})
+        if file_path:
+            params["file_path"] = file_path
+        if prior:
+            params["prior_transforms"] = prior
+        result = dict(get_tool(stage, tool_name)["compute"](image, params))
+        manual = {} if own_tool else (cfg.get("manual_params") or {})
+        if manual and stage != "ocr":
+            result["params"] = {**result.get("params", {}), **manual}
+            result["manual_override"] = result["from_settings"] = True
+    if entry.get("tool_override"):
+        # Some tools fall back to another and report its name
+        result.update(tool_override=True, tool_name=tool_name)
+    return get_tool(stage, tool_name)["apply"](image, result), result
+
+
 def process_page(
     image: np.ndarray,
     stage_configs: list[dict],
@@ -45,6 +83,7 @@ def process_page(
     filename: str | None = None,
     on_stage=None,
     cached_stages: tuple[str, ...] | None = None,
+    overrides: dict[str, dict] | None = None,
 ) -> dict:
     """Run the full (enabled) pipeline on a single page image.
 
@@ -52,7 +91,9 @@ def process_page(
     Also writes per-stage cached images to *cache_dir* if provided;
     *cached_stages* limits which stages' images are written (None = all).
     *on_stage(stage_name)* is called after each stage completes, for
-    per-stage batch progress.
+    per-stage batch progress. *overrides* holds the choices made for this
+    page alone (store.project.page_overrides); they win over the book's
+    settings, and are kept, marked as not enabled, for stages that are off.
     """
     from store.cache import ImageCache
 
@@ -64,41 +105,30 @@ def process_page(
         if not cfg.get("enabled", True):
             continue
         stage = cfg["stage"]
-        tool_name = cfg["tool_name"]
-        params = cfg.get("params", {})
-        manual_params = cfg.get("manual_params") or {}
+        entry = (overrides or {}).get(stage)
 
         prior = {s: r.get("params", {}) for s, r in transforms.items()}
         try:
-            if manual_params and stage != "ocr":
-                # Project-wide manual values (Settings panel): merge them
-                # over the computed result before applying.
-                from pipeline.registry import get_tool
-                tool = get_tool(stage, tool_name)
-                augmented = dict(params)
-                if file_path:
-                    augmented["file_path"] = file_path
-                if prior:
-                    augmented["prior_transforms"] = prior
-                result = dict(tool["compute"](current, augmented))
-                result["params"] = {**result.get("params", {}), **manual_params}
-                result["manual_override"] = True
-                current = tool["apply"](current, result)
-            else:
-                current, result = apply_stage(current, stage, tool_name, params,
-                                              file_path, prior_transforms=prior)
+            current, result = run_stage(current, cfg, entry, file_path, prior)
             transforms[stage] = result
-            if cache and filename and stage != "ocr" and \
-                    (cached_stages is None or stage in cached_stages):
-                cache.save_image(cache.stage_path(filename, stage), current)
+            if cache and filename and stage != "ocr":
+                if cached_stages is None or stage in cached_stages:
+                    cache.save_image(cache.stage_path(filename, stage), current)
+                else:
+                    # Left by an earlier edit of this page; now out of date
+                    cache.stage_path(filename, stage).unlink(missing_ok=True)
             if on_stage:
                 on_stage(stage)
         except Exception as exc:
             tb = traceback.format_exc()
             transforms[stage] = {
-                "stage": stage, "tool_name": tool_name, "params": {},
+                "stage": stage, "tool_name": cfg["tool_name"], "params": {},
                 "confidence": None, "warnings": [f"ERROR: {exc}\n{tb}"],
             }
+
+    for stage, entry in (overrides or {}).items():
+        if stage not in transforms:
+            transforms[stage] = {**entry, "enabled": False}
 
     # Save final processed image
     if cache and filename:
@@ -116,6 +146,7 @@ def reapply_page_with_override(
     stored_transforms: dict,
     override_stage: str,
     override_params: dict | None,
+    tool_name: str | None = None,
 ) -> dict:
     """Re-run the pipeline for one page with manual values for one stage.
 
@@ -131,19 +162,22 @@ def reapply_page_with_override(
 
     ``override_params=None`` resets the stage to automatic: its values are
     recomputed from the stage config and the manual_override flag cleared.
+    *tool_name* switches the stage to that tool, for this page only.
 
     Saves per-stage caches, the processed image and thumbnail, and returns
     the page's updated transforms in store format.
     """
-    from pipeline.registry import get_tool
+    from pipeline.registry import get_tool, page_tool
     from store.cache import ImageCache, load_image
+    from store.project import page_overrides, store_entry
     from config import images_dir
 
     cache = ImageCache(input_dir / ".unshelve")
     file_path = str(images_dir(input_dir) / filename)
     current = load_image(Path(file_path))
 
-    out: dict[str, dict] = dict(stored_transforms or {})
+    stored = stored_transforms or {}
+    out: dict[str, dict] = {}
     prior: dict[str, dict] = {}   # params of stages run so far, for compute()
     before_override = True
     for cfg in stage_configs:
@@ -153,54 +187,103 @@ def reapply_page_with_override(
         if not cfg.get("enabled", True) or stage == "ocr":
             continue
 
-        entry = (stored_transforms or {}).get(stage) or {}
-        tool_name = cfg["tool_name"]
+        entry = dict(stored.get(stage) or {})
+        manual = bool(entry.get("manual_override"))
 
         if stage == override_stage:
+            if tool_name:
+                entry["tool"] = tool_name
+                entry["tool_override"] = tool_name != cfg["tool_name"]
             if override_params is None:
                 # Reset to automatic: recompute from the stage config
-                tool = get_tool(stage, tool_name)
-                augmented = dict(cfg.get("params", {}))
-                augmented["file_path"] = file_path
-                augmented["prior_transforms"] = prior
-                result = tool["compute"](current, augmented)
-                tool_name = result.get("tool_name") or tool_name
-                manual = False
+                current, result = run_stage(
+                    current, {**cfg, "manual_params": {}},
+                    {**entry, "manual_override": False}, file_path, prior)
+                out[stage] = store_entry(result)
             else:
-                params = {**(entry.get("params") or {}), **override_params}
-                result = {"stage": stage, "tool_name": tool_name, "params": params,
-                          "confidence": None, "warnings": []}
-                manual = True
-        elif entry.get("params") and (before_override or entry.get("manual_override")):
-            tool_name = entry.get("tool") or tool_name
-            result = {"stage": stage, "tool_name": tool_name,
-                      "params": entry["params"],
-                      "confidence": entry.get("confidence"), "warnings": []}
-            manual = bool(entry.get("manual_override"))
+                used = page_tool(cfg, entry)
+                entry.update(
+                    tool=used, confidence=None, manual_override=True,
+                    from_settings=False, enabled=True,
+                    params={**(entry.get("params") or {}), **override_params})
+                current = get_tool(stage, used)["apply"](
+                    current, {**entry, "tool_name": used, "stage": stage})
+                out[stage] = store_entry(entry)
+        elif entry.get("params") and (before_override or manual):
+            used = entry.get("tool") or cfg["tool_name"]
+            current = get_tool(stage, used)["apply"](
+                current, {**entry, "tool_name": used, "stage": stage})
+            out[stage] = store_entry({**entry, "tool": used, "enabled": True})
         else:
-            tool = get_tool(stage, tool_name)
-            augmented = dict(cfg.get("params", {}))
-            augmented["file_path"] = file_path
-            augmented["prior_transforms"] = prior
-            result = tool["compute"](current, augmented)
-            tool_name = result.get("tool_name") or tool_name
-            manual = False
+            current, result = run_stage(current, {**cfg, "manual_params": {}},
+                                        entry, file_path, prior)
+            out[stage] = store_entry(result)
 
-        tool = get_tool(stage, tool_name)
-        current = tool["apply"](current, result)
-        prior[stage] = result.get("params", {})
+        prior[stage] = out[stage]["params"]
         cache.save_image(cache.stage_path(filename, stage), current)
-        out[stage] = {
-            "tool": tool_name,
-            "params": result.get("params", {}),
-            "confidence": result.get("confidence"),
-            "manual_override": manual,
-        }
+
+    # This page's own choices for stages that are off, for when they are on
+    for stage, entry in page_overrides(stored).items():
+        if stage not in out:
+            out[stage] = {**entry, "enabled": False}
 
     cache.save_image(cache.processed_path(filename), current)
     cache.save_thumbnail(filename, current)
     cache.save_transforms(filename, out)
     return out
+
+
+def reset_page(input_dir: Path, filename: str,
+               stage_configs: list[dict]) -> dict:
+    """Process one page again with the book's settings, dropping every choice
+    made for it alone. Returns its transforms in store format."""
+    from config import images_dir
+    from store.cache import ImageCache, load_image
+    from store.project import store_transforms
+
+    path = images_dir(input_dir) / filename
+    transforms = process_page(
+        load_image(path), [c for c in stage_configs if c["stage"] != "ocr"],
+        file_path=str(path), cache_dir=Path(input_dir) / ".unshelve",
+        filename=filename)
+    out = store_transforms(transforms)
+    ImageCache(Path(input_dir) / ".unshelve").save_transforms(filename, out)
+    return out
+
+
+def ensure_stage_image(input_dir: Path, filename: str,
+                       stage_configs: list[dict], transforms: dict | None,
+                       upto: str) -> Path | None:
+    """Path of the page's image as it left stage *upto*, recreated from the
+    stored values when a batch run did not keep it. None when the stage has
+    no stored result (nothing to show)."""
+    from config import images_dir
+    from pipeline.registry import get_tool
+    from store.cache import ImageCache, load_image
+
+    cache = ImageCache(Path(input_dir) / ".unshelve")
+    path = cache.stage_path(filename, upto)
+    if path.exists():
+        return path
+    stored = transforms or {}
+    if not (stored.get(upto) or {}).get("params"):
+        return None
+    scan = images_dir(input_dir) / filename
+    if not scan.exists():
+        return None
+
+    current = load_image(scan)
+    for cfg in stage_configs:
+        stage = cfg["stage"]
+        entry = stored.get(stage) or {}
+        if cfg.get("enabled", True) and stage != "ocr" \
+                and entry.get("enabled", True) and entry.get("params"):
+            tool = get_tool(stage, entry.get("tool") or cfg["tool_name"])
+            current = tool["apply"](current, entry)
+        if stage == upto:
+            break
+    cache.save_image(path, current)
+    return path
 
 
 # ── Worker function (must be at module level for multiprocessing spawn) ────────
@@ -212,7 +295,7 @@ def _worker(args: tuple) -> dict:
     stage is reported on it so the progress modal can show per-stage bars.
     """
     (page_index, image_path, filename, stage_configs, cache_dir_str,
-     progress_queue) = args
+     progress_queue, overrides) = args
     from store.cache import load_image
 
     def _on_stage(stage: str) -> None:
@@ -237,6 +320,7 @@ def _worker(args: tuple) -> dict:
         filename=filename,
         on_stage=_on_stage,
         cached_stages=("crop",),
+        overrides=overrides,
     )
     return {"page_index": page_index, "filename": filename, "transforms": transforms}
 
@@ -259,6 +343,7 @@ def process_all(
     """
     import concurrent.futures
     from config import images_dir
+    from store.project import page_overrides
 
     input_dir = Path(project["input_dir"])
     img_dir = images_dir(input_dir)
@@ -273,6 +358,7 @@ def process_all(
             stage_configs,
             str(cache_dir),
             progress_queue,
+            page_overrides(page.get("transforms")),
         )
         for page in pages
         if not page.get("is_blank", False)

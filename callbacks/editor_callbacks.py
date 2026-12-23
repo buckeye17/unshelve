@@ -167,8 +167,10 @@ def cb_render_editor(ui, project, step_through, accordion_state, pipeline_status
     view_mode = (ui or {}).get("view_mode", "processed")
 
     # Step-through overrides view mode
-    st_active = (step_through or {}).get("active", False)
-    st_idx    = (step_through or {}).get("completed_stage_index", -1)
+    from callbacks.pipeline_callbacks import step_state
+    step      = step_state(step_through, sel)
+    st_active = step["active"]
+    st_idx    = step["completed_stage_index"]
 
     badge_text  = ""
     badge_style = {"display": "none"}
@@ -190,7 +192,7 @@ def cb_render_editor(ui, project, step_through, accordion_state, pipeline_status
     # as an editable rectangle (what's inside the box is what gets kept).
     manual_crop = (not st_active and view_mode == "processed"
                    and not page.get("is_blank")
-                   and _manual_crop_expanded(project, accordion_state))
+                   and _manual_crop_expanded(project, accordion_state, page))
     crop_box = None
     if manual_crop:
         entry = (page.get("transforms") or {}).get("crop") or {}
@@ -199,7 +201,16 @@ def cb_render_editor(ui, project, step_through, accordion_state, pipeline_status
         badge_text  = "Manual crop — drag a box on the image"
         badge_style = {"display": "inline-block"}
     else:
-        img_src = _get_image_src(project, page, view_mode)
+        expanded = None if st_active else \
+            (accordion_state or {}).get("expanded")
+        img_src = _get_image_src(project, page, view_mode, expanded)
+        if expanded is not None and view_mode == "processed" \
+                and not page.get("is_blank"):
+            from config import STAGE_DISPLAY_NAMES
+            stage = _last_enabled_stage(project, expanded)
+            badge_text  = (f"Preview: after {STAGE_DISPLAY_NAMES[stage]}"
+                           if stage else "Preview: raw")
+            badge_style = {"display": "inline-block"}
 
     placeholder = f"No preview for p.{sel + 1}"
     figure = _build_figure(img_src, placeholder,
@@ -218,9 +229,11 @@ def cb_render_editor(ui, project, step_through, accordion_state, pipeline_status
             btn_raw, btn_proc, btn_diff)
 
 
-def _manual_crop_expanded(project: dict, accordion_state: dict | None) -> bool:
-    """True when the expanded accordion section is the crop stage and its
-    selected tool is manual_crop (and the stage is enabled)."""
+def _manual_crop_expanded(project: dict, accordion_state: dict | None,
+                          page: dict) -> bool:
+    """True when the expanded accordion section is the crop stage and the
+    page's tool for it is manual_crop (and the stage is enabled)."""
+    from pipeline.registry import page_tool
     expanded = (accordion_state or {}).get("expanded")
     if expanded is None:
         return False
@@ -229,7 +242,8 @@ def _manual_crop_expanded(project: dict, accordion_state: dict | None) -> bool:
         return False
     cfg = configs[expanded]
     return (cfg.get("stage") == "crop"
-            and cfg.get("tool_name") == "manual_crop"
+            and page_tool(cfg, (page.get("transforms") or {}).get("crop"))
+            == "manual_crop"
             and cfg.get("enabled", True))
 
 
@@ -238,42 +252,57 @@ def _crop_input_src(project: dict, page: dict) -> str | None:
     image-altering stage before crop, falling back to the raw scan."""
     if not project.get("input_dir"):
         return None
-    from store.cache import ImageCache
-    input_dir = Path(project["input_dir"])
-    cache = ImageCache(input_dir / ".unshelve")
-    prior = []
-    for cfg in project.get("stage_configs", []):
-        if cfg["stage"] == "crop":
-            break
-        if cfg.get("enabled", True) and cfg["stage"] != "ocr":
-            prior.append(cfg["stage"])
-    for stage in reversed(prior):
-        src = cache.stage_b64(page.get("filename", ""), stage)
-        if src:
-            return src
+    configs = project.get("stage_configs", [])
+    crop_idx = next((i for i, c in enumerate(configs)
+                     if c["stage"] == "crop"), len(configs))
+    stage = _last_enabled_stage(project, crop_idx - 1)
+    path = _stage_image_path(project, page, stage) if stage else None
+    if path:
+        from store.cache import path_to_b64
+        return path_to_b64(path)
     return _get_image_src(project, page, "raw")
 
 
-def _effective_processed_path(project: dict, cache, filename: str) -> Path | None:
-    """Path of the preview image honouring the currently enabled stages.
-
-    Expanding an accordion section temporarily disables the stages below it,
-    so the preview must show the cached output of the *last enabled*
-    image-altering stage, not the final processed image.  Falls back to the
-    processed image when that per-stage cache doesn't exist (older caches);
-    returns None when no image-altering stage is enabled (raw view)."""
-    stage_configs = project.get("stage_configs", [])
-    enabled = [c["stage"] for c in stage_configs
+def _last_enabled_stage(project: dict, upto: int | None = None) -> str | None:
+    """The last image-altering stage that is on, looking no further than
+    stage index *upto*."""
+    configs = project.get("stage_configs", [])
+    if upto is not None:
+        configs = configs[:upto + 1]
+    enabled = [c["stage"] for c in configs
                if c.get("enabled", True) and c["stage"] != "ocr"]
-    if not enabled:
+    return enabled[-1] if enabled else None
+
+
+def _stage_image_path(project: dict, page: dict, stage: str) -> Path | None:
+    from pipeline.runner import ensure_stage_image
+    try:
+        return ensure_stage_image(
+            Path(project["input_dir"]), page.get("filename", ""),
+            project.get("stage_configs", []), page.get("transforms"), stage)
+    except Exception:
         return None
-    stage_p = cache.stage_path(filename, enabled[-1])
-    if stage_p.exists():
-        return stage_p
-    return cache.processed_path(filename)
 
 
-def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
+def _effective_processed_path(project: dict, cache, page: dict,
+                              expanded: int | None = None) -> Path | None:
+    """Path of the image the "processed" view shows.
+
+    While a pipeline section is open (*expanded*) the preview stops at that
+    stage, so its settings can be judged on their own; otherwise it is the
+    finished page. None when no image-altering stage is on (raw view)."""
+    stage = _last_enabled_stage(project, expanded)
+    if stage is None:
+        return None
+    if expanded is not None and stage != _last_enabled_stage(project):
+        path = _stage_image_path(project, page, stage)
+        if path:
+            return path
+    return cache.processed_path(page.get("filename", ""))
+
+
+def _get_image_src(project: dict, page: dict, view_mode: str,
+                   expanded: int | None = None) -> str | None:
     if not project.get("input_dir"):
         return None
     from store.cache import ImageCache, load_image, numpy_to_b64
@@ -304,7 +333,7 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
 
     elif view_mode == "processed":
         from store.cache import path_to_b64
-        path = _effective_processed_path(project, cache, filename)
+        path = _effective_processed_path(project, cache, page, expanded)
         src = path_to_b64(path) if path else None
         if src:
             return src
@@ -324,7 +353,7 @@ def _get_image_src(project: dict, page: dict, view_mode: str) -> str | None:
         return _get_image_src(project, page, "processed")
 
     elif view_mode == "diff":
-        path  = _effective_processed_path(project, cache, filename)
+        path  = _effective_processed_path(project, cache, page, expanded)
         proc  = cache.load_image(path) if path else None
         raw_p = img_dir / filename
         if proc is not None and raw_p.exists():

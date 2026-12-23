@@ -8,6 +8,15 @@ from dash.exceptions import PreventUpdate
 from config import STAGE_ORDER, DEFAULT_PIPELINE_STATUS, DEFAULT_STEP_THROUGH
 
 
+def step_state(step_through: dict | None, sel: int) -> dict:
+    """The step-through state as it applies to page *sel*: stepping belongs
+    to the page it was started on, any other page starts from the beginning."""
+    st = step_through or {}
+    if st.get("active") and st.get("page") != sel:
+        return dict(DEFAULT_STEP_THROUGH)
+    return {**DEFAULT_STEP_THROUGH, **st}
+
+
 # ── Render pipeline panel (rendering callback — no prevent_initial_call) ───────
 
 @callback(
@@ -18,7 +27,7 @@ from config import STAGE_ORDER, DEFAULT_PIPELINE_STATUS, DEFAULT_STEP_THROUGH
     Input("store-step-through",   "data"),
     Input("store-pipeline-status","data"),
     Input("store-ui",             "data"),
-    State("store-accordion",      "data"),
+    Input("store-accordion",      "data"),
 )
 def cb_render_pipeline_panel(project, step_through, pipeline_status, ui, accordion_state):
     # A batch run patches the stores on every 500 ms poll tick; rebuilding
@@ -28,10 +37,12 @@ def cb_render_pipeline_panel(project, step_through, pipeline_status, ui, accordi
     if (pipeline_status or {}).get("running"):
         raise PreventUpdate
     from components.pipeline_panel import make_stage_accordion, make_step_track
-    from pipeline.registry import display_names_for_stage, get_tool
+    from pipeline.registry import display_names_for_stage, get_tool, page_tool
 
     stage_configs = (project or {}).get("stage_configs", [])
-    st_idx = (step_through or {}).get("completed_stage_index", -1)
+    sel = (ui or {}).get("selected_page_index", 0)
+    step = step_state(step_through, sel)
+    st_idx = step.get("completed_stage_index", -1)
 
     # Determine which stage is "current" for accordion highlight
     enabled = [c for c in stage_configs if c.get("enabled", True)]
@@ -44,15 +55,16 @@ def cb_render_pipeline_panel(project, step_through, pipeline_status, ui, accordi
     # Selected page's stored transforms — the computed-value controls show
     # what was automatically chosen for this page.
     pages = (project or {}).get("pages", [])
-    sel = (ui or {}).get("selected_page_index", 0)
     page_transforms = {}
     if pages and 0 <= sel < len(pages):
-        page_transforms = pages[sel].get("transforms") or {}
+        page_transforms = {**(pages[sel].get("transforms") or {}),
+                           **(step.get("results") or {})}
 
     result_schemas = {}
     for i, cfg in enumerate(stage_configs):
         try:
-            result_schemas[i] = get_tool(cfg["stage"], cfg["tool_name"]).get("result_schema", [])
+            tool_name = page_tool(cfg, page_transforms.get(cfg["stage"]))
+            result_schemas[i] = get_tool(cfg["stage"], tool_name).get("result_schema", [])
         except KeyError:
             result_schemas[i] = []
 
@@ -101,63 +113,34 @@ def cb_toggle_stage_expand(n_clicks, current_class):
 
 # ── Track expanded section so re-renders don't collapse it ─────────────────────
 
-def _expansion_update(idx: int, accordion_state: dict | None,
-                      stage_configs: list[dict]) -> tuple[dict, dict]:
-    """Pure expand/collapse logic.
+def _expansion_update(idx: int, accordion_state: dict | None) -> dict:
+    """New accordion state after a click on section *idx*: open it, or close
+    it when it was the open one.
 
-    Expanding a section disables every stage below it (so previews show the
-    pipeline only up to the stage being tuned), snapshotting their enabled
-    flags.  Collapsing — or switching to another section — restores the
-    snapshot first.  Returns (new accordion state, {stage index: enabled}).
-    """
-    state = accordion_state or {}
-    current = state.get("expanded")
-    saved = {int(k): v for k, v in (state.get("saved_enabled") or {}).items()}
-
-    updates: dict[int, bool] = {}
-    if current == idx:
-        # Collapse: restore the enabled flags saved when it was expanded
-        updates.update(saved)
-        return {"expanded": None, "saved_enabled": {}}, updates
-
-    # Fresh expand or switch: restore the previous snapshot first…
-    updates.update(saved)
-    # …then snapshot and disable everything below the newly expanded section
-    new_saved = {}
-    for j in range(idx + 1, len(stage_configs)):
-        new_saved[str(j)] = updates.get(j, stage_configs[j].get("enabled", True))
-        updates[j] = False
-    return {"expanded": idx, "saved_enabled": new_saved}, updates
+    An open section also limits the editor's preview to that stage. That
+    limit lives here only and never touches the project's own on/off flags,
+    which "Apply all", manual edits, Save and export all use."""
+    current = (accordion_state or {}).get("expanded")
+    return {"expanded": None if current == idx else idx}
 
 
 @callback(
     Output("store-accordion", "data"),
-    Output("store-project",   "data", allow_duplicate=True),
     Input({"type": "stage-header-click", "index": ALL}, "n_clicks"),
     State("store-accordion", "data"),
-    State("store-project",   "data"),
     prevent_initial_call=True,
 )
-def cb_track_expanded_stage(n_clicks_list, accordion_state, project):
+def cb_track_expanded_stage(n_clicks_list, accordion_state):
     """Mirror header clicks into store-accordion.  cb_toggle_stage_expand gives
     the instant visual toggle; this store lets cb_render_pipeline_panel restore
     the open section when the accordion is rebuilt (slider edits, page switches,
-    pipeline progress).  Also applies the disable-below/restore semantics of
-    _expansion_update to the project's stage configs."""
+    pipeline progress) and tells the editor which stage to preview."""
     if not any(n_clicks_list or []):
         raise PreventUpdate
     trigger = ctx.triggered_id
     if not isinstance(trigger, dict):
         raise PreventUpdate
-
-    configs = (project or {}).get("stage_configs", [])
-    new_state, enabled_updates = _expansion_update(
-        trigger["index"], accordion_state, configs)
-
-    p = Patch()
-    for j, enabled in enabled_updates.items():
-        p["stage_configs"][j]["enabled"] = enabled
-    return new_state, p
+    return _expansion_update(trigger["index"], accordion_state)
 
 
 # ── Stage enable/disable toggle ────────────────────────────────────────────────
@@ -192,9 +175,10 @@ def cb_toggle_stage_enabled(n_clicks_list, project):
     prevent_initial_call=True,
 )
 def cb_update_stage_tool(values, project, ui):
-    """Switch a stage's tool and immediately re-run the selected page with it
-    (automatic values), recomputing downstream stages — there is no per-page
-    run button; tool and value changes apply directly."""
+    """Switch a stage's tool for the selected page and immediately re-run the
+    page with it, recomputing downstream stages — there is no per-page run
+    button; tool and value changes apply directly. The book's own tool is
+    set in the Settings panel."""
     trigger = ctx.triggered_id
     if not ctx.triggered or not isinstance(trigger, dict):
         raise PreventUpdate
@@ -207,42 +191,48 @@ def cb_update_stage_tool(values, project, ui):
     if stage_index >= len(configs):
         raise PreventUpdate
     cfg = configs[stage_index]
-    if cfg.get("tool_name") == new_tool:
-        raise PreventUpdate  # re-render echo, not a user change
-
-    p = Patch()
-    p["stage_configs"][stage_index]["tool_name"] = new_tool
-
     sel = (ui or {}).get("selected_page_index", 0)
     pages = (project or {}).get("pages", [])
-    runnable = (
-        project.get("input_dir")
-        and cfg.get("enabled", True)
-        and 0 <= sel < len(pages)
-        and not pages[sel].get("is_blank")
-    )
-    if not runnable:
-        return p, no_update
+    if not (0 <= sel < len(pages)) or not project.get("input_dir"):
+        raise PreventUpdate
+    page = pages[sel]
 
-    new_configs = [dict(c) for c in configs]
-    new_configs[stage_index]["tool_name"] = new_tool
+    from pipeline.registry import page_tool
+    from callbacks.project_callbacks import _toast
+    from config import STAGE_DISPLAY_NAMES
+    stage = cfg["stage"]
+    entry = (page.get("transforms") or {}).get(stage) or {}
+    if page_tool(cfg, entry) == new_tool:
+        raise PreventUpdate  # re-render echo, not a user change
+    if page.get("is_blank") or not cfg.get("enabled", True) or stage == "ocr":
+        return no_update, _toast(
+            f"{STAGE_DISPLAY_NAMES.get(stage, stage)} does not run on this "
+            f"page. To change the tool for the whole book, use Settings.",
+            "warning")
+
+    # Manual Crop starts from the box the page already has
+    start = None
+    params = entry.get("params") or {}
+    if new_tool == "manual_crop" and params.get("crop_box"):
+        start = {"crop_box": list(params["crop_box"])}
 
     from pipeline.runner import reapply_page_with_override
-    from callbacks.project_callbacks import _toast
-    page = pages[sel]
     try:
-        # override_params=None → recompute this stage (with the new tool)
+        # start=None → compute this stage's values with the new tool
         new_transforms = reapply_page_with_override(
             Path(project["input_dir"]), page["filename"],
-            new_configs, page.get("transforms") or {},
-            cfg["stage"], None,
+            configs, page.get("transforms") or {},
+            stage, start, tool_name=new_tool,
         )
     except Exception as exc:
-        return p, _toast(f"Run with new tool failed: {exc}", "error")
+        return no_update, _toast(f"Run with new tool failed: {exc}", "error")
 
+    p = Patch()
     p["pages"][sel]["transforms"] = new_transforms
     _refresh_page_numbers(p, project)
-    return p, no_update
+    return p, _toast(
+        f"{STAGE_DISPLAY_NAMES.get(stage, stage)} tool changed for this page "
+        f"only. To change it for the whole book, use Settings.")
 
 
 # ── Manual override of a computed transform value ──────────────────────────────
@@ -342,7 +332,8 @@ def cb_override_result_param(values, project, ui):
         new_list[idx] = new_value
         override = {base: new_list}
     else:
-        spec = _result_schema_spec(stage, cfg["tool_name"], param)
+        from pipeline.registry import page_tool
+        spec = _result_schema_spec(stage, page_tool(cfg, entry), param)
         current = stored_params.get(param)
         if current is None:
             # Control was rendered with the schema default
@@ -482,7 +473,9 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
     if not enabled:
         raise PreventUpdate
 
-    current_idx = (step_through or {}).get("completed_stage_index", -1)
+    sel = (ui or {}).get("selected_page_index", 0)
+    step = step_state(step_through, sel)
+    current_idx = step["completed_stage_index"]
     next_idx = current_idx + 1
 
     if next_idx >= len(enabled):
@@ -490,17 +483,17 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
         raise PreventUpdate
 
     cfg = enabled[next_idx]
-    sel = (ui or {}).get("selected_page_index", 0)
     page = project["pages"][sel]
 
     if page.get("is_blank"):
         # Just advance the counter
-        sp = {"active": True, "completed_stage_index": next_idx}
-        return sp, no_update
+        return {"active": True, "completed_stage_index": next_idx,
+                "page": sel}, no_update
 
     input_dir = Path(project["input_dir"])
     from store.cache import ImageCache, load_image
-    from pipeline.runner import apply_stage
+    from pipeline.runner import run_stage
+    from store.project import page_overrides, store_entry
 
     cache = ImageCache(input_dir / ".unshelve")
 
@@ -516,45 +509,35 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
         image = load_image(raw_path)
     else:
         prev_stage = enabled[current_idx]["stage"]
-        prev_path = cache.stage_path(page["filename"], prev_stage)
-        if prev_path.exists():
-            image = cache.load_image(prev_path)
-        else:
-            proc = cache.processed_path(page["filename"])
-            if proc.exists():
-                image = cache.load_image(proc)
-            else:
-                raw_path = img_dir / page["filename"]
-                image = load_image(raw_path) if raw_path.exists() else None
+        image = cache.load_image(cache.stage_path(page["filename"], prev_stage))
         if image is None:
             raise PreventUpdate
 
-    # Params of the stages already stepped through, for compute() context
-    prior = {
-        c["stage"]: (page.get("transforms", {}).get(c["stage"]) or {}).get("params", {})
-        for c in enabled[:next_idx]
-    }
+    overrides = page_overrides(page.get("transforms"))
+    results = dict(step.get("results") or {})
+    prior = {stage: entry["params"] for stage, entry in results.items()}
     try:
-        processed, result = apply_stage(
-            image, cfg["stage"], cfg["tool_name"],
-            cfg.get("params", {}),
-            file_path=str(img_dir / page["filename"]),
-            prior_transforms=prior,
-        )
+        processed, result = run_stage(
+            image, cfg, overrides.get(cfg["stage"]),
+            file_path=str(img_dir / page["filename"]), prior=prior)
     except Exception:
         raise PreventUpdate
 
     cache.save_image(cache.stage_path(page["filename"], cfg["stage"]), processed)
-    # Update processed for later stages
+    results[cfg["stage"]] = store_entry(result)
+    sp = {"active": True, "completed_stage_index": next_idx, "page": sel,
+          "results": results}
+    if next_idx < len(enabled) - 1:
+        # The page keeps its last finished result until every stage has run,
+        # so stopping here cannot leave a half-processed page to export.
+        return sp, no_update
+
+    for stage, entry in overrides.items():
+        if stage not in results:
+            results[stage] = {**entry, "enabled": False}
     cache.save_image(cache.processed_path(page["filename"]), processed)
-
+    cache.save_thumbnail(page["filename"], processed)
+    cache.save_transforms(page["filename"], results)
     pp = Patch()
-    pp["pages"][sel]["transforms"][cfg["stage"]] = {
-        "tool": result.get("tool_name"),
-        "params": result.get("params", {}),
-        "confidence": result.get("confidence"),
-        "manual_override": False,
-    }
-
-    sp = {"active": True, "completed_stage_index": next_idx}
+    pp["pages"][sel]["transforms"] = results
     return sp, pp

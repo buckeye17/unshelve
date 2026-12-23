@@ -2,6 +2,8 @@
 replays earlier stages, recomputes later ones, and preserves other manual
 overrides."""
 from __future__ import annotations
+import copy
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -24,10 +26,10 @@ def _find_components(node, cls):
     return found
 
 
-@pytest.fixture
-def processed_page(tmp_path: Path):
-    """One synthetic page run through the default pipeline; returns
-    (input_dir, filename, stage_configs, transforms in store format)."""
+@pytest.fixture(scope="module")
+def _processed_once(tmp_path_factory):
+    """The page behind processed_page, run through the pipeline once."""
+    tmp_path = tmp_path_factory.mktemp("processed")
     from config import DEFAULT_STAGE_CONFIGS
     from pipeline.runner import process_page
     from store.cache import load_image
@@ -59,6 +61,18 @@ def processed_page(tmp_path: Path):
         for stage, r in results.items()
     }
     return tmp_path, filename, stage_configs, transforms
+
+
+@pytest.fixture
+def processed_page(_processed_once, tmp_path: Path):
+    """One synthetic page run through the default pipeline; returns
+    (input_dir, filename, stage_configs, transforms in store format).
+    Every test gets its own copy to change."""
+    source, filename, stage_configs, transforms = _processed_once
+    input_dir = tmp_path / "book"
+    shutil.copytree(source, input_dir)
+    return (input_dir, filename, copy.deepcopy(stage_configs),
+            copy.deepcopy(transforms))
 
 
 def test_override_rotation_marks_manual_and_recomputes_downstream(processed_page):
@@ -174,76 +188,179 @@ def test_reset_returns_stage_to_automatic_value(processed_page):
     assert reset["orientation"]["params"]["rotation_degrees"] == auto_rotation
 
 
-def test_expansion_disables_below_and_collapse_restores():
-    """Expanding a section disables every stage below it; collapsing (or
-    switching sections) restores the enabled flags saved at expansion."""
-    from config import DEFAULT_STAGE_CONFIGS
+def test_opening_a_section_leaves_the_project_alone():
+    """Opening a section only changes the accordion's own state; the stage
+    on/off flags that "Apply all", Save and export use stay the user's."""
     from callbacks.pipeline_callbacks import _expansion_update
 
-    configs = [dict(c) for c in DEFAULT_STAGE_CONFIGS]
-    # defaults: dewarp (idx 2) and ocr (idx 8) are disabled
-
-    # Expand Deskew (idx 1): stages 2-8 disabled, prior flags snapshotted
-    state, updates = _expansion_update(1, {"expanded": None}, configs)
-    assert state["expanded"] == 1
-    assert updates == {2: False, 3: False, 4: False, 5: False, 6: False,
-                       7: False, 8: False}
-    assert state["saved_enabled"] == {
-        "2": False, "3": True, "4": True, "5": True, "6": True,
-        "7": True, "8": False}
-
-    # Switch to Crop (idx 3): below-Deskew flags restored first, then 4-8
-    # disabled with their *restored* values snapshotted
-    state2, updates2 = _expansion_update(3, state, configs)
-    assert state2["expanded"] == 3
-    assert updates2[2] is False   # dewarp restored to its original (disabled)
-    assert updates2 == {2: False, 3: True, 4: False, 5: False, 6: False,
-                        7: False, 8: False}
-    assert state2["saved_enabled"] == {"4": True, "5": True, "6": True,
-                                       "7": True, "8": False}
-
-    # Collapse Crop: stages 4-8 restored exactly as before it was expanded
-    state3, updates3 = _expansion_update(3, state2, configs)
-    assert state3 == {"expanded": None, "saved_enabled": {}}
-    assert updates3 == {4: True, 5: True, 6: True, 7: True, 8: False}
+    state = _expansion_update(1, {"expanded": None})
+    assert state == {"expanded": 1}
+    state = _expansion_update(3, state)
+    assert state == {"expanded": 3}
+    assert _expansion_update(3, state) == {"expanded": None}
 
 
-def test_editor_preview_reflects_only_enabled_stages(processed_page):
-    """With trailing stages disabled (accordion expansion), the processed
-    preview shows the output of the last *enabled* stage, not the final
-    pipeline result."""
+def test_open_section_limits_the_preview_only(processed_page):
+    """With a section open the preview shows that stage's output, recreated
+    from the stored values when a batch run did not keep the image."""
     from store.cache import ImageCache, path_to_b64
     from callbacks.editor_callbacks import (_effective_processed_path,
                                             _get_image_src)
 
-    input_dir, filename, stage_configs, _ = processed_page
+    input_dir, filename, stage_configs, transforms = processed_page
     cache = ImageCache(input_dir / ".unshelve")
-    page = {"filename": filename, "is_blank": False}
-
-    # All stages enabled → last enabled is binarize → same as final processed
+    page = {"filename": filename, "is_blank": False, "transforms": transforms}
     project = {"input_dir": str(input_dir), "stage_configs": stage_configs,
                "pages": [page]}
-    assert _effective_processed_path(project, cache, filename) == \
-        cache.stage_path(filename, "binarize")
+    stages = [c["stage"] for c in stage_configs]
+    final = cache.processed_path(filename)
 
-    # Disable everything after deskew (what expanding Deskew does)
-    configs = [dict(c) for c in stage_configs]
-    for c in configs:
-        if c["stage"] in ("dewarp", "crop", "enhance", "margin", "scale",
-                          "binarize", "ocr"):
-            c["enabled"] = False
-    project["stage_configs"] = configs
+    assert _effective_processed_path(project, cache, page) == final
+    assert _effective_processed_path(
+        project, cache, page, stages.index("binarize")) == final
 
-    path = _effective_processed_path(project, cache, filename)
-    assert path == cache.stage_path(filename, "deskew")
-    assert _get_image_src(project, page, "processed") == path_to_b64(path)
+    expected = cache.load_image(cache.stage_path(filename, "crop"))
+    cache.stage_path(filename, "crop").unlink()
+    path = _effective_processed_path(project, cache, page, stages.index("crop"))
+    assert path == cache.stage_path(filename, "crop")
+    assert np.array_equal(cache.load_image(path), expected)
+    assert _get_image_src(project, page, "processed", stages.index("crop")) \
+        == path_to_b64(path)
 
-    # No image stages enabled at all → raw fallback
-    for c in configs:
+    # No image stages on at all -> raw fallback
+    for c in stage_configs:
         c["enabled"] = False
     src = _get_image_src(project, page, "processed")
-    assert src is not None  # falls back to the raw image
-    assert src != path_to_b64(cache.processed_path(filename))
+    assert src is not None and src != path_to_b64(final)
+
+
+def _batch(input_dir, filename, stage_configs, transforms):
+    """Process one page the way "Apply all" does; returns store format."""
+    from pipeline.runner import _worker
+    from store.project import page_overrides, store_transforms
+    out = _worker((0, str(input_dir / filename), filename, stage_configs,
+                   str(input_dir / ".unshelve"), None,
+                   page_overrides(transforms)))
+    return store_transforms(out["transforms"])
+
+
+def _final(input_dir, filename):
+    from store.cache import ImageCache
+    cache = ImageCache(input_dir / ".unshelve")
+    return cache.load_image(cache.processed_path(filename))
+
+
+def test_manual_crop_starts_from_the_current_box_and_survives(processed_page):
+    """Manual Crop on one page: starts from the box the page has, gets every
+    later stage, survives "Apply all", save and reopen, and Reset page
+    returns to the automatic result."""
+    from callbacks.project_callbacks import cb_load_project
+    from pipeline.runner import reapply_page_with_override, reset_page
+    from store.project import Project
+
+    input_dir, filename, configs, auto = processed_page
+    book_tools = [c["tool_name"] for c in configs]
+    auto_image = _final(input_dir, filename)
+
+    box = auto["crop"]["params"]["crop_box"]
+    chosen = reapply_page_with_override(
+        input_dir, filename, configs, auto, "crop", {"crop_box": box},
+        tool_name="manual_crop")
+    assert chosen["crop"]["tool"] == "manual_crop"
+    assert chosen["crop"]["params"]["crop_box"] == box
+
+    box = [box[0] + 10, box[1], box[2] - 20, box[3]]
+    edited = reapply_page_with_override(
+        input_dir, filename, configs, chosen, "crop", {"crop_box": box})
+    on = {c["stage"] for c in configs if c["enabled"]}
+    assert set(edited) == on, "later stages were skipped"
+    assert [c["tool_name"] for c in configs] == book_tools
+    edited_image = _final(input_dir, filename)
+
+    again = _batch(input_dir, filename, configs, edited)
+    assert again["crop"] == edited["crop"]
+    assert np.array_equal(_final(input_dir, filename), edited_image)
+
+    project = cb_load_project(1, str(input_dir))[0]
+    Project.from_dict(project).save(input_dir / "project.unshelve.json")
+    reopened = cb_load_project(1, str(input_dir))[0]["pages"][0]["transforms"]
+    assert reopened["crop"] == edited["crop"]
+
+    reset = reset_page(input_dir, filename, configs)
+    assert reset["crop"]["tool"] == auto["crop"]["tool"]
+    assert not any(e["manual_override"] or e["tool_override"]
+                   for e in reset.values())
+    assert np.array_equal(_final(input_dir, filename), auto_image)
+
+
+def test_page_choice_waits_while_its_stage_is_off(processed_page):
+    from pipeline.runner import reapply_page_with_override
+
+    input_dir, filename, configs, auto = processed_page
+    edited = reapply_page_with_override(
+        input_dir, filename, configs, auto, "deskew",
+        {"skew_angle_degrees": 1.5})
+    off = [{**c, "enabled": c["enabled"] and c["stage"] != "deskew"}
+           for c in configs]
+    without = _batch(input_dir, filename, off, edited)
+    assert without["deskew"]["enabled"] is False
+    assert without["deskew"]["params"]["skew_angle_degrees"] == 1.5
+    back = _batch(input_dir, filename, configs, without)
+    assert back["deskew"] == edited["deskew"]
+
+
+def test_settings_value_is_not_a_page_choice(processed_page):
+    """A book-wide manual value from Settings marks pages as manual, but
+    clearing it must return them to automatic on the next run."""
+    input_dir, filename, configs, auto = processed_page
+    fixed = [{**c, "manual_params": {"skew_angle_degrees": 2.0}}
+             if c["stage"] == "deskew" else c for c in configs]
+    with_value = _batch(input_dir, filename, fixed, auto)
+    assert with_value["deskew"]["params"]["skew_angle_degrees"] == 2.0
+    assert with_value["deskew"]["from_settings"] is True
+    cleared = _batch(input_dir, filename, configs, with_value)
+    assert cleared["deskew"]["manual_override"] is False
+    assert cleared["deskew"]["params"] == auto["deskew"]["params"]
+
+
+def test_batch_run_drops_outdated_stage_images(processed_page):
+    from store.cache import ImageCache
+    input_dir, filename, configs, auto = processed_page
+    cache = ImageCache(input_dir / ".unshelve")
+    assert cache.stage_path(filename, "deskew").exists()
+    _batch(input_dir, filename, configs, auto)
+    assert not cache.stage_path(filename, "deskew").exists()
+    assert cache.stage_path(filename, "crop").exists()
+
+
+def test_step_through_finishes_before_it_replaces_the_page(processed_page):
+    """Stopping partway leaves the finished page alone; the last step stores
+    it, thumbnail included, with the page's manual values respected."""
+    from dash import no_update
+    from callbacks.pipeline_callbacks import cb_step_through_advance, step_state
+    from store.cache import ImageCache
+
+    input_dir, filename, configs, transforms = processed_page
+    transforms["enhance"]["params"]["clip_limit"] = 7.0
+    transforms["enhance"]["manual_override"] = True
+    project = {"input_dir": str(input_dir), "stage_configs": configs,
+               "pages": [{"filename": filename, "transforms": transforms}]}
+    cache = ImageCache(input_dir / ".unshelve")
+    before = cache.processed_path(filename).read_bytes()
+    thumb = cache.thumb_path(filename)
+    thumb.write_bytes(b"old")
+
+    n = sum(c["enabled"] for c in configs)
+    state = None
+    for i in range(n):
+        assert cache.processed_path(filename).read_bytes() == before
+        state, patch = cb_step_through_advance(
+            1, state, project, {"selected_page_index": 0})
+        assert (patch is no_update) == (i < n - 1)
+    assert state["results"]["enhance"]["params"]["clip_limit"] == 7.0
+    assert thumb.read_bytes() != b"old"
+    # Another page starts from its own beginning
+    assert step_state(state, 1)["completed_stage_index"] == -1
 
 
 def test_reopen_without_project_file_hydrates_transforms(processed_page):

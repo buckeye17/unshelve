@@ -10,8 +10,47 @@ class TransformEntry(BaseModel):
     tool: Optional[str] = None
     params: dict = Field(default_factory=dict)
     confidence: Optional[float] = None
+    # The values were set by hand (rather than computed)...
     manual_override: bool = False
+    # ...by a book-wide value from the Settings panel, not on this page.
+    from_settings: bool = False
+    # The tool was chosen for this page only.
+    tool_override: bool = False
+    # False: the stage was switched off when the page was last processed, and
+    # the entry only keeps this page's own choices for when it is back on.
     enabled: bool = True
+
+
+def store_entry(entry: dict) -> dict:
+    """One stage's result in store format, from a ToolResult (key
+    "tool_name") or an entry already in store format (key "tool")."""
+    return {
+        "tool": entry.get("tool") or entry.get("tool_name"),
+        "params": entry.get("params") or {},
+        "confidence": entry.get("confidence"),
+        "manual_override": bool(entry.get("manual_override", False)),
+        "from_settings": bool(entry.get("from_settings", False)),
+        "tool_override": bool(entry.get("tool_override", False)),
+        "enabled": bool(entry.get("enabled", True)),
+    }
+
+
+def store_transforms(transforms: dict | None) -> dict[str, dict]:
+    """A page's whole transforms dict in store format."""
+    return {stage: store_entry(entry)
+            for stage, entry in (transforms or {}).items()
+            if stage != "ocr" and isinstance(entry, dict)}
+
+
+def page_overrides(transforms: dict | None) -> dict[str, dict]:
+    """The entries that carry a choice made for this page alone (a manual
+    value or its own tool), which reprocessing the book must respect."""
+    return {
+        stage: entry
+        for stage, entry in store_transforms(transforms).items()
+        if entry["tool_override"]
+        or (entry["manual_override"] and not entry["from_settings"])
+    }
 
 
 class PageTransforms(BaseModel):

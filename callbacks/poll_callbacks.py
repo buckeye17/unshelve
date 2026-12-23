@@ -43,6 +43,7 @@ def cb_poll_pipeline(n_intervals, status, project):
         raise PreventUpdate
 
     from runtime import poll_pipeline
+    from store.project import store_transforms
     snapshot, results, page_numbers, blank_pages, margin_pages = poll_pipeline()
 
     pages = project.get("pages", [])
@@ -53,14 +54,10 @@ def cb_poll_pipeline(n_intervals, status, project):
         list_idx = next((i for i, p in enumerate(pages) if p["index"] == page_index), None)
         if list_idx is None:
             continue
-        for stage_name, result in transforms.items():
-            proj_patch["pages"][list_idx]["transforms"][stage_name] = {
-                "tool": result.get("tool_name"),
-                "params": result.get("params", {}),
-                "confidence": result.get("confidence"),
-                # True when a Settings-panel manual default was applied
-                "manual_override": result.get("manual_override", False),
-            }
+        # Replace the page's values rather than merging: a stage that did not
+        # run must not keep the values of an earlier run.
+        proj_patch["pages"][list_idx]["transforms"] = \
+            store_transforms(transforms)
 
     toast = no_update
     if margin_pages and status.get("margin_pages_applied", False):

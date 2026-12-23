@@ -77,3 +77,12 @@ def tool_names_for_stage(stage: str) -> list[str]:
 def display_names_for_stage(stage: str) -> list[dict]:
     """Return [{"value": name, "label": display_name}, ...] for UI selectors."""
     return [{"value": t["name"], "label": t["display_name"]} for t in REGISTRY.get(stage, [])]
+
+
+def page_tool(cfg: dict, entry: dict | None) -> str:
+    """The tool one page uses for a stage: its own choice when it has one,
+    else the book's (*cfg*)."""
+    entry = entry or {}
+    if entry.get("tool_override") and entry.get("tool"):
+        return entry["tool"]
+    return cfg["tool_name"]
