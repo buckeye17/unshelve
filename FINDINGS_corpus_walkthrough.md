@@ -7,7 +7,7 @@ and run with default settings. The results were checked with contact sheets, pag
 samples and the scripts below. The manual controls, saving, reopening and exports
 were tried on *Kept for Jesus* and two small test books.
 
-**Status:** items 1 to 4 are fixed and item 6 mostly is. Each of those starts with a
+**Status:** items 1 to 5 are fixed and item 6 mostly is. Each of those starts with a
 "Fixed" note saying what was checked and what is left; the text below the note, including
 its line numbers, describes the app before the fix. The nine books have **not** been rerun
 in full since, so the tables below are still the old results.
@@ -25,7 +25,7 @@ Each numbered item can be taken on its own unless it says otherwise. Each cause 
 | 2 | Page numbers outside the text width are deleted | High: loses content | Fixed |
 | 3 | Opening a stage's settings turns off the stages below it, including for "Apply all" | High: damages output | Fixed |
 | 4 | Manual fixes are lost, or change the whole book | High: damages output | Fixed |
-| 5 | Text recognition never runs, so text and EPUB exports are empty | High: missing feature | Open |
+| 5 | Text recognition never runs, so text and EPUB exports are empty | High: missing feature | Fixed |
 | 6 | Hands and scanner bed drawn on the page | Medium | Mostly fixed |
 | 7 | Covers damaged | Medium | Open |
 | 8 | The app loses track of processed pages, runs and blanks | Medium | Open, small parts done |
@@ -58,8 +58,8 @@ Suggested next: 5, which was waiting for 1 and 2. Rerun a book or two before sta
 In Git Bash, write paths as `C:/...`. A `/c/...` path containing an apostrophe
 (*God's Greater Glory*) is not converted and fails.
 
-`pytest tests -q` gave 178 passed before the fixes and 196 after. The new tests cover
-items 1 to 4 and 6; the tests still miss the open items.
+`pytest tests -q` gave 178 passed before the fixes and 238 after. The new tests cover
+items 1 to 6; the tests still miss the open items.
 
 ## Results by book
 
@@ -236,6 +236,27 @@ Do this after item 3, which causes part of it.
 save and reopen, and changes no other page. "Reset page" returns it to the automatic result.
 
 ## 5. Text recognition never runs
+
+> **Fixed.** With the OCR stage on, a run ends by reading every finished page in the
+> page-number process and saving the text next to the page image. Replacing a page's image
+> deletes its text. An export first reads any page that has none, so switching OCR on for a
+> finished book needs no new run. The PDF text is invisible (fpdf2 2.8.7 can do that) and
+> sits on each printed word. Exports with missing text name the pages in a warning; text and
+> EPUB files with no text at all are not written.
+>
+> OCR is still off by default. Its default tool is now EasyOCR, because Tesseract isn't
+> installed; choosing Tesseract gives an error saying so.
+>
+> **Checked** in the app on 12 pages of *Kept for Jesus*: all three exports held the book's
+> text, phrases could be found in the PDF, two-column index pages read in order, and a reset
+> page was read again. Reading takes 2 to 3 seconds a page on the GPU.
+>
+> **Left:**
+> - EasyOCR makes small mistakes: full stops read as colons, "so" as "SO", and spaces lost
+>   in tightly set lines ("ofyour").
+> - Tesseract and Docling have not been run for real: Tesseract isn't installed, and
+>   Docling would first have to download its models.
+> - Chinese, Japanese and Korean text can't go in the PDF text layer; the export says so.
 
 **Seen.** Text and EPUB exports report success but hold only "no OCR data" placeholders,
 even with OCR switched on and "Apply all" run. PDFs have no searchable text.

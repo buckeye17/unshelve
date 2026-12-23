@@ -132,8 +132,7 @@ def process_page(
 
     # Save final processed image
     if cache and filename:
-        cache.save_image(cache.processed_path(filename), current)
-        cache.save_thumbnail(filename, current)
+        cache.save_processed(filename, current)
         cache.save_transforms(filename, transforms)
 
     return transforms
@@ -227,8 +226,7 @@ def reapply_page_with_override(
         if stage not in out:
             out[stage] = {**entry, "enabled": False}
 
-    cache.save_image(cache.processed_path(filename), current)
-    cache.save_thumbnail(filename, current)
+    cache.save_processed(filename, current)
     cache.save_transforms(filename, out)
     return out
 
@@ -386,6 +384,8 @@ def process_all(
                            progress_queue)
         _detect_blank_pages(input_dir, all_pages or pages, progress_queue)
         _verify_page_numbers(input_dir, all_pages or pages, progress_queue)
+        _recognise_text(input_dir, all_pages or pages, stage_configs,
+                        progress_queue)
     finally:
         progress_queue.put({"type": "done"})
 
@@ -458,7 +458,8 @@ def _normalize_margins(input_dir: Path, pages: list[dict],
         progress_queue.put({"type": "margin_error", "error": str(exc)})
 
 
-# The page-number OCR runs in its own persistent single-worker process:
+# All OCR (page numbers, blank pages, page text) runs in its own persistent
+# single-worker process:
 # EasyOCR's pre/post-processing holds the GIL for long stretches, and in the
 # web server's process that starves the request threads until connections
 # drop. The process persists across runs, keeping the (slow to load) reader
@@ -536,3 +537,70 @@ def _verify_page_numbers(input_dir: Path, pages: list[dict], progress_queue) -> 
         progress_queue.put({"type": "page_numbers", "results": entries})
     except Exception as exc:
         progress_queue.put({"type": "verify_error", "error": str(exc)})
+
+
+# ── Text recognition (the OCR stage) ──────────────────────────────────────────
+
+def _text_worker(input_dir_str: str, filename: str, tool_name: str,
+                 params: dict) -> None:
+    """Top-level worker (picklable for spawn): read one page's text."""
+    from pipeline.book.text import read_page
+    read_page(input_dir_str, filename, tool_name, params)
+
+
+def recognise_text(input_dir, pages: list[dict], stage_configs: list[dict],
+                   progress=None) -> str | None:
+    """Read the text of every processed page that has none yet, in the verify
+    worker process; blocks until done. Does nothing when the OCR stage is off.
+
+    *progress* is called with (pages done, pages to read). Returns None, or a
+    message for the user when pages could not be read; those pages are left
+    without text."""
+    global _verify_executor
+    from concurrent.futures.process import BrokenProcessPool
+    from pipeline.book.text import ocr_settings, pages_to_read
+    from pipeline.stages.tool_spec import OcrUnavailable
+
+    settings = ocr_settings(stage_configs)
+    if settings is None:
+        return None
+    todo = pages_to_read(input_dir, pages, *settings)
+    if progress:
+        progress(0, len(todo))
+
+    failures: list[str] = []
+    for done, page in enumerate(todo, 1):
+        try:
+            _get_verify_executor().submit(
+                _text_worker, str(input_dir), page["filename"], *settings,
+            ).result()
+        except OcrUnavailable as exc:
+            return str(exc)
+        except BrokenProcessPool:
+            _verify_executor = None    # the next OCR job starts a new process
+            return ("The text recognition process stopped unexpectedly after "
+                    f"{done - 1} of {len(todo)} pages.")
+        except Exception as exc:
+            failures.append(str(exc) or type(exc).__name__)
+            if len(failures) == done == 3:
+                break   # nothing works, e.g. a language model can't download
+        if progress:
+            progress(done, len(todo))
+    if failures:
+        return (f"Text recognition failed on {len(failures)} page(s): "
+                f"{failures[0]}")
+    return None
+
+
+def _recognise_text(input_dir: Path, pages: list[dict],
+                    stage_configs: list[dict], progress_queue) -> None:
+    """Book pass: the OCR stage. Last, because it reads the final images."""
+    try:
+        error = recognise_text(
+            input_dir, pages, stage_configs,
+            progress=lambda done, total: progress_queue.put(
+                {"type": "text_progress", "done": done, "total": total}))
+    except Exception as exc:
+        error = f"Text recognition failed: {exc}"
+    if error:
+        progress_queue.put({"type": "text_error", "error": error})

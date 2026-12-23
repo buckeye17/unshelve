@@ -2,7 +2,8 @@
 from __future__ import annotations
 import numpy as np
 
-from pipeline.stages.tool_spec import ToolSpec, ToolResult, OcrResult, TextBlock
+from pipeline.stages.tool_spec import (ToolSpec, ToolResult, OcrResult,
+                                       OcrUnavailable, Word)
 
 PARAMETER_SCHEMA: list[dict] = [
     {
@@ -23,7 +24,7 @@ PARAMETER_SCHEMA: list[dict] = [
 
 
 def compute(image: np.ndarray, params: dict) -> ToolResult:
-    """OCR params are fixed at compute time; the actual OCR runs in apply()."""
+    """OCR params are fixed at compute time; the actual OCR runs in run_ocr()."""
     lang = params.get("lang", "eng")
     psm = params.get("psm", "3")
     return ToolResult(
@@ -41,57 +42,51 @@ def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
 
 def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
     """Run Tesseract and return a structured OcrResult."""
+    from PIL import Image
     try:
         import pytesseract
-        from PIL import Image
-        lang = params.get("lang", "eng")
-        psm = params.get("psm", "3")
-        config = f"--oem 3 --psm {psm}"
+    except ImportError as exc:
+        raise OcrUnavailable(f"pytesseract is not installed ({exc}).") from exc
 
-        pil_img = Image.fromarray(image)
+    lang = params.get("lang", "eng")
+    try:
+        data = pytesseract.image_to_data(
+            Image.fromarray(image), lang=lang,
+            config=f"--oem 3 --psm {params.get('psm', '3')}",
+            output_type=pytesseract.Output.DICT)
+    except pytesseract.TesseractNotFoundError as exc:
+        raise OcrUnavailable(
+            "Tesseract is not installed on this computer. Choose EasyOCR "
+            "for the OCR stage in Settings.") from exc
 
-        # Get plain text
-        full_text = pytesseract.image_to_string(pil_img, lang=lang, config=config)
+    # Tesseract has already worked out the reading order and paragraphs
+    words: list[Word] = []
+    confidences: list[float] = []
+    paragraphs: dict[tuple, dict[int, list[dict]]] = {}
+    lines: dict[tuple, int] = {}
+    for i, text in enumerate(data["text"]):
+        text = text.strip()
+        conf = float(data["conf"][i])
+        if not text or conf < 10:
+            continue
+        x, y = int(data["left"][i]), int(data["top"][i])
+        paragraph = (data["block_num"][i], data["par_num"][i])
+        line = lines.setdefault((*paragraph, data["line_num"][i]), len(lines))
+        word = Word(bbox=(x, y, x + int(data["width"][i]),
+                          y + int(data["height"][i])), text=text, line=line)
+        words.append(word)
+        confidences.append(conf / 100.0)
+        paragraphs.setdefault(paragraph, {}).setdefault(line, []).append(word)
 
-        # Get hOCR for block locations
-        hocr = pytesseract.image_to_data(pil_img, lang=lang, config=config,
-                                          output_type=pytesseract.Output.DICT)
-        blocks: list[TextBlock] = []
-        order = 0
-        n = len(hocr["text"])
-        for i in range(n):
-            text = hocr["text"][i].strip()
-            if not text:
-                continue
-            conf = float(hocr["conf"][i]) if hocr["conf"][i] != -1 else 0.0
-            if conf < 10:
-                continue
-            x, y, w, h = int(hocr["left"][i]), int(hocr["top"][i]), int(hocr["width"][i]), int(hocr["height"][i])
-            blocks.append(TextBlock(
-                bbox=(x, y, x + w, y + h),
-                text=text,
-                block_type="paragraph",
-                reading_order=order,
-            ))
-            order += 1
-
-        # Estimate overall confidence
-        confs = [float(c) for c in hocr["conf"] if c != -1 and float(c) >= 0]
-        overall_conf = float(np.mean(confs)) / 100.0 if confs else None
-
-        return OcrResult(
-            full_text=full_text,
-            blocks=blocks if blocks else None,
-            structured_markup=None,
-            language_detected=lang,
-            confidence=round(overall_conf, 3) if overall_conf is not None else None,
-        )
-    except ImportError:
-        return OcrResult(full_text="[pytesseract not installed]", blocks=None,
-                         structured_markup=None, language_detected="eng", confidence=None)
-    except Exception as exc:
-        return OcrResult(full_text=f"[Tesseract error: {exc}]", blocks=None,
-                         structured_markup=None, language_detected="eng", confidence=None)
+    from pipeline.stages.ocr.text_layout import make_block
+    blocks = [make_block(list(group.values()), i)
+              for i, group in enumerate(paragraphs.values())]
+    return OcrResult(
+        full_text="\n\n".join(b["text"] for b in blocks),
+        blocks=blocks, words=words,
+        structured_markup=None, language_detected=lang,
+        confidence=round(float(np.mean(confidences)), 3) if confidences else None,
+    )
 
 
 TOOL: ToolSpec = {
@@ -101,4 +96,5 @@ TOOL: ToolSpec = {
     "parameter_schema": PARAMETER_SCHEMA,
     "compute": compute,
     "apply": apply,
+    "run_ocr": run_ocr,
 }

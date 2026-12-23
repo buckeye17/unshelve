@@ -4,9 +4,8 @@ import html as html_mod
 from pathlib import Path
 
 
-def _ocr_result_for_page(page: dict, cache) -> dict | None:
-    """Load OCR result from cache for a page."""
-    return cache.load_ocr(page["filename"])
+from exporters.ocr_text import markup, page_texts, text_warning
+from exporters.types import ExportResult
 
 
 def _blocks_to_markdown(blocks: list[dict]) -> str:
@@ -50,16 +49,20 @@ def _blocks_to_html(blocks: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def export_text(project: dict, settings: dict, output_dir: Path) -> Path:
-    """Export OCR text to a file.
-
-    Returns the path of the written file.
-    """
+def export_text(project: dict, settings: dict, output_dir: Path) -> ExportResult:
+    """Export OCR text to a file. Without any text nothing is written, so an
+    earlier export is not replaced by an empty one."""
     from store.cache import ImageCache
 
     input_dir = Path(project["input_dir"])
     cache = ImageCache(input_dir / ".unshelve")
     fmt = settings.get("format", "Plain text")
+
+    texts = page_texts(project, cache)
+    has_text, warning = text_warning(project, cache, texts)
+    if not has_text:
+        return ExportResult(None, warning)
+    ocr_by_index = {page["index"]: ocr for page, ocr in texts}
 
     # Determine OCR tool capability
     stage_configs = project.get("stage_configs", [])
@@ -81,21 +84,18 @@ def export_text(project: dict, settings: dict, output_dir: Path) -> Path:
         if page.get("is_blank"):
             parts.append("")
             continue
-        ocr = _ocr_result_for_page(page, cache)
+        ocr = ocr_by_index[page["index"]]
         if ocr is None:
             parts.append(f"[page {page['index'] + 1}: no OCR data]")
             continue
 
         if fmt == "Markdown":
-            markup = ocr.get("structured_markup") or _blocks_to_markdown(ocr.get("blocks") or [])
-            if not markup:
-                markup = ocr.get("full_text", "")
-            parts.append(markup)
+            parts.append(markup(ocr, "markdown")
+                         or _blocks_to_markdown(ocr.get("blocks") or [])
+                         or ocr.get("full_text", ""))
         elif fmt == "HTML":
-            markup = ocr.get("structured_markup") or _blocks_to_html(ocr.get("blocks") or [])
-            if not markup:
-                markup = f"<p>{html_mod.escape(ocr.get('full_text', ''))}</p>"
-            parts.append(markup)
+            parts.append(markup(ocr, "html")
+                         or _blocks_to_html(ocr.get("blocks") or []))
         else:
             parts.append(ocr.get("full_text", ""))
 
@@ -112,4 +112,4 @@ def export_text(project: dict, settings: dict, output_dir: Path) -> Path:
         content = separator.join(parts)
 
     out_path.write_text(content, encoding="utf-8")
-    return out_path
+    return ExportResult(out_path, warning)

@@ -535,8 +535,7 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
     for stage, entry in overrides.items():
         if stage not in results:
             results[stage] = {**entry, "enabled": False}
-    cache.save_image(cache.processed_path(page["filename"]), processed)
-    cache.save_thumbnail(page["filename"], processed)
+    cache.save_processed(page["filename"], processed)
     cache.save_transforms(page["filename"], results)
     pp = Patch()
     pp["pages"][sel]["transforms"] = results

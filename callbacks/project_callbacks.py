@@ -215,8 +215,14 @@ def _hydrate_page_numbers_from_cache(project_dict: dict, cache) -> None:
 
 def _merge_missing_stages(project: Project) -> None:
     """Projects saved before a stage existed lack its config entry; splice
-    missing stages in at their STAGE_ORDER position with default settings."""
+    missing stages in at their STAGE_ORDER position with default settings.
+    An OCR stage still on its old, unused default moves to the new one."""
     from store.project import StageConfig
+    for c in project.stage_configs:
+        # The old default, never switched on; it needs a separate install
+        if c.stage == "ocr" and not c.enabled and not c.params \
+                and c.tool_name == "tesseract_tool":
+            c.tool_name = "easyocr_tool"
     have = {c.stage for c in project.stage_configs}
     for default in DEFAULT_STAGE_CONFIGS:
         if default["stage"] in have:

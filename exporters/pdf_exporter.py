@@ -1,12 +1,18 @@
 """PDF exporter using fpdf2 + Pillow."""
 from __future__ import annotations
 import io
+from itertools import groupby
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import numpy as np
 from PIL import Image
 from fpdf import FPDF
+from fpdf.enums import TextMode
+from fpdf.errors import FPDFUnicodeEncodingException
+
+from exporters.ocr_text import page_texts, text_warning
+from exporters.types import ExportResult
 
 
 _PAGE_SIZES_MM = {
@@ -49,7 +55,7 @@ def _image_to_bytes(image: np.ndarray, lossless: bool, quality: int) -> tuple[by
         return buf.getvalue(), "JPEG"
 
 
-def export_pdf(project: dict, settings: dict, output_path: Path) -> None:
+def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult:
     """Generate a PDF from the processed page images.
 
     Args:
@@ -78,12 +84,25 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> None:
     pdf.set_auto_page_break(auto=False)
     pdf.set_margins(ml, mt, mr)
     pdf.set_creator("Unshelve")
+    # The built-in fonts' own encoding: Latin-1 plus curly quotes and dashes
+    pdf.core_fonts_encoding = "cp1252"
 
     if project.get("export_settings", {}).get("epub", {}).get("title"):
         pdf.set_title(project["export_settings"]["epub"]["title"])
 
     usable_w = page_w_mm - ml - mr
     usable_h = page_h_mm - mt - mb
+
+    warnings: list[str] = []
+    ocr_by_index: dict[int, dict] = {}
+    left_out = 0    # words the PDF's font has no letters for
+    if include_ocr:
+        texts = page_texts(project, cache)
+        has_text, warning = text_warning(project, cache, texts)
+        ocr_by_index = {page["index"]: ocr for page, ocr in texts if ocr}
+        if warning:
+            warnings.append(warning if has_text
+                            else f"The PDF is not searchable. {warning}")
 
     # Accepted blanks become a clean white canvas at the book's final page
     # size, whatever their cache holds (the processed image of a blank page
@@ -129,37 +148,124 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> None:
         buf = io.BytesIO(img_bytes)
         pdf.image(buf, x=x_off, y=y_off, w=fit_w, h=fit_h)
 
-        # Invisible OCR text layer
-        if include_ocr:
-            ocr = cache.load_ocr(filename)
-            if ocr and ocr.get("blocks"):
-                _add_ocr_layer(pdf, ocr["blocks"], image.shape, x_off, y_off, fit_w, fit_h)
+        ocr = ocr_by_index.get(page["index"])
+        if ocr and proc_path.exists():
+            left_out += _add_ocr_layer(pdf, ocr, image.shape,
+                                       x_off, y_off, fit_w, fit_h)
+
+    if left_out:
+        warnings.append(f"{left_out} word(s) in other alphabets could not be "
+                        f"made searchable.")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     pdf.output(str(output_path))
+    return ExportResult(output_path, " ".join(warnings) or None)
 
 
-def _add_ocr_layer(pdf: FPDF, blocks: list[dict], img_shape: tuple,
-                    x_off: float, y_off: float, fit_w: float, fit_h: float) -> None:
-    """Overlay invisible text at each block's bounding box."""
+# ── Searchable text layer ─────────────────────────────────────────────────────
+
+_FONT = "Times"
+# How far the font reaches above and below its baseline, per unit of size.
+# PDF viewers highlight exactly this span.
+_ASCENT, _DESCENT = 0.891, 0.216
+
+
+def _add_ocr_layer(pdf: FPDF, ocr: dict, img_shape: tuple,
+                   x_off: float, y_off: float, fit_w: float, fit_h: float) -> int:
+    """Lay the page's words invisibly over their own print, so that searching,
+    selecting and copying work on the scan. Returns how many words had to be
+    left out."""
     h_px, w_px = img_shape[:2]
-    scale_x = fit_w / w_px
-    scale_y = fit_h / h_px
+    sx, sy = fit_w / w_px, fit_h / h_px
+    pdf.set_font(_FONT, size=10)
+    pdf.text_mode = TextMode.INVISIBLE
 
-    # We cannot render truly invisible text with fpdf2 alone;
-    # instead set white text (matches page background when rendered over image)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", size=6)
-
-    for block in blocks:
-        bx0, by0, bx1, by1 = block["bbox"]
-        mm_x = x_off + bx0 * scale_x
-        mm_y = y_off + by0 * scale_y
-        mm_w = (bx1 - bx0) * scale_x
+    left_out = 0
+    for text, x0, top, x1, bottom in _placed_words(pdf, ocr):
+        width_mm = (x1 - x0) * sx
+        size_mm = (bottom - top) * sy / (_ASCENT + _DESCENT)
         try:
-            pdf.set_xy(mm_x, mm_y)
-            pdf.cell(w=mm_w, h=2, text=block.get("text", ""), ln=False)
-        except Exception:
-            pass
+            natural = _width_per_size(pdf, text) * size_mm
+        except FPDFUnicodeEncodingException:
+            left_out += 1
+            continue
+        if width_mm <= 0 or natural <= 0:
+            continue
+        pdf.set_font_size(size_mm * pdf.k)
+        pdf.set_stretching(100 * width_mm / natural)
+        # The trailing space keeps neighbouring words apart when copied
+        pdf.text(x_off + x0 * sx, y_off + bottom * sy - _DESCENT * size_mm,
+                 text + " ")
 
-    pdf.set_text_color(0, 0, 0)
+    # Both settings last until the end of the page in the PDF itself
+    pdf.set_stretching(100)
+    pdf.text_mode = TextMode.FILL
+    return left_out
+
+
+def _width_per_size(pdf: FPDF, text: str) -> float:
+    """Width of *text* in the current font, per unit of font size."""
+    return pdf.get_string_width(text) / pdf.font_size \
+        * 100 / pdf.font_stretching
+
+
+def _placed_words(pdf: FPDF, ocr: dict) -> Iterator[tuple]:
+    """(text, left, top, right, bottom) of each word, in image pixels."""
+    if not ocr.get("words"):
+        for block in ocr.get("blocks") or []:
+            yield from _wrapped_block(pdf, block)
+        return
+    for _, group in groupby(ocr["words"], key=lambda w: w["line"]):
+        line = list(group)
+        boxes = np.array([w["bbox"] for w in line], dtype=float)
+        tops, bottoms = boxes[:, 1], boxes[:, 3]
+        if len(line) > 2:
+            # One smooth (perhaps sloping) band for the line. A word's own box
+            # is lower without tall letters, and viewers take uneven
+            # neighbours for separate lines, which breaks phrase searches.
+            x = boxes[:, [0, 2]].mean(axis=1)
+            height = np.median(bottoms - tops)
+            slope, middle = np.polyfit(x, (tops + bottoms) / 2, 1)
+            centre = slope * x + middle
+            tops, bottoms = centre - height / 2, centre + height / 2
+        for word, box, top, bottom in zip(line, boxes, tops, bottoms):
+            yield word["text"], box[0], top, box[2], bottom
+
+
+def _wrapped_block(pdf: FPDF, block: dict) -> Iterator[tuple]:
+    """Words of a paragraph known only by its outer box (Docling), placed by
+    filling the box with evenly wrapped lines."""
+    words = block["text"].split()
+    x0, y0, x1, y1 = block["bbox"]
+    if not words or x1 <= x0 or y1 <= y0:
+        return
+    space = _width_per_size(pdf, " ")
+    widths = []
+    for word in words:
+        try:
+            widths.append(_width_per_size(pdf, word))
+        except FPDFUnicodeEncodingException:
+            widths.append(0.5 * len(word))
+    total = sum(widths) + space * (len(words) - 1)
+    # n lines of size s fill the box when n * s * 1.2 = height, n * width = s * total
+    n = max(1, round((total * (y1 - y0) / (1.2 * (x1 - x0))) ** 0.5))
+    pitch = (y1 - y0) / n
+    size = min(pitch / 1.2, n * (x1 - x0) / total)
+
+    def wrap(size):
+        x, row, places = 0.0, 0, []
+        for width in widths:
+            if x and x + width * size > x1 - x0:
+                x, row = 0.0, row + 1
+            places.append((x, row))
+            x += (width + space) * size
+        return places
+
+    places = wrap(size)
+    while places[-1][1] >= n:       # ragged line ends need a little more room
+        size *= 0.95
+        places = wrap(size)
+    for word, width, (x, row) in zip(words, widths, places):
+        top = y0 + row * pitch
+        yield (word, x0 + x, top, min(x0 + x + width * size, x1),
+               top + size * (_ASCENT + _DESCENT))

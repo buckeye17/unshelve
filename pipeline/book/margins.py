@@ -290,8 +290,7 @@ def renormalize_page(input_dir: str | Path, filename: str, pad_px: list[int],
     if tool and entry.get("params"):
         current = tool["apply"](current, {"params": entry["params"]})
 
-    cache.save_image(cache.processed_path(filename), current)
-    cache.save_thumbnail(filename, current)
+    cache.save_processed(filename, current)
     cache.save_transforms(filename, all_tf)
     # Per-stage cache images from an earlier manual edit are stale now
     for stage in ("margin", "scale", "binarize"):

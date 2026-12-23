@@ -1,0 +1,596 @@
+"""Text recognition: running it, keeping it in step with the page image, and
+exporting it. The engine is faked except in the one live EasyOCR test."""
+from __future__ import annotations
+
+import json
+import re
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from pipeline.stages.tool_spec import OcrUnavailable
+from store.cache import ImageCache
+
+W, H = 800, 1200
+
+
+def _word(text, x, y, w=None, h=30, **extra):
+    w = w or 14 * len(text)
+    return {"bbox": (x, y, x + w, y + h), "text": text, **extra}
+
+
+def _line(text, x, y, gap=12, h=30):
+    out = []
+    for token in text.split():
+        out.append(_word(token, x, y, h=h))
+        x = out[-1]["bbox"][2] + gap
+    return out
+
+
+def _ocr(text="Kept for Jesus", **extra) -> dict:
+    from pipeline.stages.ocr.text_layout import layout_text
+    full, blocks, words = layout_text(_line(text, 100, 200))
+    return {"tool": "easyocr_tool", "params": {"lang": "en", "paragraph": True},
+            "full_text": full, "blocks": blocks, "words": words,
+            "structured_markup": None, "language_detected": "en",
+            "confidence": 0.9, **extra}
+
+
+@pytest.fixture
+def book(tmp_path) -> dict:
+    """A three-page project whose pages are processed but not read."""
+    from callbacks.project_callbacks import _new_project
+    d = tmp_path / "My Book"
+    d.mkdir()
+    for i in range(3):
+        Image.new("RGB", (W, H), "white").save(d / f"p{i}.png")
+    project = _new_project(str(d), sorted(d.glob("*.png"))).to_dict()
+    cache = ImageCache(d / ".unshelve")
+    for page in project["pages"]:
+        cache.save_processed(page["filename"],
+                             np.full((H, W, 3), 255, np.uint8))
+    return project
+
+
+def _cache(project) -> ImageCache:
+    return ImageCache(Path(project["input_dir"]) / ".unshelve")
+
+
+def _turn_on(project, tool="easyocr_tool"):
+    cfg = next(c for c in project["stage_configs"] if c["stage"] == "ocr")
+    cfg.update(enabled=True, tool_name=tool)
+
+
+@pytest.fixture
+def in_process(monkeypatch):
+    """Run the worker process's jobs right here, so fakes reach them."""
+    import pipeline.runner as runner
+    from concurrent.futures import Future
+
+    class Inline:
+        def submit(self, fn, *args):
+            future = Future()
+            try:
+                future.set_result(fn(*args))
+            except Exception as exc:
+                future.set_exception(exc)
+            return future
+
+    monkeypatch.setattr(runner, "_get_verify_executor", Inline)
+
+
+@pytest.fixture
+def fake_engine(monkeypatch, in_process):
+    """EasyOCR's tool with a scripted run_ocr; counts the pages it reads."""
+    from pipeline.registry import get_tool
+    calls = []
+
+    def run_ocr(image, params):
+        calls.append(params)
+        result = _ocr(f"Text of reading {len(calls)}")
+        return {k: v for k, v in result.items() if k not in ("tool", "params")}
+
+    monkeypatch.setitem(get_tool("ocr", "easyocr_tool"), "run_ocr", run_ocr)
+    return calls
+
+
+# ── Reading order ─────────────────────────────────────────────────────────────
+
+def _layout(words, **kw):
+    from pipeline.stages.ocr.text_layout import layout_text
+    return layout_text(words, **kw)
+
+
+PROSE = [
+    (100, "The first paragraph runs over the full width of page"),
+    (100, "and ends with a word broken over two lines by a hyp-"),
+    (100, "hen."),
+    (140, "The second one starts with an indent and also goes"),
+    (100, "on until the very end of the line it is printed on."),
+]
+
+
+def test_paragraphs_and_split_words():
+    words = [w for i, (x, t) in enumerate(PROSE) for w in _line(t, x, 100 + 44 * i)]
+    np.random.default_rng(0).shuffle(words)      # engines give no fixed order
+    text, blocks, ordered = _layout(words)
+    first, second = text.split("\n\n")
+    assert first.startswith("The first paragraph") and first.endswith("a hyphen.")
+    assert second.startswith("The second one") and second.endswith("printed on.")
+    assert [b["text"] for b in blocks] == [first, second]
+    assert [w["text"] for w in ordered] == " ".join(t for _, t in PROSE).split()
+    assert len({w["line"] for w in ordered}) == len(PROSE)
+
+
+def test_ungrouped_keeps_printed_lines():
+    words = [w for i, (x, t) in enumerate(PROSE) for w in _line(t, x, 100 + 44 * i)]
+    text, blocks, _ = _layout(words, paragraphs=False)
+    assert text.splitlines() == [t for _, t in PROSE]
+    assert len(blocks) == len(PROSE)
+
+
+def test_sloping_line_stays_whole():
+    words = _line("one two three four five six seven eight nine ten", 50, 100)
+    for i, w in enumerate(words):
+        x0, y0, x1, y1 = w["bbox"]
+        w["bbox"] = (x0, y0 + 6 * i, x1, y1 + 6 * i)    # falls 54 px in all
+    _, _, ordered = _layout(words)
+    assert {w["line"] for w in ordered} == {0}
+
+
+def test_closing_quote_joins_its_line():
+    line = _line("He said I never have", 50, 100, h=60)
+    x = line[-1]["bbox"][2] + 2
+    _, _, ordered = _layout(line + [_word('"', x, 96, w=15, h=26)])
+    assert [w["line"] for w in ordered] == [0] * 6
+
+
+def test_columns_read_one_after_the_other():
+    words = _line("194 General Index", 50, 40)
+    for i in range(10):
+        words += _line(f"left entry {i}, 1{i}", 50, 120 + 44 * i)
+        words += _line(f"right entry {i}, 2{i}", 450, 120 + 44 * i)
+    text, _, _ = _layout(words, paragraphs=False)
+    lines = text.splitlines()
+    assert lines[0] == "194 General Index"
+    assert [l.split()[0] for l in lines[1:]] == ["left"] * 10 + ["right"] * 10
+
+
+def test_contents_page_numbers_stay_with_their_titles():
+    words = []
+    for i in range(12):
+        words += _line(f"Chapter {i} about things", 50, 100 + 44 * i)
+        words.append(_word(str(10 * i + 7), 700, 100 + 44 * i))
+    text, _, _ = _layout(words, paragraphs=False)
+    assert text.splitlines()[3] == "Chapter 3 about things 37"
+
+
+def test_empty_page():
+    assert _layout([]) == ("", [], [])
+
+
+# ── Engines ───────────────────────────────────────────────────────────────────
+
+def test_every_ocr_tool_can_run():
+    from pipeline.registry import REGISTRY
+    assert all(callable(t.get("run_ocr")) for t in REGISTRY["ocr"])
+
+
+def test_tesseract_words_become_paragraphs(monkeypatch):
+    import pytesseract
+    from pipeline.stages.ocr.tesseract_tool import run_ocr
+    data = {"text": ["", "Hello", "wor-", "ld", "Bye"],
+            "conf": ["-1", "90", "80", "70", 96.5],
+            "block_num": [1, 1, 1, 1, 2], "par_num": [0, 1, 1, 1, 1],
+            "line_num": [0, 1, 1, 2, 1],
+            "left": [0, 10, 80, 10, 10], "top": [0, 10, 10, 50, 120],
+            "width": [500, 60, 50, 30, 40], "height": [500, 20, 20, 20, 20]}
+    monkeypatch.setattr(pytesseract, "image_to_data", lambda *a, **k: data)
+    out = run_ocr(np.zeros((9, 9, 3), np.uint8), {})
+    assert out["full_text"] == "Hello world\n\nBye"
+    assert [w["line"] for w in out["words"]] == [0, 0, 1, 2]
+    assert out["words"][0]["bbox"] == (10, 10, 70, 30)
+
+
+def test_missing_tesseract_is_an_error_not_text(monkeypatch):
+    import pytesseract
+    from pipeline.stages.ocr.tesseract_tool import run_ocr
+
+    def missing(*a, **k):
+        raise pytesseract.TesseractNotFoundError()
+    monkeypatch.setattr(pytesseract, "image_to_data", missing)
+    with pytest.raises(OcrUnavailable, match="not installed.*EasyOCR"):
+        run_ocr(np.zeros((9, 9, 3), np.uint8), {})
+
+
+def test_unused_tesseract_default_moves_to_easyocr():
+    from callbacks.project_callbacks import _merge_missing_stages
+    from store.project import Project, StageConfig
+    for enabled, expected in ((False, "easyocr_tool"), (True, "tesseract_tool")):
+        project = Project(stage_configs=[StageConfig(
+            stage="ocr", tool_name="tesseract_tool", enabled=enabled)])
+        _merge_missing_stages(project)
+        assert project.stage_configs[-1].tool_name == expected
+
+
+# ── Running it ────────────────────────────────────────────────────────────────
+
+def _recognise(project, **kw):
+    from pipeline.runner import recognise_text
+    return recognise_text(project["input_dir"], project["pages"],
+                          project["stage_configs"], **kw)
+
+
+def test_nothing_runs_while_the_stage_is_off(book, fake_engine):
+    assert _recognise(book) is None
+    assert fake_engine == []
+
+
+def test_reads_each_page_once(book, fake_engine):
+    _turn_on(book)
+    book["pages"][1]["is_blank"] = True
+    progress = []
+    assert _recognise(book, progress=lambda *a: progress.append(a)) is None
+    assert progress == [(0, 2), (1, 2), (2, 2)]
+    cache = _cache(book)
+    assert cache.load_ocr("p0.png")["full_text"] == "Text of reading 1"
+    assert cache.load_ocr("p1.png") is None
+
+    _recognise(book)
+    assert len(fake_engine) == 2                      # nothing new to read
+    cfg = next(c for c in book["stage_configs"] if c["stage"] == "ocr")
+    cfg["params"] = {"lang": "fr"}
+    _recognise(book)
+    assert [p["lang"] for p in fake_engine] == ["en", "en", "fr", "fr"]
+
+
+def test_new_image_drops_old_text(book, fake_engine):
+    _turn_on(book)
+    _recognise(book)
+    cache = _cache(book)
+    cache.save_processed("p1.png", np.zeros((H, W, 3), np.uint8))
+    assert cache.load_ocr("p1.png") is None
+    _recognise(book)
+    assert cache.load_ocr("p1.png")["full_text"] == "Text of reading 4"
+
+
+@pytest.mark.parametrize("how", ["process", "edit", "reset", "margins", "step"])
+def test_every_way_of_reprocessing_drops_old_text(book, how):
+    from pipeline.book.margins import renormalize_page
+    from pipeline.runner import (process_page, reapply_page_with_override,
+                                 reset_page)
+    d, configs = Path(book["input_dir"]), book["stage_configs"]
+    cache, name = _cache(book), "p0.png"
+    page = np.full((H, W, 3), 235, np.uint8)
+    for y in range(200, 1000, 40):
+        page[y:y + 14, 150:650] = 30
+    Image.fromarray(page).save(d / name)
+    out = process_page(page, configs, file_path=str(d / name),
+                       cache_dir=cache.cache_dir, filename=name)
+    from store.project import store_transforms
+    stored = store_transforms(out)
+    cache.save_ocr(name, _ocr("stale"))
+
+    if how == "process":
+        process_page(page, configs, file_path=str(d / name),
+                     cache_dir=cache.cache_dir, filename=name)
+    elif how == "edit":
+        reapply_page_with_override(d, name, configs, stored, "deskew", None)
+    elif how == "reset":
+        reset_page(d, name, configs)
+    elif how == "margins":
+        renormalize_page(str(d), name, [30, 30, 30, 30], configs)
+    else:
+        from callbacks.pipeline_callbacks import cb_step_through_advance
+        enabled = [c for c in configs if c.get("enabled")]
+        state = {"active": False, "completed_stage_index": -1}
+        for _ in enabled:
+            assert cache.load_ocr(name) is not None   # image not replaced yet
+            state, _ = cb_step_through_advance(
+                1, state, book, {"selected_page_index": 0})
+    assert cache.load_ocr(name) is None
+
+
+def test_failures_are_reported_and_leave_no_text(book, monkeypatch, in_process):
+    from pipeline.registry import get_tool
+    seen = []
+
+    def run_ocr(image, params):
+        seen.append(1)
+        if len(seen) == 2:
+            raise ValueError("boom")
+        return _ocr()
+    monkeypatch.setitem(get_tool("ocr", "easyocr_tool"), "run_ocr", run_ocr)
+    _turn_on(book)
+    assert _recognise(book) == "Text recognition failed on 1 page(s): boom"
+    cache = _cache(book)
+    assert [cache.load_ocr(f"p{i}.png") is None for i in range(3)] \
+        == [False, True, False]
+
+
+def test_unavailable_engine_stops_at_once(book, monkeypatch, in_process):
+    from pipeline.registry import get_tool
+    seen = []
+
+    def run_ocr(image, params):
+        seen.append(1)
+        raise OcrUnavailable("not here")
+    monkeypatch.setitem(get_tool("ocr", "easyocr_tool"), "run_ocr", run_ocr)
+    _turn_on(book)
+    assert _recognise(book) == "not here"
+    assert len(seen) == 1
+
+
+def test_crashed_process_is_replaced(book, monkeypatch):
+    import pipeline.runner as runner
+    from concurrent.futures.process import BrokenProcessPool
+
+    class Broken:
+        def submit(self, *a):
+            raise BrokenProcessPool("died")
+    monkeypatch.setattr(runner, "_verify_executor", Broken())
+    _turn_on(book)
+    assert "stopped unexpectedly" in _recognise(book)
+    assert runner._verify_executor is None
+
+
+def test_batch_run_reads_text_last(book, fake_engine, monkeypatch):
+    """process_all runs the OCR pass after every pass that can still change a
+    page, and only when the stage is on."""
+    import queue
+    import pipeline.runner as runner
+    order = []
+    for name in ("_normalize_margins", "_detect_blank_pages",
+                 "_verify_page_numbers"):
+        monkeypatch.setattr(runner, name,
+                            lambda *a, _n=name, **k: order.append(_n))
+    book_pages, batch = book["pages"], {**book, "pages": []}
+    for on in (False, True):
+        if on:
+            _turn_on(book)
+        q = queue.Queue()
+        runner.process_all(batch, book["stage_configs"], q,
+                           all_pages=book_pages)
+        types = [m["type"] for m in list(q.queue)]
+        assert types[-1] == "done"
+        assert ("text_progress" in types) is on
+    assert len(order) == 6 and len(fake_engine) == 3
+
+
+def test_progress_and_errors_reach_the_app(monkeypatch):
+    import queue
+    import runtime
+    from callbacks.poll_callbacks import (cb_poll_pipeline,
+                                          cb_render_progress_modal)
+    q = queue.Queue()
+    monkeypatch.setattr(runtime, "_pipeline_queue", q)
+    monkeypatch.setattr(runtime, "_pipeline_state", {
+        **runtime._pipeline_state, "running": True, "text_on": True,
+        "pending_results": [], "errors": [], "stage_done": {}})
+    q.put({"type": "text_progress", "done": 2, "total": 3})
+    snapshot = runtime.poll_pipeline()[0]
+    assert (snapshot["phase"], snapshot["text_done"]) == ("text", 2)
+    _, bars, label, _ = cb_render_progress_modal(snapshot)
+    assert label == "Reading text: 2 / 3 pages"
+    assert len(bars) == 4
+
+    q.put({"type": "text_error", "error": "Tesseract is not installed"})
+    q.put({"type": "done"})
+    status = {"running": True}
+    _, _, toast = cb_poll_pipeline(1, status, {"pages": []})
+    assert "Tesseract is not installed" in str(toast)
+
+
+# ── Exports ───────────────────────────────────────────────────────────────────
+
+TEXTS = ["Kept for Jesus", "“Never” cast out — sure", "The café & the <sower>"]
+
+
+@pytest.fixture
+def read_book(book):
+    for page, text in zip(book["pages"], TEXTS):
+        _cache(book).save_ocr(page["filename"], _ocr(text))
+    return book
+
+
+PDF = {"include_ocr_layer": True}
+
+
+def _export(kind, project, out: Path):
+    if kind == "text":
+        from exporters.text_exporter import export_text
+        return export_text(project, {}, out)
+    if kind == "epub":
+        from exporters.epub_exporter import export_epub
+        return export_epub(project, {}, out / "b.epub")
+    from exporters.pdf_exporter import export_pdf
+    return export_pdf(project, PDF, out / "b.pdf")
+
+
+def _content(kind, path) -> str:
+    if kind == "text":
+        return path.read_text(encoding="utf-8")
+    if kind == "epub":
+        import html
+        with zipfile.ZipFile(path) as z:
+            return html.unescape("".join(
+                re.sub(r"<[^>]+>", " ", z.read(n).decode("utf-8"))
+                for n in sorted(z.namelist()) if "page_" in n))
+    from pypdf import PdfReader
+    return "\n".join(p.extract_text() for p in PdfReader(path).pages)
+
+
+@pytest.mark.parametrize("kind", ["text", "epub", "pdf"])
+def test_exports_hold_the_text(kind, read_book, tmp_path):
+    path, warning = _export(kind, read_book, tmp_path)
+    assert warning is None
+    content = " ".join(_content(kind, path).split())
+    for text in TEXTS:
+        assert text in content
+
+
+@pytest.mark.parametrize("kind", ["text", "epub", "pdf"])
+def test_exports_warn_about_missing_pages(kind, read_book, tmp_path):
+    _cache(read_book).ocr_path("p1.png").unlink()
+    path, warning = _export(kind, read_book, tmp_path)
+    assert path.exists()
+    assert "1 of 3 pages have no recognised text: 2." in warning
+
+
+@pytest.mark.parametrize("kind", ["text", "epub", "pdf"])
+def test_exports_without_any_text_warn(kind, book, tmp_path):
+    old = tmp_path / "My Book.txt"
+    path, warning = _export(kind, book, tmp_path)
+    assert "Turn on the OCR stage" in warning
+    if kind == "pdf":
+        assert path.exists() and "not searchable" in warning
+    else:
+        assert path is None and not old.exists()
+    _turn_on(book)
+    assert "Turn on" not in _export(kind, book, tmp_path)[1]
+
+
+def test_epub_of_page_images_needs_no_text(book, tmp_path):
+    from exporters.epub_exporter import export_epub
+    path, warning = export_epub(
+        book, {"embed_images": "All pages as fallback"}, tmp_path / "b.epub")
+    assert path.exists() and "No page has recognised text" in warning
+
+
+def test_wordless_pages(read_book, tmp_path):
+    cache = _cache(read_book)
+    cache.save_ocr("p0.png", _ocr(""))
+    for kind in ("text", "epub", "pdf"):
+        assert _export(kind, read_book, tmp_path).warning is None
+    for i in range(3):
+        cache.save_ocr(f"p{i}.png", _ocr(""))
+    for kind in ("text", "epub", "pdf"):
+        assert "found no words" in _export(kind, read_book, tmp_path).warning
+
+
+def test_docling_markup_is_used_only_in_its_own_format():
+    from exporters.ocr_text import markup
+    page = "<!DOCTYPE html><html><head></head><body><h1>Hi</h1></body></html>"
+    ocr = {"structured_markup": page, "params": {"output_format": "html"}}
+    assert markup(ocr, "html") == "<h1>Hi</h1>"
+    assert markup(ocr, "markdown") is None
+    assert markup({"structured_markup": "# Hi",
+                   "params": {"output_format": "markdown"}}, "html") is None
+
+
+def _char_boxes(path, page=0):
+    """[(char, left, top, right, bottom)] in page fractions, with PDFium: the
+    engine behind Chrome's PDF viewer."""
+    import pypdfium2 as pdfium
+    doc = pdfium.PdfDocument(path)
+    p = doc[page]
+    w, h = p.get_size()
+    text = p.get_textpage()
+    out = []
+    for i in range(text.count_chars()):
+        l, b, r, t = text.get_charbox(i, loose=True)
+        out.append((text.get_text_range(i, 1), l / w, 1 - t / h, r / w, 1 - b / h))
+    return out
+
+
+def test_pdf_text_is_invisible_and_on_its_words(read_book, tmp_path):
+    from pypdf import PdfReader
+    path = _export("pdf", read_book, tmp_path).path
+    stream = PdfReader(path).pages[0].get_contents().get_data().decode("latin-1")
+    shown = re.findall(r"BT[^\n]*?Tj ET", stream)
+    assert len(shown) == 3 and all("3 Tr" in s for s in shown)
+
+    # The page is fitted to A4 (210 x 297 mm) inside 10 mm margins
+    fit_w = min(190, 277 * W / H)
+    left, top = (210 - fit_w) / 2, (297 - fit_w * H / W) / 2
+    chars = _char_boxes(path)
+    text = "".join(c[0] for c in chars)
+    assert "Kept for Jesus" in text
+    for word in _cache(read_book).load_ocr("p0.png")["words"]:
+        start = text.index(word["text"])
+        boxes = chars[start:start + len(word["text"])]
+        got = (min(b[1] for b in boxes) * 210, min(b[2] for b in boxes) * 297,
+               max(b[3] for b in boxes) * 210, max(b[4] for b in boxes) * 297)
+        scale = fit_w / W
+        x0, y0, x1, y1 = word["bbox"]
+        want = (left + x0 * scale, top + y0 * scale,
+                left + x1 * scale, top + y1 * scale)
+        assert got == pytest.approx(want, abs=0.6)    # mm
+
+
+def test_pdf_places_blocks_without_word_boxes(read_book, tmp_path):
+    long = "The point of this parable is that the kingdom of God is coming " * 4
+    _cache(read_book).save_ocr("p0.png", {
+        **_ocr(), "words": None, "full_text": long,
+        "blocks": [{"bbox": [100, 300, 700, 500], "text": long.strip(),
+                    "block_type": "paragraph", "reading_order": 0}]})
+    path = _export("pdf", read_book, tmp_path).path
+    chars = [c for c in _char_boxes(path) if c[0].strip()]
+    assert len({round(c[2], 3) for c in chars}) > 2          # several lines
+    fit_w = min(190, 277 * W / H)
+    left, top = (210 - fit_w) / 2, (297 - fit_w * H / W) / 2
+    assert min(c[1] for c in chars) * 210 >= left + 100 * fit_w / W - 1
+    assert max(c[3] for c in chars) * 210 <= left + 700 * fit_w / W + 1
+    assert max(c[4] for c in chars) * 297 <= top + 500 * fit_w / W + 1
+
+
+def test_pdf_reports_letters_it_cannot_write(read_book, tmp_path):
+    _cache(read_book).save_ocr("p0.png", _ocr("Hello 漢字"))
+    path, warning = _export("pdf", read_book, tmp_path)
+    assert "1 word(s) in other alphabets" in warning
+    assert "Hello" in _content("pdf", path)
+
+
+def test_export_reads_pages_that_have_no_text(book, fake_engine, tmp_path):
+    from callbacks.export_callbacks import _with_text
+    from exporters.text_exporter import export_text
+    _turn_on(book)
+    result = _with_text(book, lambda: export_text(book, {}, tmp_path))
+    assert result.warning is None and len(fake_engine) == 3
+    assert "Text of reading 3" in result.path.read_text(encoding="utf-8")
+
+
+def test_export_window_shows_the_warning(monkeypatch):
+    import runtime
+    from callbacks.poll_callbacks import cb_poll_export
+    status = {"running": True, "format": "text"}
+
+    def poll(**result):
+        monkeypatch.setattr(runtime, "_export_result", {
+            "done": True, "output_path": None, "error": None,
+            "warning": None, "progress": None, **result})
+        return cb_poll_export(1, status)[2]
+
+    assert poll(done=False, progress="Reading text: 1 / 9 pages").children \
+        == "Reading text: 1 / 9 pages"
+    shown = poll(warning="No page has recognised text.")
+    assert "Nothing exported. No page" in shown.children
+    assert "warning" in shown.style["color"]
+    shown = poll(output_path="b.txt")
+    assert shown.children == "✓ Exported to b.txt"
+    assert "success" in shown.style["color"]
+
+
+# ── Live ──────────────────────────────────────────────────────────────────────
+
+def test_live_easyocr_through_the_worker_process(book, tmp_path):
+    """The real reader, in the real worker process, into all three exports."""
+    image = Image.new("RGB", (1200, 700), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=48)
+    lines = ["Jesus speaks to both kinds of", "people today and he gives rest"]
+    for i, line in enumerate(lines):
+        draw.text((100, 200 + 80 * i), line, fill="black", font=font)
+    book["pages"] = book["pages"][:1]
+    _cache(book).save_processed("p0.png", np.array(image))
+    _turn_on(book)
+    assert _recognise(book) is None
+    for kind in ("text", "epub", "pdf"):
+        path, warning = _export(kind, book, tmp_path)
+        assert warning is None
+        content = " ".join(_content(kind, path).split())
+        assert "speaks to both kinds" in content
+        assert "people today and he gives rest" in content

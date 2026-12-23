@@ -110,6 +110,13 @@ class ImageCache:
         thumb.save(p, format="JPEG", quality=70, optimize=True)
         return p
 
+    def save_processed(self, filename: str, image: np.ndarray) -> None:
+        """Save a page's finished image and thumbnail. The text read from the
+        image it replaces goes first, so it can never outlive it."""
+        self.ocr_path(filename).unlink(missing_ok=True)
+        self.save_image(self.processed_path(filename), image)
+        self.save_thumbnail(filename, image)
+
     def save_transforms(self, filename: str, transforms: dict) -> None:
         self.transforms_path(filename).write_text(json.dumps(transforms, indent=2), encoding="utf-8")
 
@@ -120,13 +127,16 @@ class ImageCache:
         return json.loads(p.read_text(encoding="utf-8"))
 
     def save_ocr(self, filename: str, ocr_result: dict) -> None:
-        self.ocr_path(filename).write_text(json.dumps(ocr_result, indent=2), encoding="utf-8")
+        self.ocr_path(filename).write_text(json.dumps(ocr_result), encoding="utf-8")
 
     def load_ocr(self, filename: str) -> Optional[dict]:
         p = self.ocr_path(filename)
         if not p.exists():
             return None
-        return json.loads(p.read_text(encoding="utf-8"))
+        try:
+            return json.loads(p.read_text(encoding="utf-8"))
+        except ValueError:
+            return None  # cut short while writing: as good as missing
 
     def save_page_number(self, filename: str, data: dict) -> None:
         self.page_number_path(filename).write_text(json.dumps(data), encoding="utf-8")

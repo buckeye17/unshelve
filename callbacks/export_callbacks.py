@@ -34,6 +34,27 @@ def cb_export_overlay_visibility(status):
     return pdf_v, text_v, epub_v
 
 
+def _with_text(project: dict, export):
+    """Run *export* after reading any text it would miss: pages edited since
+    the last full run, or a book processed before OCR was switched on."""
+    from exporters.types import ExportResult
+    from pipeline.runner import recognise_text
+    from runtime import report_export_progress
+
+    def _progress(done, total):
+        if total:
+            report_export_progress(f"Reading text: {done} / {total} pages")
+
+    error = recognise_text(project["input_dir"], project.get("pages", []),
+                           project.get("stage_configs", []), _progress)
+    report_export_progress("Writing the file…")
+    result: ExportResult = export()
+    if error:
+        result = result._replace(
+            warning=" ".join(filter(None, (result.warning, error))))
+    return result
+
+
 # ── Start PDF export ───────────────────────────────────────────────────────────
 
 @callback(
@@ -78,9 +99,10 @@ def cb_start_export_pdf(n_clicks, project, out_path, page_size,
     from exporters.pdf_exporter import export_pdf
 
     def _export():
-        p = Path(settings["output_path"])
-        export_pdf(project, settings, p)
-        return str(p)
+        def export():
+            return export_pdf(project, settings, Path(settings["output_path"]))
+        return _with_text(project, export) \
+            if settings["include_ocr_layer"] else export()
 
     submit_export(_export)
     return {"running": True, "format": "pdf", "output_path": None, "error": None}
@@ -112,8 +134,8 @@ def cb_start_export_text(n_clicks, project, out_dir, fmt):
     from exporters.text_exporter import export_text
 
     def _export():
-        p = export_text(project, settings, Path(settings["output_dir"]))
-        return str(p)
+        return _with_text(project, lambda: export_text(
+            project, settings, Path(settings["output_dir"])))
 
     submit_export(_export)
     return {"running": True, "format": "text", "output_path": None, "error": None}
@@ -157,9 +179,8 @@ def cb_start_export_epub(n_clicks, project, out_path, title, author,
     from exporters.epub_exporter import export_epub
 
     def _export():
-        p = Path(settings["output_path"])
-        export_epub(project, settings, p)
-        return str(p)
+        return _with_text(project, lambda: export_epub(
+            project, settings, Path(settings["output_path"])))
 
     submit_export(_export)
     return {"running": True, "format": "epub", "output_path": None, "error": None}

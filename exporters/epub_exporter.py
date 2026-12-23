@@ -1,21 +1,22 @@
 """EPUB exporter using ebooklib."""
 from __future__ import annotations
 import html as html_mod
-import io
 import uuid
 from pathlib import Path
 
-import numpy as np
+from exporters.ocr_text import markup, page_texts, text_warning
+from exporters.types import ExportResult
 
 
-def export_epub(project: dict, settings: dict, output_path: Path) -> None:
-    """Generate an EPUB from the project's OCR results."""
+def export_epub(project: dict, settings: dict, output_path: Path) -> ExportResult:
+    """Generate an EPUB from the project's OCR results. With neither text nor
+    page images to put in it, nothing is written."""
     try:
         from ebooklib import epub
     except ImportError:
         raise RuntimeError("ebooklib is not installed. Run: uv add ebooklib")
 
-    from store.cache import ImageCache, load_image
+    from store.cache import ImageCache
     from config import images_dir
 
     input_dir = Path(project["input_dir"])
@@ -27,6 +28,11 @@ def export_epub(project: dict, settings: dict, output_path: Path) -> None:
     language = settings.get("language") or "en"
     isbn = settings.get("isbn") or ""
     embed_mode = settings.get("embed_images", "None")
+
+    texts = page_texts(project, cache)
+    has_text, warning = text_warning(project, cache, texts)
+    if not has_text and embed_mode == "None":
+        return ExportResult(None, warning)
 
     book = epub.EpubBook()
     book.set_identifier(f"unshelve-{uuid.uuid4().hex[:8]}")
@@ -49,27 +55,14 @@ def export_epub(project: dict, settings: dict, output_path: Path) -> None:
         if src.exists():
             book.set_cover("cover.jpg", src.read_bytes())
 
-    # OCR tool capability
-    stage_configs = project.get("stage_configs", [])
-    ocr_cfg = next((c for c in stage_configs if c["stage"] == "ocr"), None)
-    ocr_tool = (ocr_cfg["tool_name"] if ocr_cfg else "tesseract_tool")
-    rich_capable = (ocr_tool == "docling_tool")
-
     chapters: list[epub.EpubHtml] = []
-    for page in project.get("pages", []):
-        if page.get("is_blank"):
-            continue
+    for page, ocr in texts:
         idx = page["index"] + 1
         filename = page["filename"]
 
-        ocr = cache.load_ocr(filename)
         if ocr:
-            if rich_capable and ocr.get("structured_markup"):
-                body_html = ocr["structured_markup"]
-            elif ocr.get("blocks"):
-                body_html = _blocks_to_html(ocr["blocks"])
-            else:
-                body_html = f"<p>{html_mod.escape(ocr.get('full_text', ''))}</p>"
+            body_html = markup(ocr, "html") \
+                or _blocks_to_html(ocr.get("blocks") or [])
         else:
             body_html = f"<p>[No OCR data for page {idx}]</p>"
 
@@ -77,6 +70,8 @@ def export_epub(project: dict, settings: dict, output_path: Path) -> None:
         if embed_mode == "All pages as fallback":
             img_tag = _embed_page_image(book, cache, filename, idx)
             body_html = img_tag + body_html
+        if not body_html:
+            continue    # a picture or an empty page: nothing to read
 
         ch = epub.EpubHtml(
             title=f"Page {idx}",
@@ -95,6 +90,7 @@ def export_epub(project: dict, settings: dict, output_path: Path) -> None:
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     epub.write_epub(str(output_path), book, {})
+    return ExportResult(output_path, warning)
 
 
 def _blocks_to_html(blocks: list[dict]) -> str:

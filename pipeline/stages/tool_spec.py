@@ -1,5 +1,5 @@
 """Shared TypedDicts for the pipeline tool interface."""
-from typing import TypedDict, Callable
+from typing import TypedDict, Callable, NotRequired
 import numpy as np
 
 
@@ -18,9 +18,21 @@ class TextBlock(TypedDict):
     reading_order: int
 
 
+class Word(TypedDict):
+    bbox: tuple[int, int, int, int]  # left, top, right, bottom
+    text: str
+    line: int         # words of one printed line share a number
+
+
+class OcrUnavailable(RuntimeError):
+    """The OCR engine cannot run on this computer at all, so trying the next
+    page is pointless. The message is shown to the user."""
+
+
 class OcrResult(TypedDict):
     full_text: str
     blocks: list[TextBlock] | None   # None if tool does not provide location data
+    words: list[Word] | None         # In reading order; None if not provided
     structured_markup: str | None    # Markdown or HTML (Docling only); None otherwise
     language_detected: str
     confidence: float | None
@@ -40,3 +52,6 @@ class ToolSpec(TypedDict):
     parameter_schema: list[dict]      # JSON-schema-like form descriptors
     compute: Callable[[np.ndarray, dict], ToolResult]
     apply:   Callable[[np.ndarray, ToolResult], np.ndarray]
+    # OCR stage only: reads the finished page. Raises on failure, because
+    # whatever it returns is exported as the page's text.
+    run_ocr: NotRequired[Callable[[np.ndarray, dict], OcrResult]]

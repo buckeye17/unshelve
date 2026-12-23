@@ -2,7 +2,8 @@
 from __future__ import annotations
 import numpy as np
 
-from pipeline.stages.tool_spec import ToolSpec, ToolResult, OcrResult, TextBlock
+from pipeline.stages.tool_spec import (ToolSpec, ToolResult, OcrResult,
+                                       OcrUnavailable, TextBlock)
 
 PARAMETER_SCHEMA: list[dict] = [
     {
@@ -39,71 +40,57 @@ def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
 
 
 def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
+    import tempfile
+    from pathlib import Path
+    from PIL import Image
+
+    fmt = params.get("output_format", "markdown")
     try:
-        import tempfile
-        from pathlib import Path
-        from PIL import Image
-
-        fmt = params.get("output_format", "markdown")
         converter = _load_converter()
+    except ImportError as exc:
+        raise OcrUnavailable(f"Docling is not installed ({exc}).") from exc
 
-        # Docling works from file paths; save to a temp file
-        pil = Image.fromarray(image)
-        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as fh:
-            tmp_path = Path(fh.name)
-        pil.save(tmp_path)
+    # Docling works from file paths; save to a temp file
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "page.png"
+        Image.fromarray(image).save(path)
+        doc = converter.convert(str(path)).document
 
-        result = converter.convert(str(tmp_path))
-        doc = result.document
+    structured_markup = None
+    if fmt == "markdown":
+        structured_markup = doc.export_to_markdown()
+    elif fmt == "html":
+        structured_markup = doc.export_to_html()
 
-        # Plain text
-        full_text = doc.export_to_text()
+    # Text blocks with approximate boxes where available
+    h_px, w_px = image.shape[:2]
+    blocks: list[TextBlock] = []
+    for i, item in enumerate(doc.texts):
+        text = (getattr(item, "text", "") or "").strip()
+        if not text:
+            continue
+        bbox = (0, 0, w_px, h_px)
+        if getattr(item, "prov", None):
+            # Docling's page may be scaled, and measured from the bottom
+            prov = item.prov[0]
+            size = doc.pages[prov.page_no].size
+            b = prov.bbox.to_top_left_origin(size.height)
+            sx, sy = w_px / size.width, h_px / size.height
+            bbox = (int(b.l * sx), int(b.t * sy), int(b.r * sx), int(b.b * sy))
+        block_type = {
+            "title": "heading_1",
+            "section_header": "heading_2",
+            "table": "table",
+            "caption": "figure_caption",
+        }.get(getattr(item.label, "value", str(item.label)), "paragraph")
+        blocks.append(TextBlock(bbox=bbox, text=text, block_type=block_type,
+                                reading_order=i))
 
-        # Structured markup
-        if fmt == "markdown":
-            structured_markup = doc.export_to_markdown()
-        elif fmt == "html":
-            structured_markup = doc.export_to_html()
-        else:
-            structured_markup = None
-
-        # Extract text blocks with approximate bboxes where available
-        blocks: list[TextBlock] = []
-        for i, item in enumerate(doc.texts):
-            text = item.text.strip() if hasattr(item, "text") else ""
-            if not text:
-                continue
-            bbox = (0, 0, image.shape[1], image.shape[0])
-            if hasattr(item, "prov") and item.prov:
-                prov = item.prov[0]
-                if hasattr(prov, "bbox"):
-                    b = prov.bbox
-                    bbox = (int(b.l), int(b.t), int(b.r), int(b.b))
-            label = getattr(item, "label", "paragraph")
-            block_type = {
-                "title": "heading_1",
-                "section_header": "heading_2",
-                "text": "paragraph",
-                "table": "table",
-                "figure": "figure_caption",
-            }.get(str(label).lower(), "paragraph")
-            blocks.append(TextBlock(bbox=bbox, text=text, block_type=block_type, reading_order=i))
-
-        tmp_path.unlink(missing_ok=True)
-
-        return OcrResult(
-            full_text=full_text,
-            blocks=blocks if blocks else None,
-            structured_markup=structured_markup,
-            language_detected="en",
-            confidence=None,
-        )
-    except ImportError:
-        return OcrResult(full_text="[docling not installed]", blocks=None,
-                         structured_markup=None, language_detected="en", confidence=None)
-    except Exception as exc:
-        return OcrResult(full_text=f"[Docling error: {exc}]", blocks=None,
-                         structured_markup=None, language_detected="en", confidence=None)
+    return OcrResult(
+        full_text=doc.export_to_text(), blocks=blocks or None, words=None,
+        structured_markup=structured_markup, language_detected="en",
+        confidence=None,
+    )
 
 
 TOOL: ToolSpec = {
@@ -113,4 +100,5 @@ TOOL: ToolSpec = {
     "parameter_schema": PARAMETER_SCHEMA,
     "compute": compute,
     "apply": apply,
+    "run_ocr": run_ocr,
 }

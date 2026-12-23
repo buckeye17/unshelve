@@ -1,5 +1,13 @@
 """Shared TypedDicts for exporters."""
-from typing import TypedDict, Optional
+from pathlib import Path
+from typing import NamedTuple, Optional, TypedDict
+
+
+class ExportResult(NamedTuple):
+    """What an exporter wrote (None: nothing) and what the user should know
+    is missing from it."""
+    path: Optional[Path]
+    warning: Optional[str] = None
 
 
 class ExportSettings(TypedDict, total=False):

@@ -59,7 +59,7 @@ DEFAULT_STAGE_CONFIGS = [
     {"stage": "margin",       "tool_name": "reconstruct_margins",      "params": {}, "enabled": True},
     {"stage": "scale",        "tool_name": "uniform_scale",            "params": {}, "enabled": True},
     {"stage": "binarize",     "tool_name": "auto_binarize",            "params": {}, "enabled": True},
-    {"stage": "ocr",          "tool_name": "tesseract_tool",           "params": {}, "enabled": False},
+    {"stage": "ocr",          "tool_name": "easyocr_tool",             "params": {}, "enabled": False},
 ]
 
 STAGE_DISPLAY_NAMES = {
@@ -83,7 +83,7 @@ STAGE_DESCRIPTIONS = {
     "margin":      "Rebuild clean, uniform page margins around the cropped text, preserving each page's original text placement.",
     "scale":       "Normalise all pages to a consistent physical size and DPI for uniform PDF output.",
     "binarize":    "Convert largely black-and-white pages to crisp black-on-white; pages with colour or photographs pass through unchanged.",
-    "ocr":         "Extract text and structural information. Required for text/EPUB export and the PDF text layer.",
+    "ocr":         "Read the text of the finished pages. Required for text/EPUB export and the PDF text layer.",
 }
 
 # ── Image ─────────────────────────────────────────────────────────────────────

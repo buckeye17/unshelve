@@ -24,29 +24,39 @@ def get_pipeline_queue():
 
 # ── Export background thread pool ─────────────────────────────────────────────
 _export_executor = ThreadPoolExecutor(max_workers=1)
-_export_result: dict = {}   # {"done": bool, "output_path": str|None, "error": str|None}
+# {"done": bool, "output_path", "error", "warning", "progress": str|None}
+_export_result: dict = {}
 _export_lock = threading.Lock()
 
 
 def submit_export(fn, *args, **kwargs) -> None:
-    """Submit an export function to the background thread pool."""
+    """Submit an export function, returning an exporters.types.ExportResult,
+    to the background thread pool."""
     global _export_result
     with _export_lock:
-        _export_result = {"done": False, "output_path": None, "error": None}
+        _export_result = {"done": False, "output_path": None, "error": None,
+                          "warning": None, "progress": None}
 
     def _run():
         try:
             result = fn(*args, **kwargs)
             with _export_lock:
                 _export_result["done"] = True
-                if result is not None:
-                    _export_result["output_path"] = str(result)
+                if result.path is not None:
+                    _export_result["output_path"] = str(result.path)
+                _export_result["warning"] = result.warning
         except Exception as exc:
             with _export_lock:
                 _export_result["done"] = True
                 _export_result["error"] = str(exc)
 
     _export_executor.submit(_run)
+
+
+def report_export_progress(text: str) -> None:
+    """Show *text* in the Export window while the export is still running."""
+    with _export_lock:
+        _export_result["progress"] = text
 
 
 def poll_export() -> dict:
@@ -66,6 +76,7 @@ _pipeline_state: dict = {
     "phase": "pages", "verify_done": 0, "verify_total": 0,
     "blank_done": 0, "blank_total": 0,
     "margin_done": 0, "margin_total": 0,
+    "text_on": False, "text_done": 0, "text_total": 0, "text_error": None,
     "pending_page_numbers": None,
     "pending_blank_pages": None,
     "pending_margin_pages": None,
@@ -100,6 +111,9 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
             phase="pages", verify_done=0, verify_total=0,
             blank_done=0, blank_total=0,
             margin_done=0, margin_total=0,
+            text_on=any(c["stage"] == "ocr" and c.get("enabled", True)
+                        for c in stage_configs),
+            text_done=0, text_total=0, text_error=None,
             pending_page_numbers=None,
             pending_blank_pages=None,
             pending_margin_pages=None,
@@ -192,6 +206,12 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None,
                 _pipeline_state["errors"].append(
                     f"Page-number verification failed: {msg.get('error')}"
                 )
+            elif msg_type == "text_progress":
+                _pipeline_state["phase"] = "text"
+                _pipeline_state["text_done"] = msg.get("done", 0)
+                _pipeline_state["text_total"] = msg.get("total", 0)
+            elif msg_type == "text_error":
+                _pipeline_state["text_error"] = msg.get("error")
             elif msg_type == "done":
                 _pipeline_state["running"] = False
 
@@ -220,6 +240,10 @@ def poll_pipeline() -> tuple[dict, list[dict], list[dict] | None,
             "blank_total": _pipeline_state["blank_total"],
             "margin_done": _pipeline_state["margin_done"],
             "margin_total": _pipeline_state["margin_total"],
+            "text_on": _pipeline_state["text_on"],
+            "text_done": _pipeline_state["text_done"],
+            "text_total": _pipeline_state["text_total"],
+            "text_error": _pipeline_state["text_error"],
             "stages": list(_pipeline_state["stages"]),
             "stage_done": dict(_pipeline_state["stage_done"]),
         }

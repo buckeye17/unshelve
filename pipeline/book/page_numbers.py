@@ -37,16 +37,10 @@ _ROMAN_RE = re.compile(
     r"^(m{0,3})(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$")
 _ROMAN_VALUES = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100, "d": 500, "m": 1000}
 
-_reader = None  # lazy module-level EasyOCR reader (one per process)
-
 
 def _load_reader():
-    global _reader
-    if _reader is None:
-        import easyocr
-        from config import gpu_available
-        _reader = easyocr.Reader(["en"], gpu=gpu_available(), verbose=False)
-    return _reader
+    from pipeline.stages.ocr.easyocr_tool import load_reader
+    return load_reader("en")
 
 
 # ── Numeral parsing ────────────────────────────────────────────────────────────

@@ -145,6 +145,10 @@ def cb_poll_pipeline(n_intervals, status, project):
                 f"Page order confirmed: all {confirmed} page(s) are in "
                 f"sequence with no gaps or duplicates.", "success")
 
+    if snapshot["text_error"] and not status.get("text_error"):
+        from callbacks.project_callbacks import _toast
+        toast = _toast(snapshot["text_error"], "error")
+
     prog = status.get("progress", {})
     status_changed = (
         snapshot["done"] != prog.get("done", 0)
@@ -155,6 +159,9 @@ def cb_poll_pipeline(n_intervals, status, project):
         or snapshot["verify_done"] != status.get("verify_done", 0)
         or snapshot["blank_done"] != status.get("blank_done", 0)
         or snapshot["margin_done"] != status.get("margin_done", 0)
+        or snapshot["text_done"] != status.get("text_done", 0)
+        or snapshot["text_total"] != status.get("text_total", 0)
+        or snapshot["text_error"] != status.get("text_error")
         or snapshot["stage_done"] != status.get("stage_done", {})
     )
     if not results and not status_changed and page_numbers is None \
@@ -173,6 +180,8 @@ def cb_poll_pipeline(n_intervals, status, project):
     status_patch["blank_total"] = snapshot["blank_total"]
     status_patch["margin_done"] = snapshot["margin_done"]
     status_patch["margin_total"] = snapshot["margin_total"]
+    for key in ("text_on", "text_done", "text_total", "text_error"):
+        status_patch[key] = snapshot[key]
     status_patch["stages"] = snapshot["stages"]
     status_patch["stage_done"] = snapshot["stage_done"]
     if margin_pages:
@@ -210,7 +219,7 @@ def _progress_row(name: str, pct: float, active: bool):
 )
 def cb_render_progress_modal(status):
     """Show a blocking progress modal while a batch pipeline run is active:
-    one bar per pipeline stage, plus one for the page-number verification.
+    one bar per pipeline stage, plus one for each pass over the whole book.
     Re-fires on every poll tick (cb_poll_pipeline patches the status store)
     and closes itself when running flips to False."""
     from config import STAGE_DISPLAY_NAMES
@@ -226,12 +235,15 @@ def cb_render_progress_modal(status):
     verifying = phase == "verifying"
     blanks = phase == "blanks"
     margins = phase == "margins"
+    text = phase == "text"
     v_done = ps.get("verify_done", 0)
     v_total = ps.get("verify_total", 0)
     b_done = ps.get("blank_done", 0)
     b_total = ps.get("blank_total", 0)
     m_done = ps.get("margin_done", 0)
     m_total = ps.get("margin_total", 0)
+    t_done = ps.get("text_done", 0)
+    t_total = ps.get("text_total", 0)
 
     stages = ps.get("stages") or []
     stage_done = ps.get("stage_done") or {}
@@ -248,7 +260,13 @@ def cb_render_progress_modal(status):
     v_pct = (v_done / v_total * 100) if v_total else 0
     bars.append(_progress_row("Page numbers", v_pct, active=verifying))
 
-    if verifying:
+    if ps.get("text_on"):
+        t_pct = (t_done / t_total * 100) if t_total else 0
+        bars.append(_progress_row("Text (OCR)", t_pct, active=text))
+
+    if text:
+        label = f"Reading text: {t_done} / {t_total} pages"
+    elif verifying:
         label = f"Verifying page numbers: {v_done} / {v_total} pages"
     elif blanks:
         label = f"Detecting blank pages: {b_done} / {b_total} pages"
@@ -281,7 +299,10 @@ def cb_render_status_bar(pipeline_status, project, loading, _thumb_tick):
     # Pipeline status — check _thumb_done directly so every interval tick
     # reflects the real server-side state (store-loading alone isn't enough
     # because Dash may skip re-firing when the value doesn't change).
-    if ps.get("running") and ps.get("phase") == "verifying":
+    if ps.get("running") and ps.get("phase") == "text":
+        pipeline_txt = (f"Reading text: "
+                        f"{ps.get('text_done', 0)}/{ps.get('text_total', 0)}")
+    elif ps.get("running") and ps.get("phase") == "verifying":
         pipeline_txt = (f"Verifying page numbers: "
                         f"{ps.get('verify_done', 0)}/{ps.get('verify_total', 0)}")
     elif ps.get("running") and ps.get("phase") == "blanks":
@@ -352,17 +373,27 @@ def cb_poll_export(n_intervals, status):
 
     from runtime import poll_export
     result = poll_export()
-    if not result.get("done"):
-        raise PreventUpdate
-
     fmt = (status or {}).get("format", "")
+    if not result.get("done"):
+        if not result.get("progress"):
+            raise PreventUpdate
+        msg = html.Span(result["progress"], style={"color": "var(--text)"})
+        return (no_update, *(msg if fmt == f else no_update
+                             for f in ("pdf", "text", "epub")))
+
     if result.get("error"):
         msg = f"✗ Export failed: {result['error']}"
         color = "var(--error)"
+    elif result.get("warning"):
+        out = result.get("output_path")
+        msg = "⚠ " + (f"Exported to {out}. " if out else "Nothing exported. ") \
+            + result["warning"]
+        color = "var(--warning)"
     else:
         out = result.get("output_path", "")
         msg = f"✓ Exported to {out}" if out else "✓ Export complete"
         color = "var(--success)"
+    msg = html.Span(msg, style={"color": color})
 
     new_status = {"running": False, "format": fmt,
                   "output_path": result.get("output_path"), "error": result.get("error")}
