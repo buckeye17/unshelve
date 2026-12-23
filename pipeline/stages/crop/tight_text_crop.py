@@ -182,7 +182,7 @@ _HELD_PAGE_BRIGHT_FRAC = 0.85
 # hand is a hand: the design-page guard below does not apply.
 _BED_LEVEL = 40
 _BED_MIN_FRAC = 0.5
-_BED_MIN_AREA_FRAC = 0.15              # of the scan, bed and hand together
+_BED_MIN_AREA_FRAC = 0.1               # of the scan, bed and hand together
 # A border-connected region that carries this many letter-like marks is not
 # (only) a hand: it is tinted paper or a cover's title band. It is left in
 # place, since a visible hand is a smaller loss than erased text, and the page
@@ -441,11 +441,23 @@ def covered_print_marks(gray: np.ndarray, ink: np.ndarray, mask: np.ndarray,
     return np.stack([x, y], axis=1)[keep].astype(int)
 
 
+def _off_the_border(ink: np.ndarray) -> np.ndarray:
+    """*ink* without the pieces that reach the image border. Print does not,
+    but deskew smears a scan's outermost pixels into a row of short streaks
+    there, as large as letters."""
+    _, labels = cv2.connectedComponents((ink > 0).astype(np.uint8))
+    touching = np.zeros(labels.max() + 1, bool)
+    for edge in (labels[:2], labels[-2:], labels[:, :2], labels[:, -2:]):
+        touching[np.unique(edge)] = True
+    touching[0] = False
+    return np.where(touching[labels], 0, ink).astype(ink.dtype)
+
+
 def _without_print(mask: np.ndarray, gray: np.ndarray, ink: np.ndarray,
                    ) -> tuple[np.ndarray, int]:
     """(*mask* minus its regions that carry print, letter-like marks found
     on those regions). See _COVERED_PRINT_*."""
-    marks = covered_print_marks(gray, ink, mask)
+    marks = covered_print_marks(gray, _off_the_border(ink), mask)
     if len(marks) < _COVERED_PRINT_MIN_MARKS:
         return mask, 0
     n, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=8)

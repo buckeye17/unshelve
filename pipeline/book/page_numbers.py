@@ -21,7 +21,9 @@ Several misreads in a row (footnote numbers, index entries) would fail
 their correct neighbours that way, so a side whose nearest anchors
 disagree is put to a vote over a wider window: a long run of agreeing
 pages outvotes scattered misreads. A real break in the scans is not
-outvoted, because everything beyond it agrees on another count.
+outvoted, because everything beyond it agrees on another count. A count that
+only a few pages in the whole book share has no vote, unless it is as close to
+the page's own as a missing or repeated scan would make it.
 
 Pages scanned twice are named as such (``duplicate_of``) when both copies
 carry the same number and each fits in with its own neighbours.
@@ -160,6 +162,15 @@ def detect_page_number(image: np.ndarray) -> dict | None:
 # of them must agree with a page for the vote to confirm it.
 _VOTE_WINDOW = 12
 _VOTE_MIN = 3
+# A count found on fewer pages than this in the whole book is no rival in the
+# vote: footnote numbers read on neighbouring pages agree with each other too.
+# Unless it is within _MISPLACED_RANGE of the page's own count: then it may be
+# the few pages beyond a missing or repeated scan.
+_RIVAL_MIN_PAGES = 5
+# A page whose own count is the book's (found on this many pages) needs fewer
+# supporters on a side.
+_BOOK_COUNT_PAGES = 20
+_VOTE_MIN_BOOK_COUNT = 2
 # A number may be replaced by an inferred one only when it is further than
 # this from the expected number: a misplaced or duplicated scan carries a
 # number close to its neighbours', and must stay flagged.
@@ -185,6 +196,7 @@ def validate_page_numbers(detections: list[dict | None],
     pos = list(positions) if positions is not None else list(range(n))
     numbered = [(i, d["kind"], d["number"]) for i, d in enumerate(detections)
                 if d and d.get("number") is not None]
+    book_votes = Counter((k, m - pos[i]) for i, k, m in numbered)
 
     def _nearest(i: int, kind: str | None, forward: bool, count: int = 1):
         it = numbered if forward else reversed(numbered)
@@ -208,8 +220,12 @@ def validate_page_numbers(detections: list[dict | None],
             return True
         votes = Counter(offsets)
         support = votes.pop(own, 0)
-        rival = max(votes.values(), default=0)
-        if support >= _VOTE_MIN and support > rival:
+        rival = max((v for offset, v in votes.items()
+                     if book_votes[kind, offset] >= _RIVAL_MIN_PAGES
+                     or abs(offset - own) <= _MISPLACED_RANGE), default=0)
+        needed = _VOTE_MIN_BOOK_COUNT \
+            if book_votes[kind, own] >= _BOOK_COUNT_PAGES else _VOTE_MIN
+        if support >= needed and support > rival:
             return True
         if rival <= 1 and not support:
             # Scattered numbers that agree with nothing, not even each other

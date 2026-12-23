@@ -163,6 +163,41 @@ def test_last_numbered_page_before_an_index_is_verified():
     assert statuses[5:] == ["suspect"] * 3
 
 
+def test_a_few_footnote_numbers_do_not_outvote_the_book():
+    """Middle Knowledge 302 to 306: three footnote numbers in a row, then
+    only two real page numbers up to the end."""
+    numbers = [*range(260, 291), None, 11, 12, 13, None, 296, 297]
+    statuses = _statuses(_arabic(*numbers))
+    assert statuses[:31] == ["verified"] * 31
+    assert statuses[32] == statuses[34] == "suspect"
+
+
+def test_footnote_numbers_before_page_one_do_not_flag_it():
+    """Middle Knowledge 35 and 36: 45 and 46 are the only arabic numbers in
+    the front matter, and page 1 has a footnote 2."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+    pages = [[_cand(45)], [_cand(46)], [], [], [_cand(2), _cand(1)]] \
+        + [[_cand(n)] for n in range(2, 40)]
+    res = resolve_page_numbers(pages)
+    assert [r["number"] for r in res[4:]] == list(range(1, 40))
+    assert {r["status"] for r in res[4:]} == {"verified"}
+
+
+@pytest.mark.parametrize("after", [2, 3, 4, 6])
+def test_a_missing_scan_near_the_end_is_still_reported(after):
+    """Few pages share the new count there, too few to have a vote."""
+    numbers = [*range(1, 41), *range(42, 42 + after)]
+    statuses = _statuses(_arabic(*numbers))
+    assert statuses[39] == statuses[40] == "suspect"
+
+
+@pytest.mark.parametrize("after", [2, 4])
+def test_a_page_scanned_twice_near_the_end_is_still_reported(after):
+    numbers = [*range(1, 41), *range(40, 41 + after)]
+    statuses = _statuses(_arabic(*numbers))
+    assert statuses[39] == statuses[40] == "suspect"
+
+
 def test_wider_window_still_reports_a_missing_scan():
     numbers = list(range(1, 21)) + list(range(22, 41))
     statuses = _statuses(_arabic(*numbers))

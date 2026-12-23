@@ -441,6 +441,36 @@ def test_tight_text_crop_removes_hand_when_bed_fills_half_the_scan():
     assert int(rb.max()) < 30, "hand survived into the output"
 
 
+def test_tight_text_crop_removes_a_narrow_bed_beside_two_words():
+    """Elect in the Son 233: the bed covers about a tenth of the scan, but is
+    more than half of all ink, like a cover's design."""
+    import cv2
+    from pipeline.stages.crop import tight_text_crop as crop
+    scan = np.full((1400, 1000, 3), (215, 220, 226), dtype=np.uint8)
+    for x in (*range(400, 470, 14), *range(500, 598, 14)):
+        scan[300:330, x:x + 8] = 25
+    cv2.fillPoly(scan, [np.array([[960, 0], [1000, 0], [1000, 1400],
+                                  [780, 1400]], np.int32)], (8, 8, 8))
+    gray = cv2.cvtColor(scan, cv2.COLOR_RGB2GRAY)
+    _, removed, _ = crop._removal_mask(scan, gray, crop._ink_mask(gray))
+    assert removed is not None and removed[gray < 20].mean() > 0.99
+    result, _ = _tight(scan)
+    _assert_box(result["params"]["crop_box"], [400, 300, 592, 330],
+                "bed in the crop")
+
+
+def test_streaks_along_the_scan_edge_are_not_print():
+    """Elect in the Son 32: deskew smears the scan's last row downwards."""
+    page, body = make_held_page()
+    page[1370:, 100:900] = 90                    # bed below the page
+    for x in range(200, 480, 14):
+        page[1382:, x:x + 8] = 15
+        page[1382:, x + 8:x + 14] = 150
+    result, _ = _tight(page)
+    _assert_box(result["params"]["crop_box"], body, "text cut")
+    assert result["confidence"] > 0.9
+
+
 def _held_scan(page: np.ndarray, hand_rows=(600, 900)) -> np.ndarray:
     """*page* at the right of a scan otherwise filled by bed and a hand."""
     scan = np.full((1400, 2000, 3), 6, dtype=np.uint8)

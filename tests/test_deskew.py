@@ -70,3 +70,32 @@ def test_straight_page_measures_near_zero_skew(tool_name):
     params = {"min_line_length_ratio": 10} if "hough" in tool_name or tool_name == "dl_deskew" else {}
     detected = tool["compute"](straight, params)["params"]["skew_angle_degrees"]
     assert abs(detected) < 0.5, f"{tool_name}: phantom skew {detected}° on a straight page"
+
+
+@pytest.mark.parametrize("tool_name", TOOLS)
+def test_white_rim_of_a_scan_does_not_hide_the_scanner_bed(tool_name):
+    """Liberating Romans 205, 229 and 231: the scan's last rows are pure
+    white. Repeated into the corners, they put a white strip between the bed
+    and the edge, where the crop looks for it."""
+    from pipeline.registry import get_tool
+
+    scan = np.full((1400, 1000, 3), 235, np.uint8)
+    for y in range(200, 1200, 30):
+        for x in range(200, 800, 14):
+            if (x // 14) % 7:
+                scan[y:y + 14, x:x + 8] = 25
+    scan[1370:] = 15                             # scanner bed
+    scan[1398:] = 255                            # the white rim
+    out = get_tool("deskew", tool_name)["apply"](
+        scan, {"params": {"skew_angle_degrees": 1.5}})
+    assert (out[-1] < 40).mean() > 0.9, "white strip along the bottom"
+
+    crop = get_tool("crop", "tight_text_crop")
+    result = crop["compute"](out, {})
+    assert result["params"]["crop_box"][3] < 1260, "bed is still in the crop"
+
+
+def test_a_page_that_is_straight_is_returned_unchanged():
+    from pipeline.stages.deskew import rotate_expanded
+    page = make_text_page()
+    assert rotate_expanded(page, 0.02) is page

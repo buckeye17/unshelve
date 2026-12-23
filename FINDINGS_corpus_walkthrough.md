@@ -8,7 +8,7 @@ samples and the scripts below. The manual controls, saving, reopening and export
 were tried on *Kept for Jesus* and two small test books.
 
 **Status (2026-12-23):** all eleven items are fixed, apart from the leftovers named in their
-notes; "Ideas for the leftovers" says how to fix those. Each item starts with a "Fixed" note saying what was checked and what is left; the
+notes; "Ideas for the leftovers" says which of those are fixed since. Each item starts with a "Fixed" note saying what was checked and what is left; the
 text below the note, including its line numbers, describes the app before the fix. All nine
 books have been rerun in full with the final code: see "Results after the fixes".
 
@@ -57,6 +57,10 @@ Each numbered item can be taken on its own unless it says otherwise. Each cause 
 # A few pages next to their scans, processed on the fly. Writes nothing into the books.
 .venv\Scripts\python.exe -m tests.check_pages out.png "<book>:2,417,425"
 
+# Which pages a change to the stages up to the crop affects, compared with a processed book.
+# About a minute for 250 pages. Only reads the books.
+.venv\Scripts\python.exe -m tests.compare_crops --sheet out.png "<book>" "<book>"
+
 # Summary, covers, Review list with reasons, order breaks and contact sheets for a processed book.
 .venv\Scripts\python.exe -m tests.audit_processed_book "<book>" "<output folder>"
 ```
@@ -64,7 +68,7 @@ Each numbered item can be taken on its own unless it says otherwise. Each cause 
 In Git Bash, write paths as `C:/...`. A `/c/...` path containing an apostrophe
 (*God's Greater Glory*) is not converted and fails.
 
-`pytest tests -q` gave 178 passed before the fixes and 295 after. `check_sparse_print` measures
+`pytest tests -q` gave 178 passed before the fixes and 309 after. `check_sparse_print` measures
 the limits that tell a nearly empty page from a blank one; rerun it before changing them.
 
 ## Results after the fixes
@@ -75,7 +79,7 @@ blanks are among them. "Covered print" is as below.
 | Book | Scans | Order confirmed | Processed | In Review | Possible blanks | Covered print |
 |---|---|---|---|---|---|---|
 | Kept for Jesus | 206 | 192 | 206 | 24 | 15 | 0 |
-| Calvinism and Middle Knowledge | 312 | 294 | 312 | 23 | 11 | 0 |
+| Calvinism and Middle Knowledge | 312 | 297 | 312 | 20 | 11 | 0 |
 | Calvinism and the Problem of Evil | 322 | 308 | 322 | 12 | 5 | 0 |
 | The Book of Why | 432 | 417 | 432 | 21 | 3 | 0 |
 | Elect in the Son | 242 | 233 | 242 | 22 | 9 | 0 |
@@ -86,7 +90,8 @@ blanks are among them. "Covered print" is as below.
 
 These books were run with `process_books`, which uses the app's own pipeline; "Processed" is
 the number of finished pages on disk. The app itself was tried on a small book
-(item 8).
+(item 8). Fixes A to C under "Ideas for the leftovers" came later; only *Middle Knowledge*
+was counted again after them.
 
 ## Results before the fixes
 
@@ -318,13 +323,14 @@ data warns instead of reporting success.
 >
 > **Checked:** all nine books in full; every page listed below was looked at.
 >
+> **Later fixed:** the strip of the page's edge on *Elect in the Son* 233, the dark strip along
+> the bottom of *Liberating Romans* 205, 229 and 231, and the finger specks on 205 and 229.
+>
 > **Left:**
-> - *Elect in the Son* 233 keeps a strip of the page's edge. It shows in Review ("check crop").
 > - *The Book of Why* 6, an empty page, keeps part of a thumb, and back cover 432 a few specks
 >   beside the text. Both show in Review, though only for their missing page number.
-> - *Liberating Romans* 116, 118, 122, 130, 160, 174, 205 and 229 keep a finger speck in the
->   margin, and 205, 229 and 231 a dark strip along the bottom edge. No text is touched, and
->   they are **not** in Review.
+> - *Liberating Romans* 116, 118, 122, 130, 160 and 174 keep a finger speck in the margin. No
+>   text is touched, and they are **not** in Review.
 >
 > See "Ideas for the leftovers".
 
@@ -436,13 +442,15 @@ open book and any run in progress, and reopening restores blank flags.
 > full number, and single misreads inside a run that is otherwise complete are bridged. A page
 > scanned twice is named as "duplicate scan" on both copies.
 >
-> **Checked** on all nine books: order is confirmed on 2,390 of 2,519 scans, up from 1,608. All
+> **Checked** on all nine books: order is confirmed on 2,393 of 2,519 scans, up from 1,608. All
 > the correct pages listed below are confirmed, and *The Book of Why* 254 to 257 are reported as
 > duplicates. What is left in Review is mostly front matter without printed numbers.
 >
-> **Left:** a correct page can still be flagged where the numbers around it are misread.
-> *Middle Knowledge* 302 is one: the three numbers read after it (11, 12, 13) are footnote
-> numbers that count up like pages. Scan 36 is another. See "Ideas for the leftovers".
+> **Later fixed:** *Middle Knowledge* 35, 36 and 302, correct pages flagged because of footnote
+> numbers near them. See "Ideas for the leftovers", B.
+>
+> **Left:** a footnote number between two others that count up like pages is itself confirmed:
+> *Middle Knowledge* 305, printed page 271, is taken for page 12 and isn't flagged.
 
 **Seen.** Flagged pages whose number was read correctly:
 
@@ -537,69 +545,83 @@ All **Seen**:
 
 ## Ideas for the leftovers
 
-None of this is in the app yet. **Tried** means a throwaway copy of the code was run on the
-pages named; **Idea** means it wasn't. The causes were measured on the pages themselves.
-The order is the suggested order of work: A to C are small changes with a tried fix.
+A to C are in the app; D to F are not. **Tried** means a throwaway copy of the code was run
+on the pages named; **Idea** means it wasn't. The causes were measured on the pages
+themselves. The order is the suggested order of work.
 
 | | Leftover | Pages | Status |
 |---|---|---|---|
-| A | Dark strip along the bottom | *Liberating Romans* 205, 229, 231 | Tried, works |
-| B | Correct pages flagged as out of order | *Middle Knowledge* 35, 36, 302 | Tried, works |
-| C | Strip of the page's edge | *Elect in the Son* 233 | Tried, works |
+| A | Dark strip along the bottom | *Liberating Romans* 205, 229, 231 | Fixed |
+| B | Correct pages flagged as out of order | *Middle Knowledge* 35, 36, 302 | Fixed |
+| C | Strip of the page's edge | *Elect in the Son* 233 | Fixed |
 | D | Finger specks in the margin | *Liberating Romans* 116, 118, 122, 130, 160, 174 | Finding them tried, needs a guard |
 | E | Marks that Review doesn't mention | D, and whatever else slips through | Idea |
 | F | Thumbs in scans without colour | *The Book of Why* 6, 432 | Idea, low value |
 
 ### A. Dark strip along the bottom
 
+> **Fixed** in `rotate_expanded` (`pipeline/stages/deskew/__init__.py`), which all deskew tools
+> now share.
+
 **Cause:** the crop removes dark areas that touch the edge of the scan, and in the raw scan
 this strip does. But the last one or two pixel rows of these scans are pure white. Deskew
-fills the corners it opens up by repeating the outermost pixels, so it repeats white, and the
-strip ends up 27 to 56 pixels away from the edge.
+fills the corners it opens up by repeating the outermost pixels, so it repeated white, and the
+strip ended up 27 to 56 pixels away from the edge.
 
-**Fix:** in `apply` of `hough_deskew.py`, and of `projection_profile_deskew.py`, which fills
-the same way, overwrite the outer 4 pixels with their inner neighbours before rotating.
+**Now:** the outer 4 pixels are overwritten with their inner neighbours before rotating.
 
-**Tried** on the three pages: the strip is gone and all text is kept. The finger specks on
-205 and 229 go too, because the crop then finds the true edge of the text.
+**Checked** together with C by cropping all nine books again (`compare_crops`): 2,495 of 2,519
+crops are the same to the pixel. Those that changed noticeably:
 
-**Check:** this touches every page that is straightened, so rerun a whole book of each kind
-and compare the crop boxes before and after.
+| Pages | Change |
+|---|---|
+| *Liberating Romans* 205, 229, 231 | Strip gone, finger specks on 205 and 229 too, all text kept |
+| *Elect in the Son* 233 | Cropped to its two words (C) |
+| *The Book of Why* 397 | A scrap of the page's edge gone |
+| *Elect in the Son* 89, *The Book of Why* 5 | Same crop, higher confidence |
+| *Kept for Jesus* 12, 120, *Problem of Evil* 10 | Blank pages, about 15 pixels taller |
+
+**Also changed:** *Elect in the Son* 32 would have shown in Review for no reason, because deskew
+smears the scan's last row into streaks that pass for letters. Marks that touch the edge no
+longer count as print there (`_off_the_border` in `tight_text_crop.py`). No other page is
+affected.
 
 ### B. Correct pages flagged as out of order
 
-**Cause:** in `_side_ok` (`page_numbers.py`), three footnote numbers in a row (11, 12, 13 on
-scans 304 to 306) outvote the two real page numbers behind them.
+> **Fixed** in `_side_ok` (`page_numbers.py`).
 
-**Fix:** let a competing count vote only if at least 5 pages in the *whole book* share it. A
-page whose own count is shared by at least 20 pages then needs only 2 supporters on a side.
+**Cause:** three footnote numbers in a row (11, 12, 13 on scans 304 to 306) outvoted the two
+real page numbers behind them. Before scan 35, two footnote numbers (45, 46) did the same.
 
-**Tried** on the saved numbers of all nine books. Scans 35, 36 and 302 become confirmed, 35
-now with its right number (1, not 2). No other page in any book changes, and *The Book of
-Why* 254 to 257 are still flagged.
+**Now:** a competing count votes only if at least 5 pages in the whole book share it, or if it
+is within 12 of the page's own count. A page whose own count is shared by at least 20 pages
+needs only 2 supporters on a side.
 
-**Check:** the existing tests, plus a new one for a real gap near the end of a book, where few
-pages share the new count. That is the case this rule could hide.
+The second half of the first rule was not in the trial. Without it, a missing scan close to the
+end of a book would have been reported on one of its two neighbours only, because few pages
+share the new count there. A missing or repeated scan moves the count by a page or two;
+footnote numbers are usually far off.
+
+**Checked** on the saved numbers of all nine books: 35, 36 and 302 become confirmed, 35 with its
+right number (1, not 2), and no other page changes. *The Book of Why* 254 to 257 are still
+reported. New tests cover a missing and a repeated scan close to the end of a book.
 
 **Further idea:** learn where the book prints its page numbers (top or bottom) and trust
 numbers from elsewhere less. That would also catch the footnote numbers on 304 to 306
-themselves, but chapter openings often print the number in the other place.
+themselves (printed pages 270 to 272), of which 305 is wrongly confirmed as page 12. But chapter openings often print the number
+in the other place.
 
 ### C. Strip of the page's edge
 
-**Cause:** the dark bed is found, but the guard for designed pages (`_DESIGN_*` in
-`tight_text_crop.py`) then stops its removal. The page has two words on it, so the bed is 59%
-of all its ink. A bed is exempt from the guard from 15% of the scan (`_BED_MIN_AREA_FRAC`);
-this one covers 10.5%.
+> **Fixed:** `_BED_MIN_AREA_FRAC` in `tight_text_crop.py` is 0.10 (was 0.15).
 
-**Fix:** lower that limit to 0.10. Covers, which the guard was made for, are now recognised
-separately.
+**Cause:** the dark bed was found, but the guard for designed pages (`_DESIGN_*`) then stopped
+its removal. The page has two words on it, so the bed is 59% of all its ink. A bed is exempt
+from the guard from a certain share of the scan; this one covers 10.5%.
 
-**Tried** on 233: the crop box is exactly the two words.
-
-**Check:** `check_pages` without page numbers (the covers of every book), dark designed pages
-inside books, and `tests/test_crop.py`. The same limit also decides when the search for a page
-edge in colourless scans is skipped, so rerun *The Book of Why* as well.
+**Checked** as under A, and on the first and last scan of all nine books: the covers, which the
+guard was made for, keep their colour and printing. Page 233 still shows in Review ("check
+crop"), as nearly empty pages do.
 
 ### D. Finger specks in the margin
 
@@ -618,7 +640,7 @@ guard, for example that no more than about half of the patch lies inside the pag
 column.
 
 **Check:** highlighted pages first (*Justification of God* 20 to 70, *God's Greater Glory* 23,
-52, 54, 77, 99, 134, 151, *Kept for Jesus* 137, 143, 164). Do A first, as it settles two pages.
+52, 54, 77, 99, 134, 151, *Kept for Jesus* 137, 143, 164).
 
 ### E. Marks that Review doesn't mention
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import cv2
 
+from pipeline.stages.deskew import rotate_expanded
 from pipeline.stages.tool_spec import ToolSpec, ToolResult
 
 PARAMETER_SCHEMA: list[dict] = [
@@ -89,22 +90,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
 
 
 def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
-    angle = float(result["params"].get("skew_angle_degrees", 0.0))
-    if abs(angle) < 0.05:
-        return image
-    h, w = image.shape[:2]
-    center = (w / 2.0, h / 2.0)
-    M = cv2.getRotationMatrix2D(center, angle, 1.0)
-    # Expand output canvas so corners are not clipped
-    cos_a = abs(M[0, 0])
-    sin_a = abs(M[0, 1])
-    new_w = int(h * sin_a + w * cos_a)
-    new_h = int(h * cos_a + w * sin_a)
-    M[0, 2] += (new_w - w) / 2
-    M[1, 2] += (new_h - h) / 2
-    return cv2.warpAffine(image, M, (new_w, new_h),
-                          flags=cv2.INTER_LINEAR,
-                          borderMode=cv2.BORDER_REPLICATE)
+    return rotate_expanded(
+        image, float(result["params"].get("skew_angle_degrees", 0.0)))
 
 
 TOOL: ToolSpec = {
