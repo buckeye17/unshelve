@@ -25,6 +25,11 @@ outvoted, because everything beyond it agrees on another count. A count that
 only a few pages in the whole book share has no vote, unless it is as close to
 the page's own as a missing or repeated scan would make it.
 
+Most books print their page numbers in one place, at the top or at the bottom.
+A number from the other place (a footnote number at the foot of a page) is
+ignored unless it is close to the book's count, as on a chapter opening that
+has its page number at the bottom.
+
 Pages scanned twice are named as such (``duplicate_of``) when both copies
 carry the same number and each fits in with its own neighbours.
 Arabic and roman numerals form independent sequences (front matter
@@ -183,6 +188,10 @@ _LOST_DIGIT_SUPPORT = 8
 # another page must be to back each copy's number.
 _DUPLICATE_RANGE = 12
 _DUPLICATE_SUPPORT = 3
+# A book has a usual place for its page numbers when this share of the numbers
+# that follow its count is found there.
+_USUAL_PLACE_SHARE = 0.8
+
 
 def validate_page_numbers(detections: list[dict | None],
                           positions: list[int] | None = None) -> list[dict]:
@@ -279,7 +288,8 @@ def resolve_page_numbers(candidates: list[list[dict]],
     duplicated scan breaks that arithmetic, so it cannot be dropped away).
     Pages with no fitting alternate (index, TOC) stay suspect.
     """
-    candidates = _with_lost_digits(candidates, positions)
+    candidates = _without_stray_numbers(
+        _with_lost_digits(candidates, positions), positions)
     chosen: list[dict | None] = [c[0] if c else None for c in candidates]
     for _ in range(3):
         results = validate_page_numbers(chosen, positions)
@@ -327,6 +337,41 @@ def _with_lost_digits(candidates: list[list[dict]],
                          and str(expected)[1:] == str(c["number"])]
         out.append(restored[:1] + list(cands))
     return out
+
+
+def _without_stray_numbers(candidates: list[list[dict]],
+                           positions: list[int] | None) -> list[list[dict]]:
+    """*candidates* without the numbers that are neither where the book prints
+    its page numbers nor close to its count. Footnote numbers can go up by one
+    from page to page just as page numbers do, and then confirm each other."""
+    pos = positions if positions is not None else range(len(candidates))
+    places: dict[tuple, Counter] = {}
+    for i, cands in enumerate(candidates):
+        for c in cands:
+            places.setdefault((c["kind"], c["number"] - pos[i]),
+                              Counter())[c.get("source")] += 1
+
+    # Per kind: the front matter may print its roman numerals elsewhere.
+    usual, counts = {}, {}
+    for kind in ("arabic", "roman"):
+        total = sum((found for (k, _), found in places.items()
+                     if k == kind and found.total() >= _BOOK_COUNT_PAGES),
+                    Counter())
+        for place, pages in total.most_common(1):
+            if place and pages >= _USUAL_PLACE_SHARE * total.total():
+                usual[kind] = place
+                counts[kind] = [offset for (k, offset), found in places.items()
+                                if k == kind
+                                and found[place] >= _RIVAL_MIN_PAGES]
+
+    def keep(i: int, c: dict) -> bool:
+        kind = c["kind"]
+        return kind not in usual or c.get("source") in (None, usual[kind]) \
+            or any(abs(c["number"] - pos[i] - offset) <= _MISPLACED_RANGE
+                   for offset in counts[kind])
+
+    return [[c for c in cands if keep(i, c)]
+            for i, cands in enumerate(candidates)]
 
 
 def _infer_past_misreads(results: list[dict],

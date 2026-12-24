@@ -326,6 +326,64 @@ def test_resolve_keeps_suspect_at_book_end():
     assert res[0]["status"] == "verified"
 
 
+def _headers(*nums, kind="arabic"):
+    return [[_cand(n, kind=kind, source="header")] for n in nums]
+
+
+def test_footnote_numbers_that_count_up_like_pages_are_ignored():
+    """Middle Knowledge 303 to 307: footnotes 11, 12 and 13 at the foot of
+    three pages in a row, in a book with its page numbers at the top."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = _headers(*range(230, 269)) \
+        + [[], [_cand(11), _cand(196), _cand(10)], [_cand(12)], [_cand(13)], []] \
+        + _headers(274) + [[_cand(15)]] + _headers(276)
+    res = resolve_page_numbers(candidates)
+    assert [r["number"] for r in res] == list(range(230, 277))
+    assert {r["status"] for r in res[39:44]} == {"inferred"}
+
+
+def test_footnote_numbers_in_the_front_matter_are_ignored():
+    """Middle Knowledge 27 and 28: footnotes 45 and 46 on xxvii and xxviii."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = _headers(*range(20, 27), kind="roman") \
+        + [[_cand(45)], [_cand(46)]] + _headers(29, 30, kind="roman") \
+        + _headers(*range(1, 40))
+    res = resolve_page_numbers(candidates)
+    assert [(r["number"], r["kind"], r["status"]) for r in res[7:9]] \
+        == [(27, "roman", "inferred"), (28, "roman", "inferred")]
+
+
+def test_chapter_openings_may_print_the_number_in_the_other_place():
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = _headers(*range(1, 41))
+    candidates[19] = [_cand(20)]
+    candidates[39] = [_cand(40)]
+    assert {r["status"] for r in resolve_page_numbers(candidates)} == {"verified"}
+
+
+def test_missing_scan_before_a_chapter_opening_is_still_reported():
+    """The only page beyond the gap prints its number in the other place."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = _headers(*range(1, 41)) + [[_cand(42)]]
+    res = resolve_page_numbers(candidates)
+    assert res[40]["number"] == 42 and res[40]["status"] == "suspect"
+
+
+def test_book_without_a_usual_place_keeps_all_numbers():
+    """Too little to go by: numbers read at the top and at the bottom alike."""
+    from pipeline.book.page_numbers import resolve_page_numbers
+
+    candidates = [[_cand(n, source="header" if n % 2 else "footer")]
+                  for n in range(1, 41)] + [[_cand(n)] for n in (90, 91, 92)]
+    res = resolve_page_numbers(candidates)
+    assert {r["status"] for r in res[:38]} == {"verified"}
+    assert [r["number"] for r in res[40:]] == [90, 91, 92]
+
+
 # ── Verify worker process ──────────────────────────────────────────────────────
 
 def test_compute_page_numbers_runs_in_worker_process(tmp_path):

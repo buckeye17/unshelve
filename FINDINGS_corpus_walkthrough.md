@@ -68,7 +68,7 @@ Each numbered item can be taken on its own unless it says otherwise. Each cause 
 In Git Bash, write paths as `C:/...`. A `/c/...` path containing an apostrophe
 (*God's Greater Glory*) is not converted and fails.
 
-`pytest tests -q` gave 178 passed before the fixes and 309 after. `check_sparse_print` measures
+`pytest tests -q` gave 178 passed before the fixes and 314 after. `check_sparse_print` measures
 the limits that tell a nearly empty page from a blank one; rerun it before changing them.
 
 ## Results after the fixes
@@ -79,7 +79,7 @@ blanks are among them. "Covered print" is as below.
 | Book | Scans | Order confirmed | Processed | In Review | Possible blanks | Covered print |
 |---|---|---|---|---|---|---|
 | Kept for Jesus | 206 | 192 | 206 | 24 | 15 | 0 |
-| Calvinism and Middle Knowledge | 312 | 297 | 312 | 20 | 11 | 0 |
+| Calvinism and Middle Knowledge | 312 | 302 | 312 | 15 | 11 | 0 |
 | Calvinism and the Problem of Evil | 322 | 308 | 322 | 12 | 5 | 0 |
 | The Book of Why | 432 | 417 | 432 | 21 | 3 | 0 |
 | Elect in the Son | 242 | 233 | 242 | 22 | 9 | 0 |
@@ -442,15 +442,15 @@ open book and any run in progress, and reopening restores blank flags.
 > full number, and single misreads inside a run that is otherwise complete are bridged. A page
 > scanned twice is named as "duplicate scan" on both copies.
 >
-> **Checked** on all nine books: order is confirmed on 2,393 of 2,519 scans, up from 1,608. All
+> **Checked** on all nine books: order is confirmed on 2,398 of 2,519 scans, up from 1,608. All
 > the correct pages listed below are confirmed, and *The Book of Why* 254 to 257 are reported as
 > duplicates. What is left in Review is mostly front matter without printed numbers.
 >
 > **Later fixed:** *Middle Knowledge* 35, 36 and 302, correct pages flagged because of footnote
 > numbers near them. See "Ideas for the leftovers", B.
 >
-> **Left:** a footnote number between two others that count up like pages is itself confirmed:
-> *Middle Knowledge* 305, printed page 271, is taken for page 12 and isn't flagged.
+> *Middle Knowledge* 27 and 305, confirmed with the number of a footnote (45 and 12) instead of
+> their own (xxvii and 271). See "Footnote numbers taken for page numbers" under B.
 
 **Seen.** Flagged pages whose number was read correctly:
 
@@ -606,10 +606,29 @@ footnote numbers are usually far off.
 right number (1, not 2), and no other page changes. *The Book of Why* 254 to 257 are still
 reported. New tests cover a missing and a repeated scan close to the end of a book.
 
-**Further idea:** learn where the book prints its page numbers (top or bottom) and trust
-numbers from elsewhere less. That would also catch the footnote numbers on 304 to 306
-themselves (printed pages 270 to 272), of which 305 is wrongly confirmed as page 12. But chapter openings often print the number
-in the other place.
+#### Footnote numbers taken for page numbers
+
+> **Fixed** in `_without_stray_numbers` (`page_numbers.py`).
+
+**Cause:** on scans 304 to 306 (printed pages 270 to 272) the page number is clipped off the
+scan, and the only numbers read are those of footnotes 11, 12 and 13. They count up like pages,
+so 305 was confirmed as page 12 without being flagged. Scan 27 (xxvii) was confirmed as page 45
+in the same way.
+
+**Now:** the app learns where a book prints its page numbers. If at least 80% of the numbers that
+follow the book's count are at the top, a number from the bottom is ignored, and the other way
+round. In these nine books the share is 94% or more. Numbers within 12 of the book's count are
+kept wherever they are, so chapter openings with their number at the bottom still count, and so
+does a page next to a missing scan. Arabic and roman numbers are handled separately.
+
+**Checked** on the saved numbers of all nine books. *Middle Knowledge* 27, 28 and 303 to 307 now
+have their right numbers, worked out from the pages around them, and the book has 15 pages in
+Review instead of 20. No other book gains or loses a confirmed page. Some front matter and index
+pages there are flagged as "order unconfirmed" instead of "breaks page order" or the reverse. With
+one scan taken out or repeated, 1,626 times in all, exactly the same cases are reported as before.
+
+**Not covered:** in a book with its page numbers at the bottom, such as *Liberating Romans*,
+footnote numbers are in the usual place too.
 
 ### C. Strip of the page's edge
 
