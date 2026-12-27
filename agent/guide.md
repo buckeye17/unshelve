@@ -30,9 +30,9 @@ a tool can't do without comes first, and the rest are options:
 4. Go through the pages in Review, using `page_info` and `look`. Fix, accept or leave each one.
 5. Look over the whole book with `sheet`, 12 pages at a time, for faults nobody flagged: a cut-off
    line, a missing page number, a tilted page, a finger or part of the next page, a page that is
-   too dark or washed out. Use `look` where something seems wrong. Letters shaved off at the edge
-   can't be seen on a sheet, and nothing flags them: on pages with an unusual layout (title pages,
-   contents, tables, index) use `look` with view `before_crop` and `region` along the red frame.
+   too dark or washed out. Use `look` where something seems wrong. Print that lies wholly outside
+   the crop is not flagged: on pages with an unusual layout (title pages, contents, tables, index)
+   use `look` with view `before_crop` and check that nothing is left out beside the red frame.
 6. If you changed a crop, `process` again: the margins of other pages may follow, and it names those
    pages. Then `export` as the user asked (pdf, epub, text). It is refused while a page is in Review.
 7. Report: the files, what you changed, and what waits for the user. `journal` has the list.
@@ -42,6 +42,7 @@ a tool can't do without comes first, and the rest are options:
 | Reason | What to do |
 |---|---|
 | check crop, unusual size | Compare `look` with view `before_crop`. If print is cut off, or a hand, the scanner bed or the next page is included, set `crop_box`. If all is well, accept |
+| ink on the crop edge | Letters may be cut off. `look` with view `before_crop` and `region` along the red frame. If print goes on beyond the frame, set `crop_box`. If it is a finger, a stain or the edge of a picture, accept |
 | possible blank, uncertain blank | Look at the scan. Faint, mirrored or blurred text shows through from the other side: that is a blank page. Print of any size, even one line, is not. `mark_blank` or accept. A blank page can also be "order unconfirmed", which needs its own accept |
 | order unconfirmed | No printed number confirms the page's place. Normal for title pages, pictures and chapter openings: check that the text runs on from the page before and into the next, then accept. For a blank page, what shows through should be the page on its other side |
 | breaks page order | Look at the printed numbers of this page and its neighbours. If a number was only misread, accept. If a scan is missing or out of place, leave it for the user |

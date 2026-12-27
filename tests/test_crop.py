@@ -606,3 +606,103 @@ def test_degenerate_manual_box_is_rejected(tool_name):
         else [50, 50, 50, 50, 50, 50, 50, 50]
     processed = tool["apply"](image, result)
     assert processed.shape == image.shape
+
+
+# ── Whole letters at the crop's edge ──────────────────────────────────────────
+
+def _digits(page: np.ndarray, x: int, y: int, count: int, ink=25) -> None:
+    """*count* letter-sized marks from (x, y) on, spaced like a number."""
+    for k in range(count):
+        page[y:y + 14, x + 12 * k:x + 12 * k + 8] = ink
+
+
+def test_tight_text_crop_keeps_the_soft_edge_of_letters():
+    """The last pixels of a blurred letter are lighter than ink. They belong
+    to it, and cutting them leaves a straight edge."""
+    page, body = make_held_page()
+    left, right = body[0], body[2]
+    for y in range(200, 1200, 30):
+        for x, grey in ((left - 5, 150), (left - 2, 110),
+                        (right, 110), (right + 2, 150)):
+            page[y:y + 14, x:x + 3] = np.minimum(page[y:y + 14, x:x + 3], grey)
+    result, _ = _tight(page)
+    box = result["params"]["crop_box"]
+    assert left - 8 <= box[0] <= left - 5, box
+    assert right + 5 <= box[2] <= right + 8, box
+    assert result["params"]["cut_ink"] == 0
+
+
+def test_tight_text_crop_keeps_the_dots_above_the_first_line():
+    """Middle Knowledge xviii: the dots were too small to count as content."""
+    page, body = make_held_page()
+    for x in (300, 370, 440):
+        page[195:198, x:x + 3] = 25
+    box = _tight(page)[0]["params"]["crop_box"]
+    assert body[1] - 10 <= box[1] <= 195, box
+
+
+def test_tight_text_crop_dust_beside_the_text_does_not_move_it():
+    page, body = make_held_page()
+    page[500:504, 182:186] = 25
+    page[700:704, body[2] - 2:body[2] + 4] = 25
+    _assert_box(_tight(page)[0]["params"]["crop_box"], body, "dust in the box")
+
+
+def test_tight_text_crop_takes_in_a_number_that_it_would_cut():
+    """Problem of Evil, contents: one line ends in a number that stands apart
+    from it, and the box ran through the number."""
+    page, body = make_held_page()
+    _digits(page, body[2] + 28, 680, 3)             # beside the text
+    page[230:244, body[2] - 8:body[2] + 36] = 25    # a line that is longer
+    result, _ = _tight(page)
+    assert result["params"]["crop_box"][2] >= body[2] + 28 + 32
+    assert result["params"]["cut_ink"] == 0
+
+
+def test_tight_text_crop_keeps_a_whole_rule_but_not_a_stickers_edge():
+    page, body = make_held_page()
+    _digits(page, 450, 140, 8)
+    page[170:173, 214:880] = 40                     # below a running header
+    result, _ = _tight(page)
+    assert result["params"]["crop_box"][2] >= 880
+    # The text is centred without it
+    assert abs(result["params"]["column_x"][1] - body[2]) <= 4
+
+    page, body = make_held_page()
+    page[221:224, 650:900] = 40
+    assert _tight(page)[0]["params"]["crop_box"][2] <= body[2] + 4
+
+
+def test_ink_on_the_crop_edge_sends_the_page_to_review():
+    """What the crop cannot take in whole is reported, so that somebody looks
+    at it: here a stroke that goes on far beyond the text."""
+    import cv2
+    from pipeline.book.review import all_reasons
+    from pipeline.stages.crop import tight_text_crop as crop
+    page, body = make_held_page()
+    gray = cv2.cvtColor(page, cv2.COLOR_RGB2GRAY)
+    text = gray < 128
+    assert crop._whole_letters(gray, None, text, body, 14)[1] == 0
+    gray[600:620, body[2] - 20:body[2] + 120] = 25
+    box, cut = crop._whole_letters(gray, None, text, body, 14)
+    assert box == body and cut == 20
+
+    def reasons(cut, **crop_entry):
+        return all_reasons({"transforms": {"crop": {
+            "params": {"cut_ink": cut}, "confidence": 0.95, **crop_entry}}})
+    assert reasons(20) == ["ink on the crop edge"]
+    assert reasons(2) == [] and reasons(None) == []
+    assert reasons(20, manual_override=True) == []
+
+
+def test_grey_print_on_the_crop_edge_is_reported():
+    """Excusing Sinners 27: a part title in grey lies across the crop's edge
+    in pieces too faint for ink."""
+    import cv2
+    from pipeline.stages.crop import tight_text_crop as crop
+    page, body = make_held_page()
+    gray = cv2.cvtColor(page, cv2.COLOR_RGB2GRAY)
+    text = gray < 128
+    for x in range(300, 440, 28):
+        gray[180:206, x + 9:x + 13] = 160
+    assert crop._whole_letters(gray, None, text, body, 14)[1] >= 3

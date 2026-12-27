@@ -17,6 +17,10 @@ _BLANK_CONFIDENT = 0.9
 # (usually a cover), or a region was kept that may be a hand.
 _CROP_DOUBTFUL = 0.45
 
+# Fewest ink pixels on one side of the crop box, going on beyond it, that count
+# as print cut off (see tight_text_crop, which reports them as "cut_ink").
+_CUT_INK_PX = 3
+
 # Every page is brought onto the book's page size. One that still differs by
 # more than this did not fit on it: the crop took in a hand, the scanner bed
 # or part of the facing page.
@@ -71,7 +75,8 @@ def all_reasons(page: dict, facts: dict | None = None) -> list[str]:
     its steps failed.
 
     Crop: the crop stage was not confident, or the page came out at another
-    size than the rest of the book, and nobody set the crop by hand.
+    size than the rest of the book, and nobody set the crop by hand. Or its
+    edge runs through ink, which may be letters cut off.
 
     Blankness: a blank suggestion awaiting acceptance, or an uncertain
     blank verdict.
@@ -106,6 +111,8 @@ def all_reasons(page: dict, facts: dict | None = None) -> list[str]:
         elif size and usual and any(abs(a - b) > _SIZE_TOLERANCE * b
                                     for a, b in zip(size, usual)):
             reasons.append("unusual size")
+        if ((crop.get("params") or {}).get("cut_ink") or 0) >= _CUT_INK_PX:
+            reasons.append("ink on the crop edge")
     if not is_blank:
         conf = page.get("blank_confidence")
         if page.get("detected_blank"):

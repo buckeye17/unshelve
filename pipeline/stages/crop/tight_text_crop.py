@@ -140,6 +140,37 @@ _FURNITURE_MAX_WIDTH = 4.0          # of the median text-line height
 _FURNITURE_MAX_GAP_FRAC = 0.12      # of the scan width
 _FURNITURE_LEVEL_SLACK = 1.0        # of the median text-line height
 
+# Whole letters. The box is measured on thresholded ink, which leaves out the
+# soft edge of the letters, the dots on some i's, and what was dropped as lying
+# beside the text although the box cuts through it. A piece that crosses the
+# box and is print pulls the box out to its end. A piece is anything darker
+# than the paper around it by _EDGE_SOFT_DELTA, with ink (_EDGE_INK_DELTA) in
+# it. One that reaches further out than a line of text is high, or to the edge
+# of the scan, is a finger, a picture or the paper's edge, and the box stays
+# where it is. One without any of the text's own ink in it is dust, unless it is
+# above or below the text and as close to it as a dot is to its i, or one of
+# several of a letter's size along that side: a line in grey print.
+_EDGE_INK_DELTA = 90
+_EDGE_SOFT_DELTA = 45
+_EDGE_DOT_REACH = 0.4               # of the median text-line height
+_EDGE_DOT_SIZE = 0.3                # likewise
+_EDGE_DOT_GAP = 0.15                # likewise
+_EDGE_ROW = 4
+_EDGE_LETTER_RANGE = (0.4, 3.0)     # of the median text-line height
+_EDGE_STROKE_MIN = 0.25             # likewise: grey letters come in pieces
+_EDGE_MAX_LINE = 0.02               # of the scan height; a title is no measure
+# The page goes to Review when this many pixels of ink still lie on one side
+# of the box and go on beyond it, in pieces larger than a speck. Strokes too
+# faint for ink count when there are several (_EDGE_ROW): grey print.
+_EDGE_CUT_PX = 3
+# A printed rule (this many times longer than high, its line no thicker than a
+# hairline) with at least this share of its length inside the box is kept
+# whole. One that is short against the text must end close to it: the edge of a
+# sticker looks the same.
+_RULE_MIN_ASPECT = 15
+_RULE_MIN_INSIDE = 0.5
+_RULE_MIN_WIDTH = 0.8               # of the box
+
 # The world outside the page — the scanner bed and the hand holding the
 # book — is always connected to the scan border through non-paper pixels:
 # far darker than paper (background, crease shadows) or warmer than paper
@@ -600,6 +631,113 @@ def _trim_stray_marks(comps: list[dict], w: int, h: int,
     return kept
 
 
+def _crosses(inner: tuple, box: list[int]) -> bool:
+    """*inner* lies partly inside and partly outside *box*."""
+    l, t, r, b = inner
+    return l < box[2] and r > box[0] and t < box[3] and b > box[1] \
+        and (l < box[0] or t < box[1] or r > box[2] or b > box[3])
+
+
+def _union(box: list[int], other: tuple) -> list[int]:
+    return [min(box[0], other[0]), min(box[1], other[1]),
+            max(box[2], other[2]), max(box[3], other[3])]
+
+
+def _pieces_across_edge(gray: np.ndarray, foreign: np.ndarray | None,
+                        text: np.ndarray, box: list[int], line_h: float):
+    """(pieces, cut): the boxes of the pieces across the edge of *box* that
+    belong to its *text* (a mask), and the number of ink pixels cut on the
+    worst side. See _EDGE_*."""
+    line_h = min(line_h, _EDGE_MAX_LINE * gray.shape[0])
+    reach = max(3, int(round(line_h)))
+    dot = max(2, int(round(_EDGE_DOT_REACH * line_h)))
+    h, w = gray.shape
+    pad = reach + 2
+    x0, y0 = max(0, box[0] - pad), max(0, box[1] - pad)
+    x1, y1 = min(w, box[2] + pad), min(h, box[3] + pad)
+    part = gray[y0:y1, x0:x1]
+    # Local paper: the brightest grey nearby, at quarter resolution
+    small = cv2.resize(part, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
+    paper = cv2.resize(cv2.dilate(small, np.ones((9, 9), np.uint8)),
+                       (x1 - x0, y1 - y0)).astype(np.int16)
+    depth = paper - part
+    if foreign is not None:         # painted over, with what is next to it
+        near = cv2.dilate(foreign[y0:y1, x0:x1].astype(np.uint8), np.ones(
+            (_PAINT_DILATE_PX, _PAINT_DILATE_PX), np.uint8))
+        depth[near > 0] = 0
+    ink = depth > _EDGE_INK_DELTA
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(
+        (depth > _EDGE_SOFT_DELTA).astype(np.uint8), connectivity=8)
+    l, t, r, b = box[0] - x0, box[1] - y0, box[2] - x0, box[3] - y0
+    inked = np.zeros(len(stats), bool)
+    inked[np.unique(labels[ink])] = True
+    size = np.maximum(stats[:, 2], stats[:, 3])
+    ink &= (size > _EDGE_LETTER_RANGE[0] * line_h)[labels]
+    stroke = (size > _EDGE_STROKE_MIN * line_h) \
+        & (size < _EDGE_LETTER_RANGE[1] * line_h)
+    letter = inked & stroke & (size > _EDGE_LETTER_RANGE[0] * line_h)
+    own = np.zeros(len(stats), bool)
+    own[np.unique(labels[text[y0:y1, x0:x1]])] = True
+    pieces, cut = set(), 0
+    for along, inside, outside in (
+            ((slice(t, b), None), (0, l), (0, l - 1)),
+            ((None, slice(l, r)), (1, t), (1, t - 1)),
+            ((slice(t, b), None), (0, r - 1), (0, r)),
+            ((None, slice(l, r)), (1, b - 1), (1, b))):
+        if not 0 <= outside[1] < labels.shape[1 - outside[0]]:
+            continue                # the scan ends here
+        at = lambda line: (along[0], line[1]) if line[0] == 0 \
+            else (line[1], along[1])
+        both = (labels[at(inside)] > 0) & (labels[at(outside)] > 0)
+        here = np.unique(labels[at(outside)][both])
+        if along[0] is None and letter[here].sum() >= _EDGE_ROW:
+            own[here[letter[here]]] = True
+        pieces |= set(here.tolist())
+        cut = max(cut, int((ink[at(inside)] & ink[at(outside)]).sum()))
+        strokes = here[stroke[here]]
+        if len(strokes) >= _EDGE_ROW:
+            cut = max(cut, int((both & stroke[labels[at(outside)]]).sum()))
+    # Dots wholly above the first line
+    lower = stats[:, 1] + stats[:, 3]
+    for i in np.flatnonzero(inked & (size <= _EDGE_DOT_SIZE * line_h)
+                            & (lower <= t)
+                            & (lower >= t - _EDGE_DOT_GAP * line_h)):
+        x, bw = stats[i, 0], stats[i, 2]
+        if l <= x and x + bw <= r and text[
+                box[1]:box[1] + dot, x0 + x:x0 + x + bw].any():
+            pieces.add(int(i))
+    out = []
+    for i in pieces:
+        if not inked[i]:
+            continue
+        x, y, bw, bh = (int(v) for v in stats[i, :4])
+        whole = (x0 + x, y0 + y, x0 + x + bw, y0 + y + bh)
+        beside = max(box[0] - whole[0], whole[2] - box[2])
+        above = max(box[1] - whole[1], whole[3] - box[3])
+        if whole[0] <= 0 or whole[1] <= 0 or whole[2] >= w or whole[3] >= h:
+            continue
+        if max(beside, above) <= reach if own[i] \
+                else beside <= 0 and above <= dot:
+            out.append(whole)
+    return out, cut
+
+
+def _whole_letters(gray: np.ndarray, foreign: np.ndarray | None,
+                   text: np.ndarray, box: list[int], line_h: float,
+                   ) -> tuple[list[int], int]:
+    """(*box* grown to the end of the letters on its edge, ink pixels that are
+    still cut)."""
+    for _ in range(2):              # what was let in can cross another side
+        pieces, _ = _pieces_across_edge(gray, foreign, text, box, line_h)
+        grown = box
+        for piece in pieces:
+            grown = _union(grown, piece)
+        if grown == box:
+            break
+        box = grown
+    return box, _pieces_across_edge(gray, foreign, text, box, line_h)[1]
+
+
 def _blank_page_result(gray: np.ndarray, warnings: list[str], message: str,
                        foreign: np.ndarray | None = None) -> ToolResult:
     """Fallback for pages with no printed content: crop to the physical
@@ -706,6 +844,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         return (bh <= max_hair_h and bw >= 15 * bh) or \
                (bw <= max_hair_w and bh >= 8 * bw)
 
+    found = comps       # before anything is dropped as not being text
     solid = [c for c in comps if not _is_hairline(c)]
     if solid:
         if len(solid) < len(comps):
@@ -855,6 +994,17 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
             "No printed content found (blank page or scan artefacts); "
             "cropped to the paper.", foreign)
 
+    # Print that the box cuts through, although it was dropped above
+    for _ in range(4):
+        cut_off = [c for c in found if c not in comps
+                   and _crosses(c["box"], box)
+                   and not _is_hairline(c) and _is_print(c)]
+        if not cut_off:
+            break
+        comps = comps + cut_off
+        for c in cut_off:
+            box = _union(box, c["box"])
+
     kept_share = sum(c["area"] for c in comps) / float(total_ink_all)
     confidence = round(min(1.0, kept_share), 3)
     if area_ratio < 0.05:
@@ -867,20 +1017,46 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
             f"Kept a region at the scan border that carries about "
             f"{print_marks} letters; check for a hand or tinted paper.")
 
-    # Paper boundary around the text — the margin stage uses it to rebuild
-    # clean margins that preserve the text's placement on the physical page.
-    page_box = _detect_page_box(gray, box, warnings)
+    text_box = box
+    text = (ink > 0) & np.isin(labels, [c["id"] for c in comps])
+    box, cut = _whole_letters(gray, foreign, text, box, line_h)
 
     # Horizontal extent of the text without a page number set beside it, so
     # the margin stage can centre the text itself on every page.
     column = [c for c in comps if c not in page_numbers] or comps
-    column_x = [max(box[0], min(c["box"][0] for c in column) - margin),
-                min(box[2], max(c["box"][2] for c in column) + margin)]
+    column_x = [max(text_box[0], min(c["box"][0] for c in column) - margin),
+                min(text_box[2], max(c["box"][2] for c in column) + margin)]
+    column_x = [box[k] if x == text_box[k] else x
+                for x, k in zip(column_x, (0, 2))]
+
+    # A rule under the running header can be longer than the lines of text
+    def _is_rule(c: dict) -> bool:
+        x0, y0, x1, y1 = c["box"]
+        return x1 - x0 >= _RULE_MIN_ASPECT * (y1 - y0) \
+            and c["area"] <= max_hair_h * (x1 - x0) \
+            and min(x1, box[2]) - max(x0, box[0]) \
+            >= _RULE_MIN_INSIDE * (x1 - x0) \
+            and (x1 - x0 >= _RULE_MIN_WIDTH * (box[2] - box[0])
+                 or max(x1 - box[2], box[0] - x0) <= line_h)
+
+    rules = [c for c in found if _crosses(c["box"], box) and _is_rule(c)]
+    if rules:
+        for c in rules:
+            box = _union(box, c["box"])
+        text |= (ink > 0) & np.isin(labels, [c["id"] for c in rules])
+        box, cut = _whole_letters(gray, foreign, text, box, line_h)
+    if paperish and cut >= _EDGE_CUT_PX:
+        warnings.append(f"Ink on the edge of the crop ({cut} px): something "
+                        f"may be cut off.")
+
+    # Paper boundary around the text — the margin stage uses it to rebuild
+    # clean margins that preserve the text's placement on the physical page.
+    page_box = _detect_page_box(gray, box, warnings)
 
     return ToolResult(
         stage="crop", tool_name="tight_text_crop",
         params={"crop_box": box, "page_box": page_box, "image_size": [w, h],
-                "column_x": column_x},
+                "column_x": column_x, "cut_ink": cut if paperish else 0},
         confidence=confidence, warnings=warnings,
     )
 

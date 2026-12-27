@@ -90,14 +90,19 @@ What holds until step 3 adds issues:
 
 **The test:** on 2026-12-27 a coding agent that knew only `AGENTS.md` and the guide took the first
 16 scans of *Elect in the Son* to a searchable PDF. What it stumbled over in the tools and the
-guide is fixed. It also found three defects in the processing, which are still open:
+guide is fixed. It also found three defects in the processing. The first is fixed:
 
-- The automatic crop can shave letters at the edge without a warning: on the contents page
-  (scan 11) it cut the last digits of the page numbers, at a confidence of 0.92.
-- On the same page the margins are uneven, because the column of page numbers isn't counted as
-  part of the text (`column_x`).
+- The automatic crop shaved letters at the edge without a warning. It now takes in whole letters,
+  dots and rules, and a page whose crop still runs through ink goes to Review as "ink on the crop
+  edge". Grey print that is cut is reported, not taken in.
+
+Still open:
+
+- A column of page numbers beside the text isn't counted as part of it (`column_x`), unless the
+  crop happens to run through it. The margins of a contents page can come out uneven.
 - The printed 7 at the foot of scan 7 and the 9 at the head of scan 9 are not detected. That
   leaves the pages before them in Review as "order unconfirmed".
+- Print that lies wholly outside the crop isn't flagged.
 
 Copying a book from the library and the finished files back is up to the agent for now; the queue
 of step 7 will do it.
