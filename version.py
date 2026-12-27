@@ -9,19 +9,46 @@ from functools import lru_cache
 
 from config import BASE_DIR
 
+_PACKAGES = ("agent", "callbacks", "components", "exporters", "pipeline",
+             "store")
+
 
 def current_commit() -> str | None:
     """The commit checked out now, ending in "-dirty" when tracked files have
     uncommitted changes. None outside a git checkout."""
+    return (_git("describe", "--always", "--dirty", "--exclude", "*",
+                 "--abbrev=12") or "").strip() or None
+
+
+def commits_since(commit: str) -> list[str] | None:
+    """The commits after *commit* (as current_commit names it), newest first:
+    each one's message and the files it touches. None when the repository
+    doesn't know it."""
+    out = _git("log", "--name-only", "--date=short",
+               "--format=%x1e%h %ad %s%n%b%x1f",
+               f"{commit.removesuffix('-dirty')}..HEAD")
+    if out is None:
+        return None
+    found = []
+    for entry in out.split("\x1e")[1:]:
+        message, _, files = entry.partition("\x1f")
+        lines = [line for line in message.strip().splitlines()
+                 if not line.startswith("Co-Authored-By:")]
+        found.append("\n".join(lines).strip()
+                     + "\n  Files: " + ", ".join(files.split("\n")).strip(", "))
+    return found
+
+
+def _git(*args: str) -> str | None:
+    """Its output; None when it fails."""
     try:
         out = subprocess.run(
-            ["git", "describe", "--always", "--dirty", "--exclude", "*",
-             "--abbrev=12"],
-            cwd=BASE_DIR, capture_output=True, text=True, timeout=20,
+            ["git", *args], cwd=BASE_DIR, capture_output=True, timeout=20,
+            encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return out.stdout.strip() or None if out.returncode == 0 else None
+    return out.stdout if out.returncode == 0 else None
 
 
 @lru_cache(maxsize=1)
@@ -30,6 +57,22 @@ def loaded_commit() -> str | None:
     start (pipeline.runner), because they load the code afresh for every run
     while the web server keeps the code it was started with."""
     return current_commit()
+
+
+def source_stamp() -> int:
+    """Changes whenever a source file of unshelve does. Compared with the
+    stamp from when a process started, it says whether that process still runs
+    the code on disk."""
+    files = list(BASE_DIR.glob("*.py"))
+    for package in _PACKAGES:
+        files += (BASE_DIR / package).rglob("*.py")
+    stamps = []
+    for file in files:
+        try:
+            stamps.append((str(file), file.stat().st_mtime_ns))
+        except OSError:     # deleted just now
+            continue
+    return hash(tuple(sorted(stamps)))
 
 
 def app_version() -> str | None:

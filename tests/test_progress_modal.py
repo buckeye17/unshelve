@@ -284,7 +284,7 @@ def test_poll_pipeline_margin_phase_and_payload(fake_queue):
                     "design": design})
 
     _, results, _, _, margin_pages = runtime.poll_pipeline()
-    assert margin_pages == {"changed": 1, "design": design}
+    assert margin_pages == {"changed": 1, "pages": [0], "design": design}
     # At-least-once delivery, like the other book-pass payloads
     assert runtime.poll_pipeline()[4] == margin_pages
     # The changed page comes again as a page result, with its new values

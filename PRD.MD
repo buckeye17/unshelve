@@ -94,6 +94,9 @@ All DL models are fetched from **HuggingFace Hub** and cached in the standard HF
 ```
 unshelve/
 ├── app.py                   # Dash app entry point
+├── cli.py                   # Command line (unshelve.bat)
+├── mcp_server.py            # MCP server for coding agents
+├── agent/                   # The agents' tools, shared by both, and their guide
 ├── config.py                # App-wide constants & defaults
 ├── assets/                  # CSS, fonts, static images
 ├── components/              # Reusable Dash UI components (all functions)
@@ -107,7 +110,8 @@ unshelve/
 │   ├── editor_callbacks.py  # View mode, zoom, render editor
 │   ├── pipeline_callbacks.py# Stage config, run-page, run-all, step-through
 │   ├── poll_callbacks.py    # dcc.Interval polling for pipeline & export
-│   └── export_callbacks.py  # Export trigger, export poll
+│   ├── export_callbacks.py  # Export trigger, export poll
+│   └── watch_callbacks.py   # Changes made outside the app, outdated code
 ├── pipeline/
 │   ├── registry.py          # Tool registry — maps stage names to lists of ToolSpec dicts
 │   ├── runner.py            # Executes the full pipeline for a page or batch
@@ -144,6 +148,7 @@ unshelve/
 │   ├── text_exporter.py
 │   └── epub_exporter.py
 ├── store/
+│   ├── journal.py           # What agents changed, and why
 │   ├── project.py           # Project state Pydantic model (serialisable to JSON)
 │   └── cache.py             # On-disk thumbnail & processed-image cache
 └── tests/

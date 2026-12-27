@@ -96,6 +96,8 @@ SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tiff", ".tif", ".bmp", ".webp
 # ── Polling ───────────────────────────────────────────────────────────────────
 PIPELINE_POLL_MS = 500
 EXPORT_POLL_MS = 500
+# Looking for changes to the open book by an agent or the command line
+WATCH_MS = 3000
 
 # ── Default state dicts (used in app.py) ─────────────────────────────────────
 DEFAULT_PROJECT = {

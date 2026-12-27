@@ -1,7 +1,7 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** step 1 of the order of work is built.
+**Status:** steps 1 and 2 of the order of work are built.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -65,13 +65,42 @@ the output, as they do now.
 | `exporters/run.py` | Exports a book, reading missing text first |
 | `version.py` | The commit and app version, kept per book (`processed`) and per page (`commit`) |
 
-Two things are left for step 2:
+### Built in step 2
 
-- An open browser doesn't notice what another process changes until the page is refreshed. It
-  can't overwrite those changes, because it sends only its own.
-- The web server keeps running the code it was started with, while the page workers load the
-  code afresh for each run. After a commit to unshelve, the web app has to be restarted for the
-  passes over the whole book to use it too.
+| Module | What it does |
+|---|---|
+| `agent/commands.py` | The agent's tools, defined once: look at pages, read text, change a step, mark blanks, accept, process, export. The built-in agent of step 5 gets the same ones |
+| `agent/pictures.py` | Pictures for a model, with rulers in pixels of the full image, and sheets of 12 pages |
+| `agent/guide.md` | How to take a book to finished files, and what is left to you |
+| `cli.py`, `unshelve.bat` | The command line: `unshelve status <book>`. `unshelve --help` lists the rest |
+| `mcp_server.py`, `.mcp.json` | The MCP server. It uses changed code from the next call on |
+| `store/journal.py` | Every change an agent makes and why, in `journal.unshelve.jsonl` next to the project file |
+| `callbacks/watch_callbacks.py` | The web app shows what others change in the open book, and says when it needs a restart to use new code |
+| `AGENTS.md` | Instructions for coding agents, with the checks before a commit to unshelve |
+
+What holds until step 3 adds issues:
+
+- **Review is the list of issues.** An agent's export is refused while a page waits there. What
+  the agent can't settle, you accept or fix in the web app. The web app's own export isn't
+  restricted.
+- An agent can't accept a page that was scanned twice. For a missing scan, the guide says to leave
+  the page to you.
+- A fault that nothing flagged and the agent can't fix has no place in the web app yet. The agent
+  tells you in its report.
+
+**The test:** on 2026-12-27 a coding agent that knew only `AGENTS.md` and the guide took the first
+16 scans of *Elect in the Son* to a searchable PDF. What it stumbled over in the tools and the
+guide is fixed. It also found three defects in the processing, which are still open:
+
+- The automatic crop can shave letters at the edge without a warning: on the contents page
+  (scan 11) it cut the last digits of the page numbers, at a confidence of 0.92.
+- On the same page the margins are uneven, because the column of page numbers isn't counted as
+  part of the text (`column_x`).
+- The printed 7 at the foot of scan 7 and the 9 at the head of scan 9 are not detected. That
+  leaves the pages before them in Review as "order unconfirmed".
+
+Copying a book from the library and the finished files back is up to the agent for now; the queue
+of step 7 will do it.
 
 ## How the built-in agent works
 
@@ -183,14 +212,15 @@ report, and set limits there.
 | # | Step | Done when |
 |---|---|---|
 | 1 (built) | Shared state on disk, versions, logic out of the callbacks | The web app works as before, and nothing is lost if the browser closes before Save |
-| 2 | CLI and MCP server | A coding agent takes a sample book from scans to PDF without the web app |
+| 2 (built) | CLI and MCP server | A coding agent takes a sample book from scans to PDF without the web app |
 | 3 | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure | A sample book has its real chapters and working footnotes |
 | 5 | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
 | 6 | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 
-From step 2 on, you can already try the workflow with a coding agent.
+You can already try the workflow with a coding agent: start it in this repository and give it the
+folder of a book.
 
 ## To check when the work gets there
 

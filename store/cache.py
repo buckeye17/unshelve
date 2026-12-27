@@ -12,6 +12,8 @@ from typing import Optional
 import numpy as np
 from PIL import Image
 
+from store.files import replace_file
+
 try:
     from pillow_heif import register_heif_opener
     register_heif_opener()
@@ -99,7 +101,10 @@ class ImageCache:
     # ── Save / load ───────────────────────────────────────────────────────────
 
     def save_image(self, path: Path, image: np.ndarray) -> None:
-        _np_to_pil(image).save(path)
+        """In one step: a page counts as processed once its image exists, so
+        a run that is cut off must not leave half of one."""
+        kind = Image.registered_extensions()[path.suffix.lower()]
+        replace_file(path, lambda temp: _np_to_pil(image).save(temp, kind))
 
     def load_image(self, path: Path) -> Optional[np.ndarray]:
         if not path.exists():

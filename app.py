@@ -17,7 +17,7 @@ from config import (
     APP_TITLE, PORT, DEBUG,
     DEFAULT_PROJECT, DEFAULT_UI, DEFAULT_STEP_THROUGH,
     DEFAULT_PIPELINE_STATUS, DEFAULT_EXPORT_STATUS,
-    PIPELINE_POLL_MS, EXPORT_POLL_MS,
+    PIPELINE_POLL_MS, EXPORT_POLL_MS, WATCH_MS,
 )
 from components.page_strip  import build_page_strip_layout
 from components.editor_panel import build_editor_layout
@@ -34,6 +34,8 @@ app = Dash(
         "https://fonts.googleapis.com/css2?family=Courier+Prime:ital,wght@0,400;0,700;1,400&family=Special+Elite&display=swap"
     ],
     title=APP_TITLE,
+    # No "Updating..." in the tab each time the app looks for changes
+    update_title=None,
 )
 server = app.server  # Expose Flask server for production deployment
 
@@ -43,6 +45,7 @@ store.lock.holder_name = "the web app"
 # Which code this process runs, asked before a later commit changes the answer
 import version
 version.loaded_commit()
+STARTED_WITH = version.source_stamp()
 
 # Register the thumbnail-serving route so callbacks can use URLs instead of
 # base64 data-URIs (avoids re-reading every image file on every poll tick).
@@ -71,6 +74,8 @@ def build_status_bar() -> html.Div:
         html.Span("",   id="status-cache"),
         html.Span("|", className="status-sep"),
         html.Span("",   id="status-ocr"),
+        html.Span("",   id="status-outdated",
+                  style={"color": "var(--warning)", "marginLeft": "auto"}),
     ], className="status-bar")
 
 
@@ -116,10 +121,14 @@ app.layout = dmc.MantineProvider(
         dcc.Store(id="store-loading",         data=False,                   storage_type="memory"),
         dcc.Store(id="store-accordion",       data={"expanded": None}, storage_type="memory"),
 
+        # [book folder, how often others changed it, announce it], as last shown
+        dcc.Store(id="store-outside-changes", data=None, storage_type="memory"),
+
         # ── Polling intervals ─────────────────────────────────────────────────
         dcc.Interval(id="interval-pipeline",  interval=PIPELINE_POLL_MS, disabled=True, n_intervals=0),
         dcc.Interval(id="interval-export",    interval=EXPORT_POLL_MS,   disabled=True, n_intervals=0),
         dcc.Interval(id="interval-thumb-poll", interval=500,             disabled=True, n_intervals=0),
+        dcc.Interval(id="interval-watch",      interval=WATCH_MS,        n_intervals=0),
 
         # ── App-init trigger ──────────────────────────────────────────────────
         html.Div(id="_app-init", children="init", style={"display": "none"}),
@@ -168,6 +177,8 @@ import callbacks.pipeline_callbacks    # noqa: E402, F401
 import callbacks.poll_callbacks        # noqa: E402, F401
 import callbacks.export_callbacks      # noqa: E402, F401
 import callbacks.settings_callbacks    # noqa: E402, F401
+import callbacks.watch_callbacks       # noqa: E402, F401
+callbacks.watch_callbacks.started_with = STARTED_WITH
 
 
 # ── Update navbar path when project changes ───────────────────────────────────

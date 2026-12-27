@@ -291,10 +291,10 @@ def _set_page_result(state: dict, index: int, transforms: dict) -> None:
     state["results"].append({"page_index": index, "transforms": transforms})
 
 
-def _apply_margins(state: dict, entries: list[dict]) -> int:
+def _apply_margins(state: dict, entries: list[dict]) -> list[int]:
     """Bring the pages' values in line with what the margin pass rendered.
-    Returns how many pages it changed."""
-    changed = 0
+    Returns the places in the book of the pages it changed."""
+    changed = []
     for entry in entries:
         transforms = copy.deepcopy(state["transforms"].get(entry["index"]) or {})
         if not transforms.get("margin"):
@@ -303,8 +303,8 @@ def _apply_margins(state: dict, entries: list[dict]) -> int:
         if entry.get("scale_params") and transforms.get("scale"):
             transforms["scale"]["params"] = entry["scale_params"]
         _set_page_result(state, entry["index"], transforms)
-        changed += 1
-    return changed
+        changed.append(state["positions"].get(entry["index"], entry["index"]))
+    return sorted(changed)
 
 
 def _handle_message(state: dict, msg: dict) -> None:
@@ -338,8 +338,9 @@ def _handle_message(state: dict, msg: dict) -> None:
         _enter_phase(state, "text")
         state.update(text_done=msg.get("done", 0), text_total=msg.get("total", 0))
     elif msg_type == "margin_pages":
+        pages = _apply_margins(state, msg.get("results") or [])
         state["pending_margin_pages"] = {
-            "changed": _apply_margins(state, msg.get("results") or []),
+            "changed": len(pages), "pages": pages,
             "design": msg.get("design"),
         }
     elif msg_type == "blank_pages":

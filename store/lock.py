@@ -120,6 +120,12 @@ def acquire(input_dir, doing: str, wait: float | None = None) -> BookLock:
         time.sleep(0.05)
 
 
+def held_here(input_dir) -> bool:
+    """Whether this process is changing the book just now."""
+    with _guard:
+        return os.path.normcase(os.path.abspath(input_dir)) in _held
+
+
 @contextmanager
 def book_lock(input_dir, doing: str, wait: float | None = None):
     held = acquire(input_dir, doing, wait)

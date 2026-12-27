@@ -6,6 +6,7 @@ compares it with the other engines.
 """
 from __future__ import annotations
 import unicodedata
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,10 @@ PARAMETER_SCHEMA: list[dict] = [
 MODEL_DIR = Path.home() / ".cache" / "unshelve" / "rapidocr"
 
 _engine = None  # loaded on first use and kept
+
+
+# Every run would print it, and there is nothing to do about it
+warnings.filterwarnings("ignore", message="Using padding='same' with even")
 
 
 def _load_engine():

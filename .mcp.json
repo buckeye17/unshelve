@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "unshelve": {
+      "command": "uv",
+      "args": ["run", "python", "mcp_server.py"]
+    }
+  }
+}

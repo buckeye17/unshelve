@@ -11,6 +11,8 @@ image, and from there into the project file.
 """
 from __future__ import annotations
 
+import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -35,6 +37,7 @@ def open_book(input_dir, notices: list[str] | None = None) -> dict:
     input_dir = Path(input_dir)
     if not input_dir.is_dir():
         raise BookError(f"Folder not found: {input_dir}")
+    outside_changes(input_dir)      # count from here on
     scans = find_scans(input_dir)
     if not scans:
         raise BookError(f"No page images found in {images_dir(input_dir)}. The "
@@ -102,7 +105,41 @@ def _read(input_dir: Path, set_aside: bool = False,
 
 
 def _write(input_dir: Path, project: dict) -> None:
-    Project.from_dict(project).save(input_dir / PROJECT_FILE_NAME)
+    with _seen_guard:
+        key, count = _count_changes(input_dir)
+        Project.from_dict(project).save(input_dir / PROJECT_FILE_NAME)
+        _seen[key] = (_stamp(input_dir), count)
+
+
+# ── Changes by others ─────────────────────────────────────────────────────────
+
+# Folder -> (the project file as this process last saw or wrote it, how often
+# it had become another one in between)
+_seen: dict[str, tuple[tuple | None, int]] = {}
+_seen_guard = threading.Lock()
+
+
+def outside_changes(input_dir) -> int:
+    """How often other processes have changed the book since this one first
+    opened it. Cheap enough to ask every few seconds."""
+    with _seen_guard:
+        return _count_changes(Path(input_dir))[1]
+
+
+def _count_changes(input_dir: Path) -> tuple[str, int]:
+    key, now = os.path.normcase(os.path.abspath(input_dir)), _stamp(input_dir)
+    known, count = _seen.get(key, (now, 0))
+    count += now != known
+    _seen[key] = (now, count)
+    return key, count
+
+
+def _stamp(input_dir: Path) -> tuple | None:
+    try:
+        stat = (input_dir / PROJECT_FILE_NAME).stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_size, stat.st_ino
 
 
 def _up_to_date(input_dir: Path, project: dict | None,
@@ -255,6 +292,15 @@ def set_reviewed(input_dir, filename: str, reasons: list[str]) -> None:
 def set_stage_enabled(input_dir, stage: str, enabled: bool) -> None:
     with change(input_dir) as project:
         find_stage(project, stage)["enabled"] = enabled
+
+
+def set_stage_tool(input_dir, stage: str, tool_name: str) -> None:
+    """The tool the whole book uses for a stage. Values set by hand for the
+    whole book belonged to the earlier tool and go."""
+    with change(input_dir) as project:
+        cfg = find_stage(project, stage)
+        if cfg["tool_name"] != tool_name:
+            cfg.update(tool_name=tool_name, manual_params={})
 
 
 def set_stages(input_dir, tools: dict[str, str],

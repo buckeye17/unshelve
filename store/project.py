@@ -1,11 +1,11 @@
 """Pydantic model for the project state (mirrors project.unshelve.json)."""
 from __future__ import annotations
 import json
-import os
-import time
 from pathlib import Path
 from typing import Optional
 from pydantic import BaseModel, Field
+
+from store.files import replace_file
 
 
 class TransformEntry(BaseModel):
@@ -177,18 +177,8 @@ class Project(BaseModel):
         return cls.model_validate(data)
 
     def save(self, path: Path) -> None:
-        """Replace the file in one step: a reader, or a crash halfway, never
-        meets half a project."""
-        temp = path.with_name(path.name + ".tmp")
-        temp.write_text(self.model_dump_json(indent=2), encoding="utf-8")
-        for attempt in range(20):
-            try:
-                os.replace(temp, path)
-                return
-            except PermissionError:     # Windows: someone is reading it
-                if attempt == 19:
-                    raise
-                time.sleep(0.05)
+        replace_file(path, lambda temp: temp.write_text(
+            self.model_dump_json(indent=2), encoding="utf-8"))
 
     def to_dict(self) -> dict:
         """Return a plain dict suitable for dcc.Store serialisation."""

@@ -367,12 +367,30 @@ def _start_page_worker() -> None:
     _background_priority()
 
 
+def end_with_parent() -> None:
+    """End this worker process when the one that started it is gone. Windows
+    leaves the workers of a process that was killed (an agent's session that
+    ended, a closed console) waiting for work for ever."""
+    import multiprocessing
+    import os
+    import threading
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch() -> None:
+        parent.join()
+        os._exit(1)
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def _background_priority() -> None:
     """Pool initializer: run below normal priority. A batch keeps every core
     busy, and at equal priority the web server's answers can take so long
     that the browser gives up on them."""
     import os
     import sys
+    end_with_parent()
     try:
         if sys.platform == "win32":
             import ctypes
