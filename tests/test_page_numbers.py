@@ -384,6 +384,43 @@ def test_book_without_a_usual_place_keeps_all_numbers():
     assert [r["number"] for r in res[40:]] == [90, 91, 92]
 
 
+# ── The pages before the first number ─────────────────────────────────────────
+
+def _resolved(numbers, **kwargs):
+    from pipeline.book.page_numbers import resolve_page_numbers
+    res = resolve_page_numbers([[_cand(n)] if n else [] for n in numbers],
+                               **kwargs)
+    return [(r["number"], r["status"]) for r in res]
+
+
+def test_front_pages_are_inferred_when_the_count_starts_at_the_first_scan():
+    """Elect in the Son: the first six pages have no number, the seventh scan
+    is page 7. Nothing can be missing before it."""
+    res = _resolved([None] * 6 + [7, 8, 9])
+    assert res[:6] == [(n, "inferred") for n in range(1, 7)]
+    # The same behind a cover, which is no page
+    res = _resolved([None] * 7 + [7, 8, 9], first=1)
+    assert res[0] == (None, "unknown")
+    assert res[1:7] == [(n, "inferred") for n in range(1, 7)]
+
+
+@pytest.mark.parametrize("numbers", [
+    [None] * 5 + [7, 8, 9, 10],             # a scan is missing
+    [None] * 7 + [7, 8, 9, 10],             # one was scanned twice
+    [None] * 6 + [7, 8],                    # too few to rely on
+    [None] * 6 + [7, 8, 10, 11, 12],        # a break right after the start
+    [None, None, 2, None, None, None, 7, 8, 9, 10],     # a number that differs
+])
+def test_front_pages_stay_unconfirmed_otherwise(numbers):
+    assert _resolved(numbers)[0] == (None, "unknown")
+
+
+def test_front_pages_of_a_sample_are_not_inferred():
+    res = _resolved([None, None, 41, 61, 81],
+                    positions=[0, 20, 40, 60, 80])
+    assert res[0] == (None, "unknown")
+
+
 # ── Verify worker process ──────────────────────────────────────────────────────
 
 def test_compute_page_numbers_runs_in_worker_process(tmp_path):
@@ -432,3 +469,49 @@ def test_detect_page_number_footer_arabic():
     assert det["kind"] == "arabic"
     assert det["number"] == 214
     assert det["source"] == "footer"
+
+
+@pytest.mark.parametrize("place", ["foot", "head"])
+def test_detect_a_single_digit_at_the_edge_of_the_crop(place):
+    """Elect in the Son 7 and 9: a lone digit that touches the edge of the
+    crop, which the text detector does not see."""
+    import cv2
+    from pipeline.book.page_numbers import detect_page_number
+
+    page = np.full((2050, 1424, 3), (222, 214, 218), dtype=np.uint8)
+    font = cv2.FONT_HERSHEY_COMPLEX
+    for y in range(140, 1960, 58):
+        cv2.putText(page, "the present volume whose concern for the stewardship",
+                    (12, y), font, 1.45, (30, 30, 30), 2, cv2.LINE_AA)
+    if place == "foot":
+        cv2.putText(page, "7", (1258, 2048), font, 1.3, (30, 30, 30), 2,
+                    cv2.LINE_AA)
+    else:
+        cv2.putText(page, "PREFACE", (600, 32), font, 1.1, (30, 30, 30), 2,
+                    cv2.LINE_AA)
+        cv2.putText(page, "9", (1396, 32), font, 1.3, (30, 30, 30), 2,
+                    cv2.LINE_AA)
+    found = detect_page_number(page)
+    assert found is not None
+    assert found["number"] == {"foot": 7, "head": 9}[place]
+    assert found["source"] == {"foot": "footer", "head": "header"}[place]
+
+
+def test_only_a_mark_apart_from_the_line_is_a_lone_mark():
+    from pipeline.book.page_numbers import _lone_marks
+
+    def strip(*marks):
+        out = np.full((240, 1400), 225, dtype=np.uint8)
+        out[0:28, 0:1400:20] = 30           # a line of the text above
+        for left, right in marks:
+            out[200:228, left:right] = 30
+        return out
+
+    def found(*marks):
+        return sorted(round(l, -1) for l, *_ in
+                      _lone_marks(strip(*marks), 2000, True))
+    assert found((1250, 1266)) == [1250]
+    assert found((10, 26), (600, 900)) == [10]
+    assert found((600, 900)) == []                      # a footer, no number
+    assert found((10, 200), (212, 228)) == []           # the end of a line
+    assert found((10, 26), (600, 900), (1300, 1316)) == [10, 1300]

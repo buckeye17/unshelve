@@ -242,8 +242,9 @@ def _hydrate_page_numbers(project: dict, cache: ImageCache) -> None:
         candidates.append((data or {}).get("candidates") or [])
     if not any(candidates):
         return
+    first = next((i for i, page in enumerate(pages) if not is_cover(page)), 0)
     for page, entry in zip(pages, entries_for(
-            pages, resolve_page_numbers(candidates))):
+            pages, resolve_page_numbers(candidates, first=first))):
         page["page_number"] = store_page_number(entry)
 
 

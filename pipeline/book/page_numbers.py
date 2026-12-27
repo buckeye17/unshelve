@@ -16,6 +16,9 @@ missing or duplicated scan breaks one side of each page around it, so
 those pages come out *suspect*.  Unnumbered pages enclosed by two
 agreeing anchors get an *inferred* number; a number with no anchors
 anywhere is *unknown*, as are unnumbered pages outside agreeing anchors.
+The pages before the first number are inferred too when the count, followed
+back from there, starts with page 1 on the book's first scan: with a scan
+missing or repeated among them it would start with another number.
 
 Several misreads in a row (footnote numbers, index entries) would fail
 their correct neighbours that way, so a side whose nearest anchors
@@ -102,6 +105,77 @@ def classify_token(text: str) -> tuple[str, int] | None:
 
 _MAX_CANDIDATES = 3
 
+# The text detector often misses a single digit that stands by itself, most of
+# all at the very edge of the crop. So the outermost line of the page is also
+# searched for a mark apart from the rest, and that is read directly. Heights
+# of the line are in shares of a full page's height, which a short page's crop
+# does not have but its width tells; the others are in line heights.
+_PAGE_ASPECT = 1.5
+_LONE_HEIGHT = (0.006, 0.03)
+_LONE_MAX_WIDTH = 4.0
+_LONE_MIN_GAP = 1.5
+_LONE_MIN_CONFIDENCE = 0.6
+# Dust and bits of a picture read as a single letter. As a page number these
+# would be 100, 500 and 1000.
+_LONE_NEVER = {"c", "d", "m"}
+
+
+def _lone_marks(strip: np.ndarray, page_h: int, from_bottom: bool,
+                ) -> list[tuple[int, int, int, int]]:
+    """Boxes (left, top, right, bottom) of what could be a page number in the
+    outermost line of *strip* (grey): a narrow mark at either end of the line,
+    clear of the rest of it."""
+    import cv2
+    from pipeline.stages.crop.tight_text_crop import _ink_mask
+    # The crop ends at the letters: give them paper to stand on
+    pad = 16
+    ink = _ink_mask(cv2.copyMakeBorder(
+        strip, pad, pad, pad, pad, cv2.BORDER_CONSTANT,
+        value=float(np.percentile(strip, 75))))
+    reach = max(5, int(_LONE_HEIGHT[0] * page_h))
+    words = cv2.morphologyEx(ink, cv2.MORPH_CLOSE,
+                             np.ones((1, reach), np.uint8))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(words, connectivity=8)
+    low, high = (share * page_h for share in _LONE_HEIGHT)
+    boxes = [(x - pad, y - pad, x + bw - pad, y + bh - pad)
+             for x, y, bw, bh, _ in stats[1:].tolist()]
+    tall = [b for b in boxes if low <= b[3] - b[1] <= high]
+    if not tall:
+        return []
+    outer = max(tall, key=lambda b: b[3]) if from_bottom \
+        else min(tall, key=lambda b: b[1])
+    line = sorted(b for b in boxes if b[1] < outer[3] and b[3] > outer[1]
+                  and b[3] - b[1] >= low / 2)
+    line_h = max(b[3] - b[1] for b in line)
+    if line_h > high:
+        return []
+    found = []
+    for k in {0, len(line) - 1}:
+        l, t, r, b = line[k]
+        gaps = [abs(l - line[k - 1][2])] if k else \
+            [abs(line[1][0] - r)] if len(line) > 1 else []
+        if b - t >= low and r - l <= _LONE_MAX_WIDTH * line_h \
+                and all(gap >= _LONE_MIN_GAP * line_h for gap in gaps):
+            found.append((l, t, r, b))
+    return found
+
+
+def _read_mark(reader, strip: np.ndarray, box: tuple) -> tuple[str, float]:
+    """(text, confidence) of the mark in *box* of *strip*, read without the
+    text detector and on paper that goes on around it."""
+    import cv2
+    l, t, r, b = box
+    space = max(4, (b - t) // 4)
+    l0, t0 = max(0, l - space), max(0, t - space)
+    part = strip[t0:b + space, l0:r + space]
+    part = cv2.copyMakeBorder(
+        part, space, space, space, space, cv2.BORDER_CONSTANT,
+        value=float(np.percentile(strip, 75)))
+    h, w = part.shape
+    results = reader.recognize(part, horizontal_list=[[0, w, 0, h]],
+                               free_list=[])
+    return (results[0][1], float(results[0][2])) if results else ("", 0.0)
+
 
 def detect_candidates(image: np.ndarray) -> list[dict]:
     """OCR the header and footer bands of a cropped page and return up to
@@ -111,14 +185,18 @@ def detect_candidates(image: np.ndarray) -> list[dict]:
     Candidates are scored by OCR confidence plus closeness to the outer
     edge of the page (numbers sit in the outermost header/footer line);
     arabic beats roman at equal footing (running heads occasionally OCR as
-    a stray roman letter).  Several candidates are kept because a chapter
-    opener's big chapter numeral can outscore the true page number in the
-    footer — sequence validation picks the candidate that fits.
+    a stray roman letter).  A number that the text detector misses is looked
+    for by itself (see _lone_marks).  Several candidates are kept because a
+    chapter opener's big chapter numeral can outscore the true page number in
+    the footer — sequence validation picks the candidate that fits.
     """
+    import cv2
     h = image.shape[0]
     band_h = max(24, int(_BAND_FRAC * h))
     reader = _load_reader()
 
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 \
+        else image
     scored: list[tuple[float, dict]] = []
     for source, strip, from_bottom in (
         ("header", image[:band_h], False),
@@ -126,16 +204,27 @@ def detect_candidates(image: np.ndarray) -> list[dict]:
     ):
         try:
             results = reader.readtext(np.ascontiguousarray(strip), paragraph=False)
+            results = [([p[1] for p in bbox], text, conf)
+                       for bbox, text, conf in results]
+            if not any(conf >= _LONE_MIN_CONFIDENCE and classify_token(text)
+                       for _, text, conf in results):
+                part = gray[:band_h] if not from_bottom else gray[h - band_h:]
+                page_h = max(h, int(_PAGE_ASPECT * image.shape[1]))
+                for box in _lone_marks(part, page_h, from_bottom):
+                    text, conf = _read_mark(reader, part, box)
+                    if conf >= _LONE_MIN_CONFIDENCE \
+                            and text.strip().lower() not in _LONE_NEVER:
+                        results.append(([box[1], box[3]], text, conf))
         except Exception:
             continue
-        for bbox, text, conf in results:
+        for rows, text, conf in results:
             if conf < _MIN_OCR_CONFIDENCE:
                 continue
             token = classify_token(text)
             if token is None:
                 continue
             kind, number = token
-            cy = float(np.mean([p[1] for p in bbox]))
+            cy = float(np.mean(rows))
             edge_dist = (band_h - cy) if from_bottom else cy
             edge_score = 1.0 - min(1.0, max(0.0, edge_dist / band_h))
             score = float(conf) + 0.5 * edge_score + (0.25 if kind == "arabic" else 0.0)
@@ -188,6 +277,9 @@ _LOST_DIGIT_SUPPORT = 8
 # another page must be to back each copy's number.
 _DUPLICATE_RANGE = 12
 _DUPLICATE_SUPPORT = 3
+# Verified pages that must agree on the count before the unnumbered pages at the
+# start of the book are inferred from it.
+_COUNT_BACK_SUPPORT = 3
 # A book has a usual place for its page numbers when this share of the numbers
 # that follow its count is found there.
 _USUAL_PLACE_SHARE = 0.8
@@ -275,7 +367,8 @@ def validate_page_numbers(detections: list[dict | None],
 
 
 def resolve_page_numbers(candidates: list[list[dict]],
-                         positions: list[int] | None = None) -> list[dict]:
+                         positions: list[int] | None = None,
+                         first: int = 0) -> list[dict]:
     """Validate with candidate fallback: start from each page's best
     candidate; for every page that comes out suspect, try its alternates and
     keep the first one the sequence verifies.  Repeats until stable so a
@@ -287,6 +380,8 @@ def resolve_page_numbers(candidates: list[list[dict]],
     be inferred from the intact sequence around it (a genuinely missing or
     duplicated scan breaks that arithmetic, so it cannot be dropped away).
     Pages with no fitting alternate (index, TOC) stay suspect.
+
+    *first* is the list position of the book's first page (after a cover).
     """
     candidates = _without_stray_numbers(
         _with_lost_digits(candidates, positions), positions)
@@ -309,6 +404,8 @@ def resolve_page_numbers(candidates: list[list[dict]],
             break
     results = validate_page_numbers(chosen, positions)
     _infer_past_misreads(results, positions)
+    if positions is None:       # else a sample of the book, without its start
+        _infer_front(results, first)
     _mark_duplicates(results, positions)
     return results
 
@@ -397,6 +494,27 @@ def _infer_past_misreads(results: list[dict],
                           "confidence": None, "status": "inferred"}
 
 
+def _infer_front(results: list[dict], first: int) -> None:
+    """Infer the unnumbered pages at the start of the book, in place, when the
+    count followed back from the first number makes the page at *first* page 1.
+    """
+    start = next((i for i, r in enumerate(results)
+                  if r["number"] is not None), None)
+    if start is None or start <= first \
+            or results[start]["status"] != "verified":
+        return
+    kind = results[start]["kind"]
+    agreeing = sum(r["status"] == "verified" and r["kind"] == kind
+                   and r["number"] - i == 1 - first
+                   for i, r in enumerate(results))
+    if results[start]["number"] - start != 1 - first \
+            or agreeing < _COUNT_BACK_SUPPORT:
+        return
+    for i in range(first, start):
+        results[i] = {"number": 1 + i - first, "kind": kind,
+                      "confidence": None, "status": "inferred"}
+
+
 def _mark_duplicates(results: list[dict],
                      positions: list[int] | None) -> None:
     """Set ``duplicate_of`` (list position of the other copy) on both copies
@@ -467,7 +585,9 @@ def page_number_entries(input_dir: str | Path, pages: list[dict],
                           _cached_or_detect(cache, page["filename"]))
         if progress:
             progress(k + 1)
-    entries = entries_for(pages, resolve_page_numbers(candidates))
+    first = next((k for k, page in enumerate(pages)
+                  if page["index"] not in covers), 0)
+    entries = entries_for(pages, resolve_page_numbers(candidates, first=first))
     for entry in entries:
         entry["cover"] = entry["index"] in covers
     return entries
