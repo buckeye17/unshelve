@@ -45,7 +45,12 @@ def _load_engine():
             params |= {f"{part}.engine_type": EngineType.TORCH,
                        f"{part}.ocr_version": OCRVersion.PPOCRV6,
                        f"{part}.model_type": ModelType.MEDIUM}
-        _engine = RapidOCR(params=params)
+        engine = RapidOCR(params=params)
+        # Now rather than on the first page, so that a failed download is
+        # reported once and not for every page
+        engine._load_det_model()
+        engine._load_rec_model()
+        _engine = engine
     return _engine
 
 
@@ -68,7 +73,15 @@ def _unspaced(words: list[dict]) -> bool:
     return east_asian > len(letters) / 2
 
 
+def _read_snippets(engine, images: list[np.ndarray]) -> list[tuple[str, float]]:
+    """(text, score) of small images that hold one piece of text each."""
+    from rapidocr.ch_ppocr_rec.typings import TextRecInput
+    read = engine.text_rec(TextRecInput(img=images, return_word_box=False))
+    return list(zip(read.txts, read.scores))
+
+
 def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
+    from pipeline.stages.ocr.footnote_marks import put_back, take_marks
     from pipeline.stages.ocr.text_layout import layout_text
     from pipeline.stages.ocr.word_boxes import fit_to_print, ink_mask
     from pipeline.stages.ocr.word_fixes import fix_words
@@ -81,6 +94,8 @@ def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
             f"PP-OCRv6 could not be loaded ({exc}). Its models are downloaded "
             f"on first use, which needs an internet connection.") from exc
 
+    marks, image, ink = take_marks(
+        image, ink_mask(image), lambda images: _read_snippets(engine, images))
     lines, confidences = [], []
     # RapidOCR takes colours in OpenCV's order
     found = engine(image[..., ::-1].copy())
@@ -97,9 +112,8 @@ def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
             confidences.append(float(confidence))
         lines.append(sorted(line, key=lambda w: w["bbox"][0]))
 
-    ink = ink_mask(image)
-    words = [word for line in fit_to_print(fix_words(lines, ink), ink)
-             for word in line]
+    words = put_back([word for line in fit_to_print(fix_words(lines, ink), ink)
+                      for word in line], marks)
     full_text, blocks, ordered = layout_text(
         words, bool(params.get("paragraph", True)),
         "" if _unspaced(words) else " ")

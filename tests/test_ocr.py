@@ -309,6 +309,96 @@ def test_split_word_is_cut_at_the_white_gap():
     assert 90 <= first["bbox"][2] == second["bbox"][0] <= 102
 
 
+def _type(*parts, w=900):
+    """A page with a line of large print between two others. *parts* are texts
+    on the line and (text,) raised above it, 26 px high to its 60."""
+    image = Image.new("RGB", (w, 300), "white")
+    draw = ImageDraw.Draw(image)
+    big, small = ImageFont.load_default(size=60), ImageFont.load_default(size=38)
+    for y in (60, 240):
+        draw.text((40, y), "more words around it", "black", big, anchor="ls")
+    x, boxes = 40, []
+    for part in parts:
+        text, font, y = ((part[0], small, 132) if isinstance(part, tuple)
+                         else (part, big, 150))
+        draw.text((x, y), text, "black", font, anchor="ls")
+        boxes.append(draw.textbbox((x, y), text, font, anchor="ls"))
+        x += draw.textlength(text, font) + 3
+    return np.array(image), boxes
+
+
+def _take(image, *answers):
+    """The marks take_marks finds when the reader gives *answers*, how many
+    pictures the reader was shown, and the page without the marks."""
+    from pipeline.stages.ocr.footnote_marks import take_marks
+    from pipeline.stages.ocr.word_boxes import ink_mask
+    shown = []
+
+    def read(images):
+        shown.extend(images)
+        return list(answers)[:len(images)] or [("7", 1.0)] * len(images)
+    marks, clean, ink = take_marks(image, ink_mask(image), read)
+    assert (ink == ink_mask(clean)).all()
+    return marks, len(shown), clean
+
+
+def test_raised_number_is_read_alone_and_taken_off_the_page():
+    image, boxes = _type("grace.", ("42",), " But now")
+    original = image.copy()
+    (mark,), shown, clean = _take(image, ("42", 0.99))
+    assert mark["text"] == "42" and shown == 1
+    assert np.abs(np.subtract(mark["bbox"], boxes[1])).max() <= 3
+    without, _ = _type("grace.")
+    x = int(boxes[1][2]) + 2
+    assert (clean[:, :x] == without[:, :x])[90:160].all()
+    assert (image == original).all()
+
+
+@pytest.mark.parametrize("answer", [
+    ("42", 0.5), ("4", 0.92), ("a", 1.0), ("0", 1.0), ("1234", 1.0), ("", 0.0)])
+def test_doubtful_raised_mark_stays_on_the_page(answer):
+    image, _ = _type("grace.", ("42",), " But now")
+    marks, shown, clean = _take(image, answer)
+    assert (marks, shown) == ([], 1) and (clean == image).all()
+
+
+@pytest.mark.parametrize("text", [
+    "grace? But now", "grace! But now", "it is in his ink",
+    "\u201cgrace\u201d But", "in 1987 we saw 42", "H2O and x-ray: a, b; c"])
+def test_ordinary_print_holds_no_raised_numbers(text):
+    image, _ = _type(text)
+    assert _take(image)[0] == []
+
+
+def test_number_that_runs_into_its_word_is_left_alone():
+    image, boxes = _type(("19",), "Ibid and more")
+    assert len(_take(image, ("19", 1.0))[0]) == 1
+    # The 9 now touches the I, so only the 1 is a piece of its own
+    image[112:116, int(boxes[0][2]) - 6:int(boxes[1][0]) + 8] = 0
+    assert _take(image, ("1", 1.0))[0] == []
+
+
+def test_raised_shapes_on_dark_covers_are_ignored():
+    image, _ = _type("grace.", ("42",), " But now")
+    image[image > 128] = 170
+    assert _take(image)[1] == 0
+
+
+@pytest.mark.parametrize("x, words", [
+    (152, ["grace.7", "But"]),          # closes a sentence
+    (274, ["grace.", "7But"]),          # tight in front of a footnote
+    (255, ["grace.", "7", "But"]),      # in front of it with a space
+    (600, ["grace.", "But", "7"])])     # beside no word
+def test_raised_number_goes_back_to_its_word(x, words):
+    from pipeline.stages.ocr.footnote_marks import put_back
+    page = [_word("grace.", 50, 100, 100), _word("But", 292, 100, 60),
+            _word("below", x, 200, 60)]
+    out = put_back(page, [{"bbox": (x, 98, x + 14, 118), "text": "7"}])
+    assert [w["text"] for w in sorted(out, key=lambda w: w["bbox"][0])
+            if w["text"] != "below"] == words
+    assert "7" not in "".join(w["text"] for w in page)
+
+
 @pytest.fixture
 def fake_rapidocr(monkeypatch):
     """The PP-OCRv6 tool reading scripted lines of (text, x0, x1)."""
@@ -344,6 +434,26 @@ def test_live_ppocr_page_without_text():
     from pipeline.stages.ocr import ppocr_tool
     out = ppocr_tool.run_ocr(np.full((H, W, 3), 255, np.uint8), {})
     assert (out["full_text"], out["words"], out["confidence"]) == ("", [], None)
+
+
+def test_live_ppocr_reads_raised_numbers():
+    from pipeline.stages.ocr import ppocr_tool
+    image, _ = _type("full of grace.", ("17",), " But now")
+    out = ppocr_tool.run_ocr(image, {})
+    assert "full of grace.17 But now" in out["full_text"]
+
+
+def test_failed_model_download_is_reported_at_once(monkeypatch):
+    import rapidocr
+    from pipeline.stages.ocr import ppocr_tool
+
+    def offline(self):
+        raise ConnectionError("no route")
+    monkeypatch.setattr(ppocr_tool, "_engine", None)
+    monkeypatch.setattr(rapidocr.RapidOCR, "_load_rec_model", offline)
+    for _ in range(2):
+        with pytest.raises(OcrUnavailable, match="internet connection"):
+            ppocr_tool.run_ocr(np.zeros((9, 9, 3), np.uint8), {})
 
 
 def test_ppocr_that_cannot_load_is_an_error_not_text(monkeypatch):

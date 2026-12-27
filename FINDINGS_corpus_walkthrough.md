@@ -292,13 +292,21 @@ save and reopen, and changes no other page. "Reset page" returns it to the autom
 > written for, one space came back. On all 142 sample scans the rules change 37 of 46,881
 > words, none of them wrongly as far as could be seen.
 >
+> `footnote_marks.py` finds the small raised footnote numbers, reads each one enlarged and
+> takes it off the page before the lines are read. On the 22 pages this took wrong characters
+> from 0.35% to 0.23%, wrong words from 1.28% to 0.92%, and phrases found in the PDF from
+> 1467 to 1495 of 1535, for 0.12 seconds more per page. On 113 other pages it took 160
+> numbers, all real ones: 157 whole, and three without their first digit, which was then read
+> with the line. Pages read before this keep their old text until they are processed again.
+>
 > **Checked** in the app on 12 pages of *Kept for Jesus*: all three exports held the book's
 > text, phrases could be found in the PDF, two-column index pages read in order, and a reset
 > page was read again. That was with EasyOCR.
 >
 > **Left:**
-> - PP-OCRv6 drops or misreads many small raised footnote numbers, now the most common
->   mistake, and reads Greek badly.
+> - PP-OCRv6 reads Greek badly, now the most common mistake.
+> - Footnote numbers whose digits touch each other or the next word are still read with
+>   their line, and often lost.
 > - Tesseract and Docling have not been run for real: Tesseract isn't installed, and
 >   Docling would first have to download its models.
 > - Greek, Chinese, Japanese and Korean text can't go in the PDF text layer; the export says so.
