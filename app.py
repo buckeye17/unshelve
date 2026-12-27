@@ -37,6 +37,13 @@ app = Dash(
 )
 server = app.server  # Expose Flask server for production deployment
 
+# What other processes are told while this one is changing a book
+import store.lock
+store.lock.holder_name = "the web app"
+# Which code this process runs, asked before a later commit changes the answer
+import version
+version.loaded_commit()
+
 # Register the thumbnail-serving route so callbacks can use URLs instead of
 # base64 data-URIs (avoids re-reading every image file on every poll tick).
 from thumbnail_server import register_thumb_route

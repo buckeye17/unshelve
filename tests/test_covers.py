@@ -87,7 +87,7 @@ def test_cover_carries_no_page_number_or_size_reason():
 
 
 def test_a_number_on_a_cover_is_not_a_page_number(book):
-    from callbacks.project_callbacks import _hydrate_from_cache
+    from store.book import hydrate_from_cache
     from pipeline.book.page_numbers import page_number_entries
     from store.cache import ImageCache
     cache = ImageCache(book / ".unshelve")
@@ -102,5 +102,5 @@ def test_a_number_on_a_cover_is_not_a_page_number(book):
     assert [e["cover"] for e in entries] == [True, False, False]
     assert [e["number"] for e in entries] == [None, 2, 3]
     project = {"pages": pages}
-    _hydrate_from_cache(project, cache)
+    hydrate_from_cache(project, cache)
     assert [p["page_number"]["number"] for p in pages] == [None, 2, 3]

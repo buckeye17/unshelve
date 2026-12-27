@@ -7,8 +7,10 @@ with the Blank toggle or in bulk with Accept blanks.  The manual
 """
 from __future__ import annotations
 
-from dash import callback, Output, Input, State, Patch
+from dash import callback, Output, Input, State, Patch, no_update
 from dash.exceptions import PreventUpdate
+
+from callbacks.busy import saved
 
 
 def _selected_page(ui, project):
@@ -23,6 +25,7 @@ def _selected_page(ui, project):
 
 @callback(
     Output("store-project", "data", allow_duplicate=True),
+    Output("notify-area",   "children", allow_duplicate=True),
     Input("btn-toggle-blank", "n_clicks"),
     State("store-ui",      "data"),
     State("store-project", "data"),
@@ -32,9 +35,14 @@ def cb_toggle_blank(n_clicks, ui, project):
     sel, page = _selected_page(ui, project)
     if page is None:
         raise PreventUpdate
+    from store.book import set_blank
+    is_blank = not page.get("is_blank", False)
+    problem = saved(set_blank, project, [page["filename"]], is_blank)
+    if problem:
+        return no_update, problem
     p = Patch()
-    p["pages"][sel]["is_blank"] = not page.get("is_blank", False)
-    return p
+    p["pages"][sel]["is_blank"] = is_blank
+    return p, no_update
 
 
 # ── Accept every detected-blank page into the manual flag ──────────────────────
@@ -53,6 +61,11 @@ def cb_accept_blanks(n_clicks, project):
                if pg.get("detected_blank") and not pg.get("is_blank")]
     if not pending:
         raise PreventUpdate
+    from store.book import set_blank
+    problem = saved(set_blank, project,
+                    [pages[i]["filename"] for i in pending], True)
+    if problem:
+        return no_update, problem
     p = Patch()
     for i in pending:
         p["pages"][i]["is_blank"] = True

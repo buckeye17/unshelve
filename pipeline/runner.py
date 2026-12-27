@@ -1,6 +1,6 @@
 """Pipeline runner — single-page and batch execution.
 
-Single-page runs are synchronous (called directly from callbacks).
+Single-page runs are synchronous (called through pipeline.edits).
 Batch runs use a ProcessPoolExecutor; worker functions are module-level for
 Windows "spawn" compatibility.
 """
@@ -147,8 +147,9 @@ def process_page(
 
     # Save final processed image
     if cache and filename:
+        from version import loaded_commit
         cache.save_processed(filename, current)
-        cache.save_transforms(filename, transforms)
+        cache.save_transforms(filename, transforms, commit=loaded_commit())
 
     return transforms
 
@@ -360,7 +361,9 @@ def _start_page_worker() -> None:
     and all those threads waiting for each other made a book take several
     times as long."""
     import cv2
+    from version import loaded_commit
     cv2.setNumThreads(1)
+    loaded_commit()     # now, while it is the code this worker has loaded
     _background_priority()
 
 
@@ -418,12 +421,24 @@ def process_all(
     book, reading cached crops, after the per-page work.
 
     Setting the event *cancel* stops the run early; the final "done" message
-    says so.
+    says so. By then the project file has the results, and after a complete
+    run what processed the book. Raises BookBusy while something else is
+    changing the book.
     """
+    from store.lock import book_lock
+    with book_lock(project["input_dir"], "processing the book"):
+        _process_all(project, stage_configs, progress_queue, scope,
+                     all_pages, cancel)
+
+
+def _process_all(project: dict, stage_configs: list[dict], progress_queue,
+                 scope: str, all_pages: list[dict] | None, cancel) -> None:
     from config import images_dir
     from store.project import page_overrides
+    from version import run_record
 
     input_dir = Path(project["input_dir"])
+    record = run_record()       # the workers load the code as it is now
     img_dir = images_dir(input_dir)
     cache_dir = input_dir / ".unshelve"
     pages = project["pages"]
@@ -464,6 +479,11 @@ def process_all(
     except RunCancelled:
         cancelled = True
     finally:
+        try:
+            from store.book import record_run
+            record_run(input_dir, None if cancelled else record)
+        except Exception as exc:
+            progress_queue.put({"type": "save_error", "error": str(exc)})
         progress_queue.put({"type": "done", "cancelled": cancelled})
 
 
@@ -485,8 +505,8 @@ def _normalize_margins(input_dir: Path, pages: list[dict],
     crop geometry and bring each page's margin pads onto it, re-rendering
     the pipeline tail of the pages whose pads change.
 
-    The design used is also reported (margin_pages message) so the client
-    can store it in the margin stage config as ``book_design``: later runs
+    The design used is kept in the margin stage config as ``book_design``,
+    on disk and, through the margin_pages message, in the client: later runs
     and single-page edits then compute normalised pads directly, and this
     pass finds (almost) nothing to re-render.
     """
@@ -533,6 +553,8 @@ def _normalize_margins(input_dir: Path, pages: list[dict],
         finally:    # also when cancelled: these pages did change
             progress_queue.put({"type": "margin_pages", "results": results,
                                 "design": design})
+            from store.book import set_margin_design
+            set_margin_design(input_dir, design)
     except RunCancelled:
         raise
     except Exception as exc:

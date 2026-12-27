@@ -1,6 +1,8 @@
 """Pydantic model for the project state (mirrors project.unshelve.json)."""
 from __future__ import annotations
 import json
+import os
+import time
 from pathlib import Path
 from typing import Optional
 from pydantic import BaseModel, Field
@@ -98,6 +100,9 @@ class Page(BaseModel):
     # Reasons for review that the user has looked at and accepted. Another
     # reason turning up later still sends the page to Review.
     reviewed: list[str] = Field(default_factory=list)
+    # The code that last processed the page from its scan (see version.py);
+    # edits made to the page since then don't change it.
+    commit: Optional[str] = None
 
 
 class StageConfig(BaseModel):
@@ -148,12 +153,21 @@ class ExportSettings(BaseModel):
     epub: EpubExportSettings = Field(default_factory=EpubExportSettings)
 
 
+class RunRecord(BaseModel):
+    """When the book was last processed, and by which code (version.py).
+    Pages can differ from it: each has the commit of its own."""
+    at: str
+    version: Optional[str] = None
+    commit: Optional[str] = None
+
+
 class Project(BaseModel):
     version: str = "1"
     input_dir: Optional[str] = None
     pages: list[Page] = Field(default_factory=list)
     stage_configs: list[StageConfig] = Field(default_factory=list)
     export_settings: ExportSettings = Field(default_factory=ExportSettings)
+    processed: Optional[RunRecord] = None
 
     # ── Persistence ────────────────────────────────────────────────────────────
 
@@ -163,7 +177,18 @@ class Project(BaseModel):
         return cls.model_validate(data)
 
     def save(self, path: Path) -> None:
-        path.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        """Replace the file in one step: a reader, or a crash halfway, never
+        meets half a project."""
+        temp = path.with_name(path.name + ".tmp")
+        temp.write_text(self.model_dump_json(indent=2), encoding="utf-8")
+        for attempt in range(20):
+            try:
+                os.replace(temp, path)
+                return
+            except PermissionError:     # Windows: someone is reading it
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
 
     def to_dict(self) -> dict:
         """Return a plain dict suitable for dcc.Store serialisation."""

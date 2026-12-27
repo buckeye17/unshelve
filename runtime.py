@@ -69,25 +69,25 @@ def poll_export() -> dict:
 
 
 # ── The open book, kept for a page refresh ────────────────────────────────────
-# All browser state lives in memory, so a refresh would lose the book. The
-# server keeps the latest copy of it (this is a single-user local app).
-_open_book: dict = {"project": None, "ui": None}
+# The book itself is on disk (store.book). Which one is open, and which page is
+# selected, the server remembers (this is a single-user local app).
+_open_book: dict = {"input_dir": None, "ui": None}
 _open_book_lock = threading.Lock()
 
 
-def remember_open_book(project: dict | None = None, ui: dict | None = None) -> None:
+def remember_open_book(input_dir: str | None = None, ui: dict | None = None) -> None:
     with _open_book_lock:
-        if project and project.get("input_dir"):
-            _open_book["project"] = project
+        if input_dir:
+            _open_book["input_dir"] = str(input_dir)
         if ui:
             _open_book["ui"] = ui
 
 
-def recall_open_book() -> tuple[dict | None, dict | None]:
-    """(project, ui) as last seen by the server; None before a book is opened."""
+def recall_open_book() -> tuple[str | None, dict | None]:
+    """(book folder, ui) as last seen by the server; None before a book is
+    opened."""
     with _open_book_lock:
-        return copy.deepcopy(_open_book["project"]), \
-            copy.deepcopy(_open_book["ui"])
+        return _open_book["input_dir"], copy.deepcopy(_open_book["ui"])
 
 
 # ── Pipeline batch submission and progress tracking ───────────────────────────
@@ -183,16 +183,38 @@ def cancel_pipeline() -> None:
         _cancel_event.set()
 
 
-def submit_pipeline(project: dict, stage_configs: list[dict],
-                    scope: str = "full_pipeline_all_pages",
-                    all_pages: list[dict] | None = None) -> None:
-    """Submit a pipeline batch run to a background process via thread.
-
-    *all_pages* is the whole book in scan order for the page-number
-    verification pass; defaults to the batch's own pages.
+def submit_pipeline(input_dir, only_new: bool = False) -> dict:
+    """Process the book in the background, with its settings on disk: every
+    page, or with *only_new* those without a result; the passes over the
+    whole book cover all pages either way. Returns the status for a client to
+    follow the run with. Raises BookBusy while this or another process is at
+    work on the book, or this one on any other.
     """
+    from store.lock import BookBusy, acquire
+    busy_with = running_book()
+    if busy_with:
+        raise BookBusy(f"Still processing {os.path.basename(busy_with)}. "
+                       f"Wait for it to finish, or stop it first.")
+    # Held until the run has ended, by the thread that runs it
+    lock = acquire(input_dir, "processing the book")
+    try:
+        _start_run(input_dir, only_new, lock)
+    except BaseException:
+        lock.release()
+        raise
+    return run_status()
+
+
+def _start_run(input_dir, only_new: bool, lock) -> None:
     global _cancel_event, _pipeline_thread
+    from store.book import open_book, unprocessed_pages
     from store.project import store_transforms
+
+    project = open_book(input_dir)
+    stage_configs, book = project["stage_configs"], project["pages"]
+    if only_new:
+        project = {**project, "pages": unprocessed_pages(project)}
+    scope = "full_pipeline_all_pages"
 
     q = get_pipeline_queue()
     # Drain old messages
@@ -203,7 +225,6 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
             break
     cancel = _cancel_event = _manager.Event() if _manager else threading.Event()
 
-    book = all_pages or project.get("pages", [])
     with _pipeline_state_lock:
         _pipeline_state.clear()
         _pipeline_state.update(_fresh_state(
@@ -224,15 +245,19 @@ def submit_pipeline(project: dict, stage_configs: list[dict],
         ))
 
     def _run():
+        lock.take_over()
         try:
             from pipeline.runner import process_all
             process_all(project, stage_configs, q, scope=scope,
-                        all_pages=all_pages, cancel=cancel)
+                        all_pages=book, cancel=cancel)
         except Exception as exc:
             q.put({"type": "page_error", "page_index": -1, "error": str(exc)})
             q.put({"type": "done"})
+        finally:
+            lock.release()
 
     _pipeline_thread = threading.Thread(target=_run, daemon=True)
+    lock.hand_over()
     _pipeline_thread.start()
 
 
@@ -245,6 +270,7 @@ _ERROR_LABELS = {
     "margin_error": "Margin normalisation failed",
     "blank_error": "Blank-page detection failed",
     "verify_error": "Page-number verification failed",
+    "save_error": "The results could not be saved to the project file",
 }
 _PHASE_COUNTS = {
     "pages": ("done", "total"), "margins": ("margin_done", "margin_total"),

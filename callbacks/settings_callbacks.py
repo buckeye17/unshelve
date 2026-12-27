@@ -7,7 +7,6 @@ Apply, and the body is rebuilt from the store on every open, so unapplied
 edits are discarded automatically.
 """
 from __future__ import annotations
-from pathlib import Path
 
 from dash import callback, Output, Input, State, Patch, ctx, ALL, no_update
 from dash.exceptions import PreventUpdate
@@ -104,39 +103,32 @@ def cb_apply_settings(n_clicks, tool_values, param_values, project):
     if not n_clicks or not project:
         raise PreventUpdate
 
-    configs = [dict(c) for c in project.get("stage_configs", [])]
-
-    accordion_reset = {"expanded": None}
-
-    for item in ctx.states_list[0]:
-        idx = item["id"]["index"]
-        value = item.get("value")
-        if value and idx < len(configs):
-            configs[idx]["tool_name"] = value
-
+    configs = project.get("stage_configs", [])
+    tools = {configs[item["id"]["index"]]["stage"]: item["value"]
+             for item in ctx.states_list[0]
+             if item.get("value") and item["id"]["index"] < len(configs)}
     manual_by_stage = _collect_manual_params(ctx.states_list[1])
-    for cfg in configs:
-        cfg["manual_params"] = manual_by_stage.get(cfg["stage"], {})
 
-    p = Patch()
-    p["stage_configs"] = configs
+    # Without a book there is nothing to keep settings for
+    if not project.get("input_dir") or not project.get("pages"):
+        return no_update, False, no_update, no_update, no_update
 
-    # Reprocess every page with the new defaults
-    if project.get("input_dir") and project.get("pages"):
-        from runtime import submit_pipeline
-        from callbacks.project_callbacks import _toast
-        run_project = {**project, "stage_configs": configs}
-        submit_pipeline(run_project, configs, scope="full_pipeline_all_pages")
-        n_pages = len([pg for pg in project["pages"] if not pg.get("is_blank")])
-        status = {
-            "running": True,
-            "scope": "full_pipeline_all_pages",
-            "stage": None,
-            "progress": {"done": 0, "total": n_pages},
-            "errors": [],
-        }
-        notify = _toast(f"Settings applied — reprocessing {n_pages} pages…", "success")
-    else:
-        status, notify = no_update, no_update
-
-    return p, False, status, accordion_reset, notify
+    from callbacks.project_callbacks import _toast
+    from runtime import submit_pipeline
+    from store.book import BookError, set_stages
+    from store.lock import BookBusy
+    p, status = Patch(), no_update
+    try:
+        p["stage_configs"] = set_stages(
+            project["input_dir"], tools, manual_by_stage)
+    except (BookBusy, BookError, OSError) as exc:
+        return (no_update,) * 4 + (_toast(f"Not saved: {exc}", "error"),)
+    try:
+        # Reprocess every page with the new defaults
+        status = submit_pipeline(project["input_dir"])
+        notify = _toast(f"Settings applied — reprocessing "
+                        f"{status['progress']['total']} pages…", "success")
+    except (BookBusy, BookError, OSError) as exc:
+        notify = _toast(f"Settings saved, but the pages were not processed "
+                        f"again: {exc}", "warning")
+    return p, False, status, {"expanded": None}, notify

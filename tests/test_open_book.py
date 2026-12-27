@@ -12,7 +12,7 @@ from PIL import Image
 @pytest.fixture
 def book(tmp_path, monkeypatch):
     import runtime
-    monkeypatch.setattr(runtime, "_open_book", {"project": None, "ui": None})
+    monkeypatch.setattr(runtime, "_open_book", {"input_dir": None, "ui": None})
     for i in range(3):
         Image.fromarray(np.full((40, 30, 3), 230, np.uint8)).save(
             tmp_path / f"s{i}.png")
@@ -67,14 +67,14 @@ def test_a_mistake_keeps_the_dialog_open(book):
 
 
 def test_refresh_returns_to_the_open_book(book):
-    from callbacks.project_callbacks import cb_init_app, cb_remember_open_book
+    from callbacks.blank_callbacks import cb_toggle_blank
+    from callbacks.project_callbacks import cb_init_app, cb_remember_ui
     from config import DEFAULT_PROJECT
     assert cb_init_app("init")[0] == DEFAULT_PROJECT
     _pretend_processed(book)
     project = _open(str(book))[0]
-    project["pages"][1]["is_blank"] = True          # not saved
-    project["pages"][2]["transforms"] = {}          # result that got lost
-    cb_remember_open_book(project, {"selected_page_index": 2})
+    cb_toggle_blank(1, {"selected_page_index": 1}, project)     # no Save
+    cb_remember_ui({"selected_page_index": 2})
     again, ui, status, *_ = cb_init_app("init")
     assert again["pages"][1]["is_blank"] is True
     assert again["pages"][2]["transforms"]["crop"]["params"] == {"a": 2}
@@ -83,14 +83,13 @@ def test_refresh_returns_to_the_open_book(book):
 
 def test_book_being_processed_is_joined_not_restarted(book, monkeypatch):
     import runtime
-    from callbacks.project_callbacks import cb_init_app, cb_remember_open_book
+    from callbacks.project_callbacks import cb_init_app
     started = []
     monkeypatch.setattr(runtime, "submit_pipeline",
                         lambda *a, **k: started.append(1))
     monkeypatch.setattr(runtime, "running_book", lambda: str(book))
     project, *_, status, _, _ = _open(str(book))
     assert not started and status is not no_update
-    cb_remember_open_book(project, {})
     assert cb_init_app("init")[2] is not no_update
 
     monkeypatch.setattr(runtime, "running_book", lambda: str(book / "other"))
@@ -107,12 +106,12 @@ def test_stopping_a_run(book, monkeypatch):
     book are skipped, and the last message says the run was stopped."""
     import multiprocessing
     import threading
-    from callbacks.project_callbacks import _new_project
+    from store.book import new_project
     from pipeline import runner
     monkeypatch.setattr(runner, "_worker", _slow_worker)
     monkeypatch.setattr(runner, "_normalize_margins",
                         lambda *a: pytest.fail("ran after being stopped"))
-    project = _new_project(str(book), []).to_dict()
+    project = new_project(str(book), []).to_dict()
     project["pages"] = [{"index": i, "filename": f"s{i}.png"} for i in range(300)]
     manager = multiprocessing.Manager()
     cancel, q = threading.Event(), manager.Queue()

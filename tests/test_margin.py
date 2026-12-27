@@ -99,14 +99,14 @@ def test_margin_falls_back_without_crop_context():
 def test_old_projects_gain_missing_margin_stage():
     """Loading a project saved before the margin stage existed splices the
     stage in at its pipeline position."""
-    from callbacks.project_callbacks import _merge_missing_stages
+    from store.book import merge_missing_stages
     from store.project import Project, StageConfig
     from config import DEFAULT_STAGE_CONFIGS
 
     old = [StageConfig(**c) for c in DEFAULT_STAGE_CONFIGS
            if c["stage"] != "margin"]
     project = Project(stage_configs=old)
-    _merge_missing_stages(project)
+    merge_missing_stages(project)
     assert [c.stage for c in project.stage_configs] == \
         [c["stage"] for c in DEFAULT_STAGE_CONFIGS]
 

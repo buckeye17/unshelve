@@ -1,7 +1,7 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** proposed, nothing built yet.
+**Status:** step 1 of the order of work is built.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -53,6 +53,25 @@ the output, as they do now.
   next to the recommended correction and a field for your own.
 - **EPUB.** Real chapters, linked footnotes, no running headers, and paragraphs joined across
   pages. Today every scan is its own "Page N" chapter.
+
+### Built in step 1
+
+| Module | What it does |
+|---|---|
+| `store/book.py` | Opens a book, and saves each decision to the project file at once. Every caller goes through it |
+| `store/lock.py` | One writer per book, across processes. The lock ends with the process that holds it |
+| `pipeline/edits.py` | Changes to one page: another tool, a value, back to automatic |
+| `runtime.submit_pipeline` | Starts a run with the settings on disk, and holds the lock until it ends |
+| `exporters/run.py` | Exports a book, reading missing text first |
+| `version.py` | The commit and app version, kept per book (`processed`) and per page (`commit`) |
+
+Two things are left for step 2:
+
+- An open browser doesn't notice what another process changes until the page is refreshed. It
+  can't overwrite those changes, because it sends only its own.
+- The web server keeps running the code it was started with, while the page workers load the
+  code afresh for each run. After a commit to unshelve, the web app has to be restarted for the
+  passes over the whole book to use it too.
 
 ## How the built-in agent works
 
@@ -163,7 +182,7 @@ report, and set limits there.
 
 | # | Step | Done when |
 |---|---|---|
-| 1 | Shared state on disk, versions, logic out of the callbacks | The web app works as before, and nothing is lost if the browser closes before Save |
+| 1 (built) | Shared state on disk, versions, logic out of the callbacks | The web app works as before, and nothing is lost if the browser closes before Save |
 | 2 | CLI and MCP server | A coding agent takes a sample book from scans to PDF without the web app |
 | 3 | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure | A sample book has its real chapters and working footnotes |

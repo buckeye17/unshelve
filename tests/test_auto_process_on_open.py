@@ -81,5 +81,7 @@ def test_open_directory_auto_processes_and_updates_thumbnails(scan_dir):
 
     # Re-opening the same directory must not resubmit the pipeline
     from dash import no_update
+    import runtime
+    runtime._pipeline_thread.join(20)
     out2 = cb_load_project(1, None, str(scan_dir))
     assert out2[6] is no_update

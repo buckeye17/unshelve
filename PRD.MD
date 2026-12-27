@@ -211,7 +211,7 @@ The app uses a **three-column layout**:
 | Control | Behaviour |
 |---------|-----------|
 | **Open…** | Opens a text input dialog to set the input directory path |
-| **Save** | Serialises project state to `project.unshelve.json`; shows a 2-second "✓ Saved" confirmation |
+| **Save** | Only confirms: every change is written to `project.unshelve.json` as it is made (`store/book.py`) |
 | **Export ↗** | Opens the Export Modal |
 
 ### 7.4 Page Strip (Left Column)
@@ -510,9 +510,9 @@ Complete list of all server-side callbacks, grouped by module. Each callback has
 
 | Callback | Input(s) | Output | Notes |
 |----------|----------|--------|-------|
-| `cb_init_app` | App load (url) | `store-project` (full write), `store-ui` (full write) | Loads last project from disk if available; fires on initial call |
+| `cb_init_app` | App load (url) | `store-project` (full write), `store-ui` (full write) | Reads the open book from disk again after a refresh; fires on initial call |
 | `cb_load_project` | "Open" confirm click + dir path | `store-project` (full write), notification | Scans directory, loads or creates `project.unshelve.json` |
-| `cb_save_project` | "Save" button click | Save-confirmation badge text (2 s display) | Reads `store-project` as State; writes JSON to disk |
+| `cb_save_project` | "Save" button click | Notification | Says that changes are already saved; writes nothing |
 
 #### `callbacks/page_callbacks.py`
 
@@ -582,8 +582,7 @@ Every user-initiated action is listed below with its complete callback chain. Ar
 
 **Save the project**
 > Click "Save"  
-> → `cb_save_project` (reads `[store-project]` as State, writes JSON to disk)  
-> → Save-confirmation badge shows "✓ Saved" for 2 s
+> → `cb_save_project` says that changes are saved as they are made. Each callback that changes the book goes through `store/book.py`, which writes the change to disk, holding the book's lock, before the browser shows it
 
 **App startup / reload**
 > Browser loads app  

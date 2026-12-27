@@ -19,12 +19,12 @@ from pathlib import Path
 
 
 def project_for(book: Path) -> dict:
-    from callbacks.project_callbacks import _new_project
+    from store.book import new_project
     from config import SUPPORTED_EXTENSIONS, images_dir
     images = sorted((f for f in images_dir(book).iterdir()
                      if f.suffix.lower() in SUPPORTED_EXTENSIONS),
                     key=lambda f: f.name)
-    return _new_project(str(book), images).to_dict()
+    return new_project(str(book), images).to_dict()
 
 
 def _wanted(spec: str | None, count: int) -> set[int]:

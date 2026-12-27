@@ -64,7 +64,7 @@ def test_impossible_sizes_are_refused(book, tmp_path, settings):
         _export(book, tmp_path, **settings)
 
 
-def test_margin_of_zero_reaches_the_exporter(book, monkeypatch):
+def test_margin_of_zero_reaches_the_exporter(book, tmp_path, monkeypatch):
     """0 used to become 10 on the way from the Export window."""
     import exporters.pdf_exporter as exporter
     import runtime
@@ -73,6 +73,8 @@ def test_margin_of_zero_reaches_the_exporter(book, monkeypatch):
     monkeypatch.setattr(runtime, "submit_export", lambda fn: fn())
     monkeypatch.setattr(exporter, "export_pdf",
                         lambda project, settings, path: seen.update(settings))
+    for page in book["pages"]:      # the export opens the book from disk
+        (tmp_path / page["filename"]).write_bytes(b"")
     cb_start_export_pdf(1, book, None, "Custom", 120, 180, 0, None, 3, 0,
                         "Colour", 85, False)
     assert [seen[f"margin_{s}"] for s in ("top", "bottom", "left", "right")] \

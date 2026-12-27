@@ -1,0 +1,302 @@
+"""The book on disk: the one place its state is read and changed.
+
+The web app, the command line and an agent's tools all go through this
+module. A decision (a blank page, a page marked as reviewed, a setting) is in
+the book's project file when the call returns, so nothing depends on a browser
+staying open, and nobody overwrites the others: each call changes only what it
+is about, in the file as it is at that moment, holding the book's lock.
+
+What processing computes for a page goes to the page cache together with its
+image, and from there into the project file.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+
+from config import (CACHE_DIR_NAME, DEFAULT_STAGE_CONFIGS, PROJECT_FILE_NAME,
+                    STAGE_ORDER, SUPPORTED_EXTENSIONS, images_dir)
+from store.cache import ImageCache
+from store.lock import BookBusy, book_lock
+from store.project import Page, Project, StageConfig, store_transforms
+
+
+class BookError(Exception):
+    """The folder cannot be opened as a book. The text is for the user."""
+
+
+# ── Opening ───────────────────────────────────────────────────────────────────
+
+def open_book(input_dir, notices: list[str] | None = None) -> dict:
+    """The book in *input_dir* as a plain project dict, brought up to date
+    with its scans and with what processing left in the cache. Saves it too,
+    unless something else is changing the book just now. What the user should
+    know about it is added to *notices*. Raises BookError."""
+    input_dir = Path(input_dir)
+    if not input_dir.is_dir():
+        raise BookError(f"Folder not found: {input_dir}")
+    scans = find_scans(input_dir)
+    if not scans:
+        raise BookError(f"No page images found in {images_dir(input_dir)}. The "
+                        f"scans belong there or in a jpgs subfolder.")
+    try:
+        with book_lock(input_dir, "opening the book", wait=0):
+            before = _read(input_dir, set_aside=True, notices=notices)
+            project = _up_to_date(input_dir, before, scans)
+            if project != before:
+                _write(input_dir, project)
+            return project
+    except BookBusy:
+        return _up_to_date(input_dir, _read(input_dir), scans)
+
+
+def find_scans(input_dir) -> list[Path]:
+    """The page images: in jpgs/, or in the folder itself."""
+    return sorted((f for f in images_dir(input_dir).iterdir()
+                   if f.suffix.lower() in SUPPORTED_EXTENSIONS),
+                  key=lambda f: f.name)
+
+
+def new_project(input_dir, scans: list[Path]) -> Project:
+    return Project(
+        input_dir=str(input_dir),
+        pages=[Page(index=i, filename=f.name) for i, f in enumerate(scans)],
+        stage_configs=[StageConfig(**cfg) for cfg in DEFAULT_STAGE_CONFIGS])
+
+
+def read_book(input_dir) -> dict:
+    """The project dict as last saved. Quicker than open_book, which also
+    looks for new scans and results."""
+    project = _read(Path(input_dir))
+    if project is None:
+        return open_book(input_dir)
+    project["input_dir"] = str(input_dir)
+    return project
+
+
+def unprocessed_pages(project: dict) -> list[dict]:
+    """The pages a run still has to make an image for."""
+    cache = ImageCache(Path(project["input_dir"]) / CACHE_DIR_NAME)
+    return [page for page in project["pages"] if not page.get("is_blank")
+            and not cache.processed_path(page["filename"]).exists()]
+
+
+def _read(input_dir: Path, set_aside: bool = False,
+          notices: list[str] | None = None) -> dict | None:
+    """The project file's content; None without a (readable) one. A damaged
+    file is renamed when *set_aside*, since the next save would replace it."""
+    path = input_dir / PROJECT_FILE_NAME
+    try:
+        return Project.load(path).to_dict()
+    except FileNotFoundError:
+        return None
+    except ValueError:      # not JSON, or not a project
+        if set_aside:
+            damaged = path.with_name("project.unshelve.damaged.json")
+            path.replace(damaged)
+            if notices is not None:
+                notices.append(
+                    f"The project file could not be read. It was kept as "
+                    f"{damaged.name}, and the book starts with new settings.")
+        return None
+
+
+def _write(input_dir: Path, project: dict) -> None:
+    Project.from_dict(project).save(input_dir / PROJECT_FILE_NAME)
+
+
+def _up_to_date(input_dir: Path, project: dict | None,
+                scans: list[Path]) -> dict:
+    if project is None:
+        project = new_project(input_dir, scans).to_dict()
+    # A copied or moved book still names the folder it came from
+    model = Project.from_dict({**project, "input_dir": str(input_dir)})
+    merge_missing_stages(model)
+    known = {page.filename for page in model.pages}
+    index = max((page.index for page in model.pages), default=-1) + 1
+    for scan in scans:
+        if scan.name not in known:
+            model.pages.append(Page(index=index, filename=scan.name))
+            index += 1
+    project = model.to_dict()
+    hydrate_from_cache(project, ImageCache(input_dir / CACHE_DIR_NAME))
+    return Project.from_dict(project).to_dict()
+
+
+def merge_missing_stages(project: Project) -> None:
+    """Projects saved before a stage existed lack its config entry; splice
+    missing stages in at their STAGE_ORDER position with default settings.
+    An OCR stage still on an old, unused default moves to the new one."""
+    for c in project.stage_configs:
+        # Earlier defaults, never switched on
+        if c.stage == "ocr" and not c.enabled and not c.params \
+                and c.tool_name in ("tesseract_tool", "easyocr_tool"):
+            c.tool_name = "ppocr_tool"
+    have = {c.stage for c in project.stage_configs}
+    for default in DEFAULT_STAGE_CONFIGS:
+        if default["stage"] in have:
+            continue
+        pos = STAGE_ORDER.index(default["stage"])
+        insert_at = next(
+            (i for i, c in enumerate(project.stage_configs)
+             if c.stage in STAGE_ORDER and STAGE_ORDER.index(c.stage) > pos),
+            len(project.stage_configs),
+        )
+        project.stage_configs.insert(insert_at, StageConfig(**default))
+
+
+# ── What processing left on disk ──────────────────────────────────────────────
+
+def hydrate_from_cache(project: dict, cache: ImageCache) -> None:
+    """Bring the pages up to date with what processing left on disk."""
+    _hydrate_transforms(project, cache)
+    _hydrate_blanks(project, cache)
+    _hydrate_page_numbers(project, cache)
+
+
+def _hydrate_transforms(project: dict, cache: ImageCache) -> None:
+    """Fill the pages' transforms, and the commit that made them, from cached
+    *_transforms.json files.
+
+    The cache is written together with the processed image, so it wins over
+    the project file, which a run that was cut off never got to update."""
+    for page in project["pages"]:
+        if page.get("is_blank"):
+            continue
+        try:
+            cached, commit = cache.load_page_result(page["filename"])
+        except (OSError, ValueError):
+            continue
+        if cached:
+            page["transforms"] = store_transforms(cached)
+            page["commit"] = commit
+
+
+def _hydrate_blanks(project: dict, cache: ImageCache) -> None:
+    """Fill the blank-page suggestions from cached *_blank.json files."""
+    for page in project["pages"]:
+        data = cache.load_blank(page["filename"])
+        if data and data.get("detected_blank") is not None:
+            page["detected_blank"] = data["detected_blank"]
+            page["blank_confidence"] = data.get("confidence")
+
+
+def _hydrate_page_numbers(project: dict, cache: ImageCache) -> None:
+    """Fill page-number entries from cached *_pagenum.json detections, which
+    are at least as new as the project file.  Re-runs only the (instant)
+    continuity validation — no OCR; pages without a cached detection stay
+    "unknown".  Until the pass has read most of the book (a run in progress,
+    or one that was stopped) that would flag every page, so nothing is
+    filled in then."""
+    from pipeline.book.page_numbers import (entries_for, resolve_page_numbers,
+                                            store_page_number)
+    from pipeline.book.review import is_cover
+    pages = project["pages"]
+    found = sum(cache.page_number_path(pg["filename"]).exists() for pg in pages)
+    if found < 0.5 * len(pages):
+        return
+    candidates = []
+    for page in pages:
+        try:
+            data = None if is_cover(page) \
+                else cache.load_page_number(page["filename"])
+        except (OSError, ValueError):
+            data = None
+        candidates.append((data or {}).get("candidates") or [])
+    if not any(candidates):
+        return
+    for page, entry in zip(pages, entries_for(
+            pages, resolve_page_numbers(candidates))):
+        page["page_number"] = store_page_number(entry)
+
+
+# ── Changing ──────────────────────────────────────────────────────────────────
+
+@contextmanager
+def change(input_dir, doing: str = "saving a change"):
+    """The project dict as it is on disk, to be changed in the block and
+    saved at its end; nothing is saved when the block raises. Raises BookBusy
+    while something else is changing the book."""
+    input_dir = Path(input_dir)
+    with book_lock(input_dir, doing):
+        project = read_book(input_dir)
+        yield project
+        _write(input_dir, project)
+
+
+def find_page(project: dict, filename: str) -> dict:
+    for page in project["pages"]:
+        if page["filename"] == filename:
+            return page
+    raise BookError(f"This book has no page {filename}.")
+
+
+def find_stage(project: dict, stage: str) -> dict:
+    for cfg in project["stage_configs"]:
+        if cfg["stage"] == stage:
+            return cfg
+    raise BookError(f"There is no processing step {stage}.")
+
+
+def set_blank(input_dir, filenames: list[str], is_blank: bool) -> None:
+    """Say whether pages are blank; blank pages are left out of processing
+    and come out empty."""
+    with change(input_dir) as project:
+        for filename in filenames:
+            find_page(project, filename)["is_blank"] = is_blank
+
+
+def set_reviewed(input_dir, filename: str, reasons: list[str]) -> None:
+    """Accept these reasons for review on a page (none: take it back)."""
+    with change(input_dir) as project:
+        find_page(project, filename)["reviewed"] = list(reasons)
+
+
+def set_stage_enabled(input_dir, stage: str, enabled: bool) -> None:
+    with change(input_dir) as project:
+        find_stage(project, stage)["enabled"] = enabled
+
+
+def set_stages(input_dir, tools: dict[str, str],
+               manual_params: dict[str, dict]) -> list[dict]:
+    """The Settings panel: each stage's tool, and the book-wide values set by
+    hand (a stage without any goes back to automatic). Returns the new stage
+    settings."""
+    with change(input_dir) as project:
+        for cfg in project["stage_configs"]:
+            cfg["tool_name"] = tools.get(cfg["stage"]) or cfg["tool_name"]
+            cfg["manual_params"] = manual_params.get(cfg["stage"], {})
+        return project["stage_configs"]
+
+
+def set_margin_design(input_dir, design: dict) -> None:
+    """The margins a run settled on, so that single pages edited later and
+    the next run fit in with it."""
+    with change(input_dir) as project:
+        find_stage(project, "margin")["params"]["book_design"] = design
+
+
+def store_page_result(input_dir, filename: str,
+                      page_numbers: dict[str, dict] | None = None) -> dict:
+    """After a page was processed again: take its values over from the cache,
+    and with *page_numbers* (stored entries by file name) the whole book's
+    page numbers. Returns the project."""
+    with change(input_dir) as project:
+        page = find_page(project, filename)
+        cache = ImageCache(Path(input_dir) / CACHE_DIR_NAME)
+        cached, page["commit"] = cache.load_page_result(filename)
+        page["transforms"] = store_transforms(cached)
+        for other in project["pages"]:
+            if other["filename"] in (page_numbers or {}):
+                other["page_number"] = page_numbers[other["filename"]]
+        return project
+
+
+def record_run(input_dir, record: dict | None) -> None:
+    """After a run: take over what it left in the cache, and with *record*
+    (version.run_record) note what processed the book."""
+    with change(input_dir) as project:
+        hydrate_from_cache(
+            project, ImageCache(Path(input_dir) / CACHE_DIR_NAME))
+        if record:
+            project["processed"] = record

@@ -4,9 +4,9 @@ from pathlib import Path
 
 from dash import callback, Output, Input, State, Patch, ctx, ALL, MATCH, html, no_update
 from dash.exceptions import PreventUpdate
-from callbacks.busy import BLOCK_CLICKS
+from callbacks.busy import BLOCK_CLICKS, saved
 
-from config import STAGE_ORDER, DEFAULT_PIPELINE_STATUS, DEFAULT_STEP_THROUGH
+from config import STAGE_ORDER, DEFAULT_STEP_THROUGH
 
 
 def step_state(step_through: dict | None, sel: int) -> dict:
@@ -148,6 +148,7 @@ def cb_track_expanded_stage(n_clicks_list, accordion_state):
 
 @callback(
     Output("store-project", "data", allow_duplicate=True),
+    Output("notify-area",   "children", allow_duplicate=True),
     Input({"type": "stage-enable-toggle", "index": ALL}, "n_clicks"),
     State("store-project", "data"),
     prevent_initial_call=True,
@@ -159,10 +160,15 @@ def cb_toggle_stage_enabled(n_clicks_list, project):
     configs = list(project.get("stage_configs", []))
     if stage_index >= len(configs):
         raise PreventUpdate
-    enabled = configs[stage_index].get("enabled", True)
+    enabled = not configs[stage_index].get("enabled", True)
+    from store.book import set_stage_enabled
+    problem = saved(set_stage_enabled, project,
+                    configs[stage_index]["stage"], enabled)
+    if problem:
+        return no_update, problem
     p = Patch()
-    p["stage_configs"][stage_index]["enabled"] = not enabled
-    return p
+    p["stage_configs"][stage_index]["enabled"] = enabled
+    return p, no_update
 
 
 # ── Stage tool selector ────────────────────────────────────────────────────────
@@ -212,47 +218,35 @@ def cb_update_stage_tool(values, project, ui):
             f"page. To change the tool for the whole book, use Settings.",
             "warning")
 
-    # Manual Crop starts from the box the page already has
-    start = None
-    params = entry.get("params") or {}
-    if new_tool == "manual_crop" and params.get("crop_box"):
-        start = {"crop_box": list(params["crop_box"])}
-
-    from pipeline.runner import reapply_page_with_override
+    from pipeline.edits import change_tool
     try:
-        # start=None → compute this stage's values with the new tool
-        new_transforms = reapply_page_with_override(
-            Path(project["input_dir"]), page["filename"],
-            configs, page.get("transforms") or {},
-            stage, start, tool_name=new_tool,
-        )
+        edited = change_tool(project["input_dir"], page["filename"],
+                             stage, new_tool)
     except Exception as exc:
         return no_update, _toast(f"Run with new tool failed: {exc}", "error")
 
-    p = Patch()
-    p["pages"][sel]["transforms"] = new_transforms
-    _refresh_page_numbers(p, project)
-    return p, _toast(
+    return edited_page(edited, project, sel), _toast(
         f"{STAGE_DISPLAY_NAMES.get(stage, stage)} tool changed for this page "
         f"only. To change it for the whole book, use Settings.")
 
 
 # ── Manual override of a computed transform value ──────────────────────────────
 
-def _refresh_page_numbers(proj_patch, project) -> None:
-    """After a single-page edit, refresh page-number verification: the edited
-    page's crop cache is now newer than its detection cache, so only that page
-    re-OCRs (in the persistent verify worker process, keeping the OCR load
-    out of the web server); everything else replays from cache, and the
-    continuity statuses of the whole book are recomputed (pure arithmetic)."""
-    try:
-        from pipeline.book.page_numbers import store_page_number
-        from pipeline.runner import compute_page_numbers
-        entries = compute_page_numbers(project["input_dir"], project.get("pages", []))
-        for i, entry in enumerate(entries):
-            proj_patch["pages"][i]["page_number"] = store_page_number(entry)
-    except Exception:
-        pass  # verification must never break a page edit
+def edited_page(edited: dict, project: dict, sel: int) -> Patch:
+    """What a change to page *sel* (pipeline.edits) means for the browser's
+    copy of the book, *project*: the page's new values, and the page numbers
+    of the whole book, whose continuity was checked again."""
+    on_disk = {page["filename"]: page for page in edited["pages"]}
+    p = Patch()
+    for i, page in enumerate(project["pages"]):
+        new = on_disk.get(page["filename"])
+        if new is None:
+            continue
+        if i == sel:
+            p["pages"][i]["transforms"] = new["transforms"]
+        if new["page_number"] != page.get("page_number"):
+            p["pages"][i]["page_number"] = new["page_number"]
+    return p
 
 
 def _values_equal(a, b, tol: float = 1e-6, wrap: float | None = None) -> bool:
@@ -342,22 +336,14 @@ def cb_override_result_param(values, project, ui):
             raise PreventUpdate
         override = {param: new_value}
 
-    from pipeline.runner import reapply_page_with_override
+    from pipeline.edits import set_values
     from callbacks.project_callbacks import _toast
     try:
-        new_transforms = reapply_page_with_override(
-            Path(project["input_dir"]), page["filename"],
-            project.get("stage_configs", []),
-            page.get("transforms") or {},
-            stage, override,
-        )
+        edited = set_values(project["input_dir"], page["filename"],
+                            stage, override)
     except Exception as exc:
         return no_update, _toast(f"Manual adjust failed: {exc}", "error")
-
-    p = Patch()
-    p["pages"][sel]["transforms"] = new_transforms
-    _refresh_page_numbers(p, project)
-    return p, no_update
+    return edited_page(edited, project, sel), no_update
 
 
 # ── Reset a manually overridden stage back to its automatic value ─────────────
@@ -394,28 +380,20 @@ def cb_reset_result_param(n_clicks_list, project, ui):
     if cfg is None or not cfg.get("enabled", True):
         raise PreventUpdate
 
-    from pipeline.runner import reapply_page_with_override
+    from pipeline.edits import reset_stage
     from callbacks.project_callbacks import _toast
     try:
-        new_transforms = reapply_page_with_override(
-            Path(project["input_dir"]), page["filename"],
-            project.get("stage_configs", []),
-            page.get("transforms") or {},
-            stage, None,
-        )
+        edited = reset_stage(project["input_dir"], page["filename"], stage)
     except Exception as exc:
         return no_update, _toast(f"Reset failed: {exc}", "error")
-
-    p = Patch()
-    p["pages"][sel]["transforms"] = new_transforms
-    _refresh_page_numbers(p, project)
-    return p, no_update
+    return edited_page(edited, project, sel), no_update
 
 
 # ── Run full pipeline on all pages ────────────────────────────────────────────
 
 @callback(
     Output("store-pipeline-status", "data", allow_duplicate=True),
+    Output("notify-area",           "children", allow_duplicate=True),
     Input("btn-apply-all", "n_clicks"),
     State("store-project", "data"),
     prevent_initial_call=True,
@@ -426,19 +404,14 @@ def cb_start_full_pipeline(n_clicks, project):
     if not project or not project.get("pages") or not project.get("input_dir"):
         raise PreventUpdate
 
-    stage_configs = project.get("stage_configs", [])
-    n_pages = len([p for p in project["pages"] if not p.get("is_blank")])
-
+    from callbacks.project_callbacks import _toast
     from runtime import submit_pipeline
-    submit_pipeline(project, stage_configs, scope="full_pipeline_all_pages")
-
-    return {
-        "running": True,
-        "scope": "full_pipeline_all_pages",
-        "stage": None,
-        "progress": {"done": 0, "total": n_pages},
-        "errors": [],
-    }
+    from store.book import BookError
+    from store.lock import BookBusy
+    try:
+        return submit_pipeline(project["input_dir"]), no_update
+    except (BookBusy, BookError, OSError) as exc:
+        return no_update, _toast(str(exc), "error")
 
 
 # ── Step-through: reset ────────────────────────────────────────────────────────
@@ -536,8 +509,17 @@ def cb_step_through_advance(n_clicks, step_through, project, ui):
     for stage, entry in overrides.items():
         if stage not in results:
             results[stage] = {**entry, "enabled": False}
-    cache.save_processed(page["filename"], processed)
-    cache.save_transforms(page["filename"], results)
+    from store.book import store_page_result
+    from store.lock import BookBusy, book_lock
+    from version import loaded_commit
+    try:
+        with book_lock(input_dir, "changing a page"):
+            cache.save_processed(page["filename"], processed)
+            cache.save_transforms(page["filename"], results,
+                                  commit=loaded_commit())
+            store_page_result(input_dir, page["filename"])
+    except BookBusy:
+        raise PreventUpdate     # the last step can be run again
     pp = Patch()
     pp["pages"][sel]["transforms"] = results
     return sp, pp

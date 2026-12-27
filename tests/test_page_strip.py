@@ -160,7 +160,8 @@ def test_mark_reviewed_and_undo():
 
     def click(page):
         ui, project = {"selected_page_index": 0}, {"pages": [page]}
-        op = cb_mark_reviewed(1, ui, project).to_plotly_json()["operations"][0]
+        patch, _ = cb_mark_reviewed(1, ui, project)
+        op = patch.to_plotly_json()["operations"][0]
         assert op["location"] == ["pages", 0, "reviewed"]
         page["reviewed"] = op["params"]["value"]
         return cb_render_reviewed_button(ui, project)[0]

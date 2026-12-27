@@ -42,12 +42,12 @@ def _ocr(text="Kept for Jesus", **extra) -> dict:
 @pytest.fixture
 def book(tmp_path) -> dict:
     """A three-page project whose pages are processed but not read."""
-    from callbacks.project_callbacks import _new_project
+    from store.book import new_project
     d = tmp_path / "My Book"
     d.mkdir()
     for i in range(3):
         Image.new("RGB", (W, H), "white").save(d / f"p{i}.png")
-    project = _new_project(str(d), sorted(d.glob("*.png"))).to_dict()
+    project = new_project(str(d), sorted(d.glob("*.png"))).to_dict()
     cache = ImageCache(d / ".unshelve")
     for page in project["pages"]:
         cache.save_processed(page["filename"],
@@ -208,14 +208,14 @@ def test_missing_tesseract_is_an_error_not_text(monkeypatch):
 
 @pytest.mark.parametrize("old", ["tesseract_tool", "easyocr_tool"])
 def test_unused_old_default_moves_to_the_new_one(old):
-    from callbacks.project_callbacks import _merge_missing_stages
+    from store.book import merge_missing_stages
     from store.project import Project, StageConfig
     for enabled, params, expected in ((False, {}, "ppocr_tool"),
                                       (True, {}, old),
                                       (False, {"lang": "fr"}, old)):
         project = Project(stage_configs=[StageConfig(
             stage="ocr", tool_name=old, params=params, enabled=enabled)])
-        _merge_missing_stages(project)
+        merge_missing_stages(project)
         assert project.stage_configs[-1].tool_name == expected
 
 
@@ -795,10 +795,10 @@ def test_pdf_reports_letters_it_cannot_write(read_book, tmp_path):
 
 
 def test_export_reads_pages_that_have_no_text(book, fake_engine, tmp_path):
-    from callbacks.export_callbacks import _with_text
+    from exporters.run import with_text
     from exporters.text_exporter import export_text
     _turn_on(book)
-    result = _with_text(book, lambda: export_text(book, {}, tmp_path))
+    result = with_text(book, lambda: export_text(book, {}, tmp_path))
     assert result.warning is None and len(fake_engine) == 3
     assert "Text of reading 3" in result.path.read_text(encoding="utf-8")
 

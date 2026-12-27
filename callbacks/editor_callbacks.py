@@ -483,20 +483,12 @@ def cb_manual_crop_draw(relayout, figure, project, ui):
     if stored is not None and [int(round(v)) for v in stored] == box:
         raise PreventUpdate   # re-render echo, not a user change
 
-    from pipeline.runner import reapply_page_with_override
+    from callbacks.pipeline_callbacks import edited_page
     from callbacks.project_callbacks import _toast
+    from pipeline.edits import set_values
     try:
-        new_transforms = reapply_page_with_override(
-            Path(project["input_dir"]), page["filename"],
-            project.get("stage_configs", []),
-            page.get("transforms") or {},
-            "crop", {"crop_box": box},
-        )
+        edited = set_values(project["input_dir"], page["filename"],
+                            "crop", {"crop_box": box})
     except Exception as exc:
         return no_update, _toast(f"Manual crop failed: {exc}", "error")
-
-    p = Patch()
-    p["pages"][sel]["transforms"] = new_transforms
-    from callbacks.pipeline_callbacks import _refresh_page_numbers
-    _refresh_page_numbers(p, project)
-    return p, no_update
+    return edited_page(edited, project, sel), no_update

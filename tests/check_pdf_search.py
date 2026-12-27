@@ -32,7 +32,7 @@ def main(pages_dir: Path, truth_dir: Path, out_dir: Path,
     import pypdfium2 as pdfium
     from PIL import Image, ImageDraw
 
-    from callbacks.project_callbacks import _new_project
+    from store.book import new_project
     from config import DEFAULT_PROJECT
     from exporters.pdf_exporter import export_pdf
     from pipeline.runner import recognise_text
@@ -43,7 +43,7 @@ def main(pages_dir: Path, truth_dir: Path, out_dir: Path,
     with tempfile.TemporaryDirectory() as tmp:
         for image in images:
             shutil.copy(image, tmp)
-        project = _new_project(
+        project = new_project(
             tmp, [Path(tmp) / i.name for i in images]).to_dict()
         cache = ImageCache(Path(tmp) / ".unshelve")
         for image in images:

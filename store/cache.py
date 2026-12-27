@@ -61,6 +61,11 @@ def path_to_b64(path: Path) -> Optional[str]:
     return f"data:{mime};base64,{enc}"
 
 
+# In a page's *_transforms.json, next to its stages
+_COMMIT = "_commit"
+KEEP_COMMIT = object()
+
+
 # ── Cache class ────────────────────────────────────────────────────────────────
 
 class ImageCache:
@@ -117,14 +122,29 @@ class ImageCache:
         self.save_image(self.processed_path(filename), image)
         self.save_thumbnail(filename, image)
 
-    def save_transforms(self, filename: str, transforms: dict) -> None:
-        self.transforms_path(filename).write_text(json.dumps(transforms, indent=2), encoding="utf-8")
+    def save_transforms(self, filename: str, transforms: dict,
+                        commit: Optional[str] = KEEP_COMMIT) -> None:
+        """*commit* is the code that processed the page from its scan; left
+        out, the page keeps the one it has."""
+        if commit is KEEP_COMMIT:
+            try:
+                commit = self.load_page_result(filename)[1]
+            except ValueError:
+                commit = None
+        data = {**transforms, _COMMIT: commit} if commit else transforms
+        self.transforms_path(filename).write_text(json.dumps(data, indent=2), encoding="utf-8")
 
-    def load_transforms(self, filename: str) -> Optional[dict]:
+    def load_page_result(self, filename: str) -> tuple[Optional[dict], Optional[str]]:
+        """(transforms, the commit that made them), None for what is unknown."""
         p = self.transforms_path(filename)
         if not p.exists():
-            return None
-        return json.loads(p.read_text(encoding="utf-8"))
+            return None, None
+        data = json.loads(p.read_text(encoding="utf-8"))
+        commit = data.pop(_COMMIT, None)
+        return data, commit
+
+    def load_transforms(self, filename: str) -> Optional[dict]:
+        return self.load_page_result(filename)[0]
 
     def save_ocr(self, filename: str, ocr_result: dict) -> None:
         self.ocr_path(filename).write_text(json.dumps(ocr_result), encoding="utf-8")

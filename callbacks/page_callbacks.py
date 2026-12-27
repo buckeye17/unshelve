@@ -6,12 +6,10 @@ operations should be re-surfaced from the editor panel in a future iteration.
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 from dash import callback, Output, Input, State, Patch, ctx, ALL, no_update
 from dash.exceptions import PreventUpdate
 
-from callbacks.busy import BLOCK_CLICKS
+from callbacks.busy import BLOCK_CLICKS, saved
 
 
 # ── Select page ───────────────────────────────────────────────────────────────
@@ -87,6 +85,7 @@ def _selected_reasons(ui, project) -> tuple[int, dict | None, list, list]:
 
 @callback(
     Output("store-project", "data", allow_duplicate=True),
+    Output("notify-area",   "children", allow_duplicate=True),
     Input("btn-reviewed", "n_clicks"),
     State("store-ui",      "data"),
     State("store-project", "data"),
@@ -97,9 +96,14 @@ def cb_mark_reviewed(n_clicks, ui, project):
     sel, page, reasons, still_open = _selected_reasons(ui, project)
     if not n_clicks or not reasons:
         raise PreventUpdate
+    from store.book import set_reviewed
+    accepted = reasons if still_open else []
+    problem = saved(set_reviewed, project, page["filename"], accepted)
+    if problem:
+        return no_update, problem
     p = Patch()
-    p["pages"][sel]["reviewed"] = reasons if still_open else []
-    return p
+    p["pages"][sel]["reviewed"] = accepted
+    return p, no_update
 
 
 @callback(
@@ -140,16 +144,12 @@ def cb_reset_page(n_clicks, ui, project):
         raise PreventUpdate
     page = project["pages"][sel]
 
-    from callbacks.pipeline_callbacks import _refresh_page_numbers
+    from callbacks.pipeline_callbacks import edited_page
     from callbacks.project_callbacks import _toast
-    from pipeline.runner import reset_page
+    from pipeline.edits import reset_page
     try:
-        transforms = reset_page(Path(project["input_dir"]), page["filename"],
-                                project.get("stage_configs", []))
+        edited = reset_page(project["input_dir"], page["filename"])
     except Exception as exc:
         return no_update, _toast(f"Reset failed: {exc}", "error")
-    p = Patch()
-    p["pages"][sel]["transforms"] = transforms
-    p["pages"][sel]["ocr"] = {}
-    _refresh_page_numbers(p, project)
-    return p, _toast("Page reset to its automatic result.", "success")
+    return edited_page(edited, project, sel), \
+        _toast("Page reset to its automatic result.", "success")

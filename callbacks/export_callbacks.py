@@ -1,8 +1,7 @@
 """Callbacks: export modal toggle and export triggers."""
 from __future__ import annotations
-from pathlib import Path
 
-from dash import callback, Output, Input, State, Patch, ctx, no_update
+from dash import callback, Output, Input, State
 from dash.exceptions import PreventUpdate
 
 
@@ -34,25 +33,15 @@ def cb_export_overlay_visibility(status):
     return pdf_v, text_v, epub_v
 
 
-def _with_text(project: dict, export):
-    """Run *export* after reading any text it would miss: pages edited since
-    the last full run, or a book processed before OCR was switched on."""
-    from exporters.types import ExportResult
-    from pipeline.runner import recognise_text
-    from runtime import report_export_progress
-
-    def _progress(done, total):
-        if total:
-            report_export_progress(f"Reading text: {done} / {total} pages")
-
-    error = recognise_text(project["input_dir"], project.get("pages", []),
-                           project.get("stage_configs", []), _progress)
-    report_export_progress("Writing the file…")
-    result: ExportResult = export()
-    if error:
-        result = result._replace(
-            warning=" ".join(filter(None, (result.warning, error))))
-    return result
+def _start(project: dict | None, fmt: str, settings: dict) -> dict:
+    """Export in the background; returns the status to follow it with."""
+    if not project or not project.get("input_dir"):
+        raise PreventUpdate
+    from exporters.run import export_book
+    from runtime import report_export_progress, submit_export
+    submit_export(lambda: export_book(
+        project["input_dir"], fmt, settings, report_export_progress))
+    return {"running": True, "format": fmt, "output_path": None, "error": None}
 
 
 # ── Custom page size fields ────────────────────────────────────────────────────
@@ -90,16 +79,9 @@ def cb_start_export_pdf(n_clicks, project, out_path, page_size,
                          mt, mb, ml, mr, colour_mode, quality, include_ocr):
     if not n_clicks:
         raise PreventUpdate
-    if not project or not project.get("input_dir"):
-        raise PreventUpdate
-
-    input_dir = Path(project["input_dir"])
-    if not out_path or not out_path.strip():
-        out_path = str(input_dir / f"{input_dir.name}.pdf")
-
-    settings = {
+    return _start(project, "pdf", {
         "output_path": out_path,
-        "page_size": page_size or "Detected",
+        "page_size": page_size,
         "custom_width_mm": custom_w,
         "custom_height_mm": custom_h,
         # An emptied field means no margin
@@ -107,22 +89,10 @@ def cb_start_export_pdf(n_clicks, project, out_path, page_size,
         "margin_bottom": float(mb or 0),
         "margin_left": float(ml or 0),
         "margin_right": float(mr or 0),
-        "colour_mode": colour_mode or "Colour",
+        "colour_mode": colour_mode,
         "jpeg_quality": int(quality or 85),
         "include_ocr_layer": bool(include_ocr),
-    }
-
-    from runtime import submit_export
-    from exporters.pdf_exporter import export_pdf
-
-    def _export():
-        def export():
-            return export_pdf(project, settings, Path(settings["output_path"]))
-        return _with_text(project, export) \
-            if settings["include_ocr_layer"] else export()
-
-    submit_export(_export)
-    return {"running": True, "format": "pdf", "output_path": None, "error": None}
+    })
 
 
 # ── Start Text export ──────────────────────────────────────────────────────────
@@ -138,24 +108,7 @@ def cb_start_export_pdf(n_clicks, project, out_path, page_size,
 def cb_start_export_text(n_clicks, project, out_dir, fmt):
     if not n_clicks:
         raise PreventUpdate
-    if not project or not project.get("input_dir"):
-        raise PreventUpdate
-
-    input_dir = Path(project["input_dir"])
-    if not out_dir or not out_dir.strip():
-        out_dir = str(input_dir)
-
-    settings = {"output_dir": out_dir, "format": fmt or "Plain text"}
-
-    from runtime import submit_export
-    from exporters.text_exporter import export_text
-
-    def _export():
-        return _with_text(project, lambda: export_text(
-            project, settings, Path(settings["output_dir"])))
-
-    submit_export(_export)
-    return {"running": True, "format": "text", "output_path": None, "error": None}
+    return _start(project, "text", {"output_dir": out_dir, "format": fmt})
 
 
 # ── Start EPUB export ──────────────────────────────────────────────────────────
@@ -176,28 +129,7 @@ def cb_start_export_epub(n_clicks, project, out_path, title, author,
                           language, isbn, embed_images):
     if not n_clicks:
         raise PreventUpdate
-    if not project or not project.get("input_dir"):
-        raise PreventUpdate
-
-    input_dir = Path(project["input_dir"])
-    if not out_path or not out_path.strip():
-        out_path = str(input_dir / f"{input_dir.name}.epub")
-
-    settings = {
-        "output_path": out_path,
-        "title": title or input_dir.name,
-        "author": author or "",
-        "language": language or "en",
-        "isbn": isbn or "",
-        "embed_images": embed_images or "None",
-    }
-
-    from runtime import submit_export
-    from exporters.epub_exporter import export_epub
-
-    def _export():
-        return _with_text(project, lambda: export_epub(
-            project, settings, Path(settings["output_path"])))
-
-    submit_export(_export)
-    return {"running": True, "format": "epub", "output_path": None, "error": None}
+    return _start(project, "epub", {
+        "output_path": out_path, "title": title, "author": author,
+        "language": language, "isbn": isbn, "embed_images": embed_images,
+    })
