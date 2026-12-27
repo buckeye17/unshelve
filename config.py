@@ -13,8 +13,8 @@ IMAGES_SUBDIR = "jpgs"
 def gpu_available() -> bool:
     """True when the installed torch build can see a CUDA GPU (cached).
 
-    The OCR readers (EasyOCR: page-number detection, the OCR stage) run on
-    the GPU when available; the OpenCV stages stay on CPU, parallelised
+    The OCR readers (EasyOCR for page numbers, PP-OCRv6 for the OCR stage)
+    run on the GPU when available; the OpenCV stages stay on CPU, parallelised
     across cores by the batch process pool."""
     global _GPU_AVAILABLE
     if _GPU_AVAILABLE is None:
@@ -61,7 +61,7 @@ DEFAULT_STAGE_CONFIGS = [
     {"stage": "margin",       "tool_name": "reconstruct_margins",      "params": {}, "enabled": True},
     {"stage": "scale",        "tool_name": "uniform_scale",            "params": {}, "enabled": True},
     {"stage": "binarize",     "tool_name": "auto_binarize",            "params": {}, "enabled": True},
-    {"stage": "ocr",          "tool_name": "easyocr_tool",             "params": {}, "enabled": False},
+    {"stage": "ocr",          "tool_name": "ppocr_tool",               "params": {}, "enabled": False},
 ]
 
 STAGE_DISPLAY_NAMES = {

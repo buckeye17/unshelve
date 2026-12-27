@@ -1,5 +1,5 @@
 """Text recognition: running it, keeping it in step with the page image, and
-exporting it. The engine is faked except in the one live EasyOCR test."""
+exporting it. The engine is faked except in the live tests."""
 from __future__ import annotations
 
 import json
@@ -202,18 +202,104 @@ def test_missing_tesseract_is_an_error_not_text(monkeypatch):
     def missing(*a, **k):
         raise pytesseract.TesseractNotFoundError()
     monkeypatch.setattr(pytesseract, "image_to_data", missing)
-    with pytest.raises(OcrUnavailable, match="not installed.*EasyOCR"):
+    with pytest.raises(OcrUnavailable, match="not installed.*PP-OCRv6"):
         run_ocr(np.zeros((9, 9, 3), np.uint8), {})
 
 
-def test_unused_tesseract_default_moves_to_easyocr():
+@pytest.mark.parametrize("old", ["tesseract_tool", "easyocr_tool"])
+def test_unused_old_default_moves_to_the_new_one(old):
     from callbacks.project_callbacks import _merge_missing_stages
     from store.project import Project, StageConfig
-    for enabled, expected in ((False, "easyocr_tool"), (True, "tesseract_tool")):
+    for enabled, params, expected in ((False, {}, "ppocr_tool"),
+                                      (True, {}, old),
+                                      (False, {"lang": "fr"}, old)):
         project = Project(stage_configs=[StageConfig(
-            stage="ocr", tool_name="tesseract_tool", enabled=enabled)])
+            stage="ocr", tool_name=old, params=params, enabled=enabled)])
         _merge_missing_stages(project)
         assert project.stage_configs[-1].tool_name == expected
+
+
+def _print(*spans, h=100, w=400):
+    """A white strip with black "words" from x to x, 20 to 60 px down."""
+    image = np.full((h, w, 3), 255, np.uint8)
+    for x0, x1 in spans:
+        image[20:60, x0:x1] = 0
+    return image
+
+
+def _fit(boxes, image):
+    from pipeline.stages.ocr.word_boxes import fit_to_print
+    words = [{"bbox": (x0, 10, x1, 64), "text": "word"} for x0, x1 in boxes]
+    return [w["bbox"] for w in fit_to_print([words], image)[0]]
+
+
+def test_word_boxes_move_to_the_gaps():
+    # Shifted right by 8 px, as PP-OCR's boxes are
+    boxes = _fit([(58, 128), (158, 238)], _print((50, 120), (150, 230)))
+    assert [(b[0], b[2]) for b in boxes] == [(50, 120), (150, 230)]
+    assert len({(b[1], b[3]) for b in boxes}) == 1      # the line stays level
+    assert 10 < boxes[0][1] <= 20 and 60 <= boxes[0][3] < 64
+
+
+def test_word_box_does_not_swallow_a_narrow_neighbour():
+    # "is a" with 4 px between the words and a wide space after them
+    first, second = _fit([(57, 97), (101, 109)], _print((50, 90), (94, 104)))
+    assert (first[0], first[2]) == (50, 90)
+    assert second[0] == 94 and second[2] >= 104
+
+
+def test_word_boxes_stay_without_a_gap_to_move_to():
+    for image in (_print((0, 400)), _print()):          # all ink, no ink
+        assert [(b[0], b[2]) for b in _fit([(58, 128)], image)] == [(58, 128)]
+
+
+@pytest.fixture
+def fake_rapidocr(monkeypatch):
+    """The PP-OCRv6 tool reading scripted lines of (text, x0, x1)."""
+    from types import SimpleNamespace
+    from pipeline.stages.ocr import ppocr_tool
+
+    def read(*lines):
+        results = tuple(
+            tuple((text, 0.9, [[x0, y], [x1, y], [x1, y + 40], [x0, y + 40]])
+                  for text, x0, x1 in line)
+            for y, line in zip(range(100, 2000, 60), lines))
+        monkeypatch.setattr(ppocr_tool, "_load_engine", lambda: (
+            lambda image: SimpleNamespace(word_results=results)))
+        return ppocr_tool.run_ocr(np.full((H, W, 3), 255, np.uint8), {})
+    return read
+
+
+def test_ppocr_words_become_text(fake_rapidocr):
+    out = fake_rapidocr([("Hello", 50, 150), ("wor-", 170, 250)],
+                        [("ld", 50, 90), (" ", 100, 110)])
+    assert out["full_text"] == "Hello world"
+    assert [w["line"] for w in out["words"]] == [0, 0, 1]
+    assert out["confidence"] == 0.9
+
+
+def test_ppocr_puts_no_spaces_into_chinese(fake_rapidocr):
+    out = fake_rapidocr([("漢", 50, 90), ("字", 95, 135)])
+    assert out["full_text"] == "漢字"
+
+
+def test_ppocr_blank_page(monkeypatch):
+    from types import SimpleNamespace
+    from pipeline.stages.ocr import ppocr_tool
+    monkeypatch.setattr(ppocr_tool, "_load_engine", lambda: (
+        lambda image: SimpleNamespace(word_results=None)))
+    out = ppocr_tool.run_ocr(np.full((H, W, 3), 255, np.uint8), {})
+    assert (out["full_text"], out["words"], out["confidence"]) == ("", [], None)
+
+
+def test_ppocr_that_cannot_load_is_an_error_not_text(monkeypatch):
+    from pipeline.stages.ocr import ppocr_tool
+
+    def offline():
+        raise ConnectionError("no route")
+    monkeypatch.setattr(ppocr_tool, "_load_engine", offline)
+    with pytest.raises(OcrUnavailable, match="internet connection"):
+        ppocr_tool.run_ocr(np.zeros((9, 9, 3), np.uint8), {})
 
 
 # ── Running it ────────────────────────────────────────────────────────────────
@@ -576,7 +662,8 @@ def test_export_window_shows_the_warning(monkeypatch):
 
 # ── Live ──────────────────────────────────────────────────────────────────────
 
-def test_live_easyocr_through_the_worker_process(book, tmp_path):
+@pytest.mark.parametrize("tool", ["ppocr_tool", "easyocr_tool"])
+def test_live_engine_through_the_worker_process(tool, book, tmp_path):
     """The real reader, in the real worker process, into all three exports."""
     image = Image.new("RGB", (1200, 700), "white")
     draw = ImageDraw.Draw(image)
@@ -586,7 +673,7 @@ def test_live_easyocr_through_the_worker_process(book, tmp_path):
         draw.text((100, 200 + 80 * i), line, fill="black", font=font)
     book["pages"] = book["pages"][:1]
     _cache(book).save_processed("p0.png", np.array(image))
-    _turn_on(book)
+    _turn_on(book, tool)
     assert _recognise(book) is None
     for kind in ("text", "epub", "pdf"):
         path, warning = _export(kind, book, tmp_path)

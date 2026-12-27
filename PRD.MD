@@ -136,6 +136,7 @@ unshelve/
 │   │   └── ocr/             # Text extraction tools
 │   │       ├── docling_tool.py
 │   │       ├── tesseract_tool.py
+│   │       ├── ppocr_tool.py
 │   │       └── easyocr_tool.py
 ├── exporters/
 │   ├── types.py             # Shared TypedDicts: ExportSettings
@@ -961,6 +962,7 @@ def process_all(
 |------|--------|:-:|:-:|
 | `docling_tool` | IBM Docling — layout analysis + text extraction; produces rich structured output including reading order, heading levels, tables | Yes | Yes (native) |
 | `tesseract_tool` | Tesseract 5 (LSTM engine) via `pytesseract`; produces hOCR with per-word bounding boxes | Yes (hOCR) | No — plain text only |
+| `ppocr_tool` | PP-OCRv6 (PaddleOCR's models, run on PyTorch by RapidOCR) — the default; most accurate on the sample books; per-word bounding boxes, fitted to the print afterwards | Yes | No — plain text only |
 | `easyocr_tool` | EasyOCR — good multilingual support; returns per-region bounding boxes and text strings | Yes | No — plain text only |
 
 **Capability notes:**
@@ -1017,6 +1019,7 @@ Each exporter is a standalone module exporting a single function. No base class 
 |----------|:-:|:-:|:-:|
 | Docling | Yes | Yes | Yes |
 | Tesseract | Yes | No | No |
+| PP-OCRv6 | Yes | No | No |
 | EasyOCR | Yes | No | No |
 
 **Process:**
@@ -1104,7 +1107,8 @@ Serialised to `project.unshelve.json` in the input directory. `store/project.py`
 | `huggingface_hub` | On-demand model download & caching from HuggingFace Hub |
 | `docling` | Primary OCR + layout analysis |
 | `pytesseract` | Tesseract OCR backend |
-| `easyocr` | Multilingual OCR alternative |
+| `rapidocr` | Runs PP-OCRv6, the default OCR engine |
+| `easyocr` | Page-number and blank-page detection; multilingual OCR alternative |
 | `fpdf2` | PDF generation |
 | `pypdf` | Attach invisible OCR text layer to PDF |
 | `ebooklib` | EPUB generation |

@@ -1,0 +1,116 @@
+"""OCR via PP-OCRv6, PaddleOCR's text models, run on PyTorch by RapidOCR.
+
+One model reads English, some 45 other languages in the Latin alphabet,
+Chinese and Japanese, so there is no language to choose. tests/compare_ocr.py
+compares it with the other engines.
+"""
+from __future__ import annotations
+import unicodedata
+from pathlib import Path
+
+import numpy as np
+
+from pipeline.stages.tool_spec import ToolSpec, ToolResult, OcrResult, OcrUnavailable
+
+PARAMETER_SCHEMA: list[dict] = [
+    {
+        "name": "paragraph",
+        "type": "checkbox",
+        "label": "Group into paragraphs",
+        "default": True,
+    },
+]
+
+# Downloaded on first use (about 140 MB). Outside the Python environment,
+# where reinstalling RapidOCR would delete them.
+MODEL_DIR = Path.home() / ".cache" / "unshelve" / "rapidocr"
+
+_engine = None  # loaded on first use and kept
+
+
+def _load_engine():
+    global _engine
+    if _engine is None:
+        from rapidocr import EngineType, ModelType, OCRVersion, RapidOCR
+        from config import gpu_available
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        params = {
+            "Global.model_root_dir": str(MODEL_DIR),
+            "Global.log_level": "error",
+            "Global.return_word_box": True,
+            "Global.use_cls": False,        # the pages are upright by now
+            "EngineConfig.torch.use_cuda": gpu_available(),
+        }
+        for part in ("Det", "Rec"):
+            params |= {f"{part}.engine_type": EngineType.TORCH,
+                       f"{part}.ocr_version": OCRVersion.PPOCRV6,
+                       f"{part}.model_type": ModelType.MEDIUM}
+        _engine = RapidOCR(params=params)
+    return _engine
+
+
+def compute(image: np.ndarray, params: dict) -> ToolResult:
+    return ToolResult(
+        stage="ocr", tool_name="ppocr_tool",
+        params={"paragraph": bool(params.get("paragraph", True))},
+        confidence=None, warnings=[],
+    )
+
+
+def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
+    return image
+
+
+def _unspaced(words: list[dict]) -> bool:
+    """Whether the page is mostly in a script written without spaces."""
+    letters = [c for w in words for c in w["text"] if c.isalpha()]
+    east_asian = sum(unicodedata.east_asian_width(c) == "W" for c in letters)
+    return east_asian > len(letters) / 2
+
+
+def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
+    from pipeline.stages.ocr.text_layout import layout_text
+    from pipeline.stages.ocr.word_boxes import fit_to_print
+    try:
+        engine = _load_engine()
+    except ImportError as exc:
+        raise OcrUnavailable(f"RapidOCR is not installed ({exc}).") from exc
+    except Exception as exc:
+        raise OcrUnavailable(
+            f"PP-OCRv6 could not be loaded ({exc}). Its models are downloaded "
+            f"on first use, which needs an internet connection.") from exc
+
+    lines, confidences = [], []
+    # RapidOCR takes colours in OpenCV's order
+    for printed_line in engine(image[..., ::-1].copy()).word_results or ():
+        line = []
+        for text, confidence, corners in printed_line:
+            if corners is None or not text.strip():
+                continue
+            xs, ys = zip(*corners)
+            line.append({"bbox": (int(min(xs)), int(min(ys)),
+                                  int(max(xs)), int(max(ys))),
+                         "text": text.strip()})
+            confidences.append(float(confidence))
+        lines.append(sorted(line, key=lambda w: w["bbox"][0]))
+
+    words = [word for line in fit_to_print(lines, image) for word in line]
+    full_text, blocks, ordered = layout_text(
+        words, bool(params.get("paragraph", True)),
+        "" if _unspaced(words) else " ")
+    return OcrResult(
+        full_text=full_text, blocks=blocks, words=ordered,
+        structured_markup=None, language_detected="",
+        confidence=round(float(np.mean(confidences)), 3) if confidences else None,
+    )
+
+
+TOOL: ToolSpec = {
+    "stage": "ocr",
+    "name": "ppocr_tool",
+    "display_name": "PP-OCRv6",
+    "parameter_schema": PARAMETER_SCHEMA,
+    "compute": compute,
+    "apply": apply,
+    "run_ocr": run_ocr,
+}

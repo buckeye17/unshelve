@@ -1,7 +1,7 @@
 """Compare OCR engines on processed pages against hand-made transcriptions.
 
-Reading and scoring are separate, because the engines on trial live in an
-environment of their own and the scoring uses the app's reading order:
+Reading and scoring are separate, so that an engine on trial can live in an
+environment of its own:
 
     python -m tests.compare_ocr read easyocr <pages-dir> <out-dir>
     python -m tests.compare_ocr score <pages-dir> <truth-dir> <out-dir>
@@ -26,40 +26,14 @@ import numpy as np
 
 # ── Reading ───────────────────────────────────────────────────────────────────
 
-def _easyocr():
-    """The app's own tool, with its settings."""
-    from pipeline.stages.ocr.easyocr_tool import run_ocr
+def _app_tool(name: str):
+    """One of the app's own OCR tools, with its default settings."""
+    from pipeline.registry import get_tool
+    run_ocr = get_tool("ocr", name)["run_ocr"]
 
     def read(image):
         return [{"bbox": list(w["bbox"]), "text": w["text"]}
                 for w in run_ocr(image, {})["words"] or []]
-    return read
-
-
-def _rapidocr(max_side: int):
-    from rapidocr import EngineType, ModelType, OCRVersion, RapidOCR
-    params = {"Global.return_word_box": True, "Global.max_side_len": max_side,
-              "Global.use_cls": False, "Global.log_level": "error",
-              "EngineConfig.torch.use_cuda": True}
-    for part in ("Det", "Rec"):
-        params |= {f"{part}.engine_type": EngineType.TORCH,
-                   f"{part}.ocr_version": OCRVersion.PPOCRV6,
-                   f"{part}.model_type": ModelType.MEDIUM}
-    engine = RapidOCR(params=params)
-
-    def read(image):
-        out = engine(image[..., ::-1].copy())
-        words = []
-        for line in out.word_results or []:
-            for text, _score, box in line:
-                if box is None or not text.strip():
-                    continue
-                xs, ys = zip(*box)
-                words.append({"bbox": [int(min(xs)), int(min(ys)),
-                                       int(max(xs)), int(max(ys))],
-                              "text": text.strip()})
-        read.lines = list(out.txts or [])
-        return words
     return read
 
 
@@ -82,9 +56,10 @@ def _doctr(recogniser: str):
 
 
 ENGINES = {
-    "easyocr": _easyocr,
-    "ppocrv6": lambda: _rapidocr(2000),        # RapidOCR's default page size
-    "ppocrv6-full": lambda: _rapidocr(4000),   # pages at their full size
+    "easyocr": lambda: _app_tool("easyocr_tool"),
+    "ppocrv6": lambda: _app_tool("ppocr_tool"),
+    "tesseract": lambda: _app_tool("tesseract_tool"),
+    # Not in the app; these need python-doctr
     "doctr-parseq": lambda: _doctr("parseq"),
     "doctr-crnn": lambda: _doctr("crnn_vgg16_bn"),
 }
@@ -107,8 +82,7 @@ def read_pages(engine: str, pages_dir: Path, out_dir: Path) -> None:
             start = time.perf_counter()
             words = read(image)
             times.append(time.perf_counter() - start)
-        result[path.stem] = {"words": words, "seconds": min(times),
-                             "lines": getattr(read, "lines", None)}
+        result[path.stem] = {"words": words, "seconds": min(times)}
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{engine}.json").write_text(json.dumps(result), encoding="utf-8")
     print(f"{engine}: {sum(r['seconds'] for r in result.values()) / len(result):.2f}"

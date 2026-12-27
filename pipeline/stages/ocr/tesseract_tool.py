@@ -56,7 +56,7 @@ def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
             output_type=pytesseract.Output.DICT)
     except pytesseract.TesseractNotFoundError as exc:
         raise OcrUnavailable(
-            "Tesseract is not installed on this computer. Choose EasyOCR "
+            "Tesseract is not installed on this computer. Choose PP-OCRv6 "
             "for the OCR stage in Settings.") from exc
 
     # Tesseract has already worked out the reading order and paragraphs

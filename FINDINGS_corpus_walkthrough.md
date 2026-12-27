@@ -276,19 +276,25 @@ save and reopen, and changes no other page. "Reset page" returns it to the autom
 > sits on each printed word. Exports with missing text name the pages in a warning; text and
 > EPUB files with no text at all are not written.
 >
-> OCR is still off by default. Its default tool is now EasyOCR, because Tesseract isn't
-> installed; choosing Tesseract gives an error saying so.
+> OCR is still off by default. Its default tool is now PP-OCRv6 (PaddleOCR's models, run by
+> RapidOCR), which replaced EasyOCR after a comparison on 11 transcribed pages, one from each
+> book (`tests/compare_ocr.py`): 0.41% of characters wrong instead of 3.01%, and 0.7 seconds
+> a page instead of 3.1. docTR came second with 1.07%. PP-OCRv6's word boxes are up to half a
+> letter off, so `word_boxes.py` moves them to the white gaps between the words. Of 737
+> five-word phrases, 698 can be found in the exported PDF, against 409 with EasyOCR
+> (`tests/check_pdf_search.py`). Tesseract isn't installed; choosing it gives an error saying
+> so. Page numbers and blank pages still use EasyOCR.
 >
 > **Checked** in the app on 12 pages of *Kept for Jesus*: all three exports held the book's
 > text, phrases could be found in the PDF, two-column index pages read in order, and a reset
-> page was read again. Reading takes 2 to 3 seconds a page on the GPU.
+> page was read again. That was with EasyOCR.
 >
 > **Left:**
-> - EasyOCR makes small mistakes: full stops read as colons, "so" as "SO", and spaces lost
->   in tightly set lines ("ofyour").
+> - PP-OCRv6 drops or misreads many small raised footnote numbers, still loses a space here
+>   and there in tightly set lines ("ofJesus"), and reads Greek badly.
 > - Tesseract and Docling have not been run for real: Tesseract isn't installed, and
 >   Docling would first have to download its models.
-> - Chinese, Japanese and Korean text can't go in the PDF text layer; the export says so.
+> - Greek, Chinese, Japanese and Korean text can't go in the PDF text layer; the export says so.
 
 **Seen.** Text and EPUB exports report success but hold only "no OCR data" placeholders,
 even with OCR switched on and "Apply all" run. PDFs have no searchable text.
