@@ -140,6 +140,15 @@ _FURNITURE_MAX_WIDTH = 4.0          # of the median text-line height
 _FURNITURE_MAX_GAP_FRAC = 0.12      # of the scan width
 _FURNITURE_LEVEL_SLACK = 1.0        # of the median text-line height
 
+# A column of numbers beside the text, as on a contents page: it is part of the
+# text, for the crop and for the margins. No other rule can tell: the numbers
+# stand apart from the text like a hand's pieces do, and only the first and the
+# last are where a page number could be. What marks them is that several narrow
+# print blobs line up, each level with a line of the text.
+_NUMBERS_MIN = 3
+_NUMBERS_ALIGN = 1.0                # of the median text-line height
+_NUMBERS_MAX_GAP_FRAC = 0.25        # of the scan width, to the text
+
 # Whole letters. The box is measured on thresholded ink, which leaves out the
 # soft edge of the letters, the dots on some i's, and what was dropped as lying
 # beside the text although the box cuts through it. A piece that crosses the
@@ -631,6 +640,40 @@ def _trim_stray_marks(comps: list[dict], w: int, h: int,
     return kept
 
 
+def _number_columns(beside: list[dict], column: list[dict], line_h: float,
+                    w: int, is_print) -> list[dict]:
+    """The blobs of *beside* that form a column of numbers next to the text
+    *column*. See _NUMBERS_*."""
+    left = min(c["box"][0] for c in column)
+    right = max(c["box"][2] for c in column)
+
+    def level_with_text(c: dict) -> bool:
+        centre = (c["box"][1] + c["box"][3]) / 2.0
+        return any(o["box"][1] <= centre <= o["box"][3] for o in column)
+
+    found = []
+    for side in ([c for c in beside if c["box"][2] <= left],
+                 [c for c in beside if c["box"][0] >= right]):
+        side = [c for c in side if level_with_text(c)
+                and max(left - c["box"][2], c["box"][0] - right)
+                <= _NUMBERS_MAX_GAP_FRAC * w]
+        printed = [c for c in side if is_print(c)]
+        # Notes in the margin line up as well, but run wider than a number
+        if len(printed) < _NUMBERS_MIN or any(
+                c["box"][2] - c["box"][0] > _FURNITURE_MAX_WIDTH * line_h
+                for c in printed):
+            continue
+        best: list[dict] = []
+        for edge in (0, 2):         # numbers align on the left or on the right
+            for c in printed:
+                group = [o for o in printed if abs(o["box"][edge]
+                         - c["box"][edge]) <= _NUMBERS_ALIGN * line_h]
+                best = max(best, group, key=len)
+        if len(best) >= _NUMBERS_MIN:
+            found += best
+    return found
+
+
 def _crosses(inner: tuple, box: list[int]) -> bool:
     """*inner* lies partly inside and partly outside *box*."""
     l, t, r, b = inner
@@ -934,6 +977,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
                          or centre >= last[1] - level)
                     and _is_print(c))
 
+        numbers = _number_columns(beside, column, line_h, w, _is_print)
+        beside = [c for c in beside if c not in numbers]
         page_numbers = [c for c in beside if _is_page_number(c)]
         beside = [c for c in beside if c not in page_numbers]
         total_ink = sum(c["area"] for c in comps) or 1

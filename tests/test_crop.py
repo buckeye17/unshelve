@@ -706,3 +706,51 @@ def test_grey_print_on_the_crop_edge_is_reported():
     for x in range(300, 440, 28):
         gray[180:206, x + 9:x + 13] = 160
     assert crop._whole_letters(gray, None, text, body, 14)[1] >= 3
+
+
+# ── Columns of numbers ────────────────────────────────────────────────────────
+
+def _join_lines(page: np.ndarray, rows, left: int, right: int) -> None:
+    """Close the gaps between the words, so that a line is one piece."""
+    for y in rows:
+        page[y + 5:y + 9, left:right] = 25
+
+
+def make_contents_page(chapter_numbers: bool = False) -> np.ndarray:
+    """Lines of text with page numbers in a column of their own; the first
+    and last number are narrower than the others."""
+    page = np.full((1400, 1000, 3), (215, 220, 226), dtype=np.uint8)
+    rows = range(200, 1000, 80)
+    for k, y in enumerate(rows):
+        for x in range(200, 640, 14):
+            page[y:y + 14, x:x + 8] = 25
+        digits = 1 if y in (rows[0], rows[-1]) else 2 + k % 2
+        _digits(page, 800 - 12 * digits, y, digits)
+        if chapter_numbers and k % 2:
+            _digits(page, 140, y, 1)
+    page[rows[4]:rows[4] + 14, 800:806] = 25        # one is set wider
+    _join_lines(page, rows, 200, 640)
+    return page
+
+
+@pytest.mark.parametrize("chapter_numbers", [False, True])
+def test_tight_text_crop_keeps_columns_of_numbers(chapter_numbers):
+    """Elect in the Son 11, God's Greater Glory 9: the numbers of a contents
+    page were taken for a hand beside the text. They are text, for the crop
+    and for centring the page."""
+    result, _ = _tight(make_contents_page(chapter_numbers))
+    params = result["params"]
+    _assert_box(params["crop_box"], [140 if chapter_numbers else 200,
+                                     200, 806, 934], "numbers cut")
+    assert params["cut_ink"] == 0
+    assert params["column_x"] == [params["crop_box"][0],
+                                  params["crop_box"][2]]
+
+
+def test_notes_in_the_margin_are_no_column_of_numbers():
+    page, body = make_held_page()
+    _join_lines(page, range(200, 1200, 30), body[0], body[2])
+    for y in (290, 320, 350, 380):
+        _digits(page, 860, y, 8 if y != 380 else 3)
+    column = _tight(page)[0]["params"]["column_x"]
+    assert abs(column[0] - body[0]) <= 4 and abs(column[1] - body[2]) <= 4

@@ -90,16 +90,16 @@ What holds until step 3 adds issues:
 
 **The test:** on 2026-12-27 a coding agent that knew only `AGENTS.md` and the guide took the first
 16 scans of *Elect in the Son* to a searchable PDF. What it stumbled over in the tools and the
-guide is fixed. It also found three defects in the processing. The first is fixed:
+guide is fixed. It also found three defects in the processing. The first two are fixed:
 
 - The automatic crop shaved letters at the edge without a warning. It now takes in whole letters,
   dots and rules, and a page whose crop still runs through ink goes to Review as "ink on the crop
   edge". Grey print that is cut is reported, not taken in.
+- A column of numbers beside the text, as on a contents page, was taken for a hand or a page
+  number. It counts as text now, for the crop and for the margins.
 
 Still open:
 
-- A column of page numbers beside the text isn't counted as part of it (`column_x`), unless the
-  crop happens to run through it. The margins of a contents page can come out uneven.
 - The printed 7 at the foot of scan 7 and the 9 at the head of scan 9 are not detected. That
   leaves the pages before them in Review as "order unconfirmed".
 - Print that lies wholly outside the crop isn't flagged.
