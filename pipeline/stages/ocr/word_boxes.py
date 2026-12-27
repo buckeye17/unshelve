@@ -8,6 +8,7 @@ registry skips it.)
 """
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 # White that PP-OCR's boxes have above and below the letters, as a part of
@@ -18,6 +19,21 @@ _TRIM_TOP, _TRIM_BOTTOM = 0.17, 0.05
 _INK = 128              # darker than this is print
 _REACH_OUT = 1 / 3      # how far a side may move, in box heights: away from
 _REACH_IN = 1 / 6       # its word, and into it
+
+
+def ink_mask(image: np.ndarray) -> np.ndarray:
+    """Which pixels of a page are print."""
+    if image.ndim == 3:
+        # OpenCV: ten times as fast as numpy's mean over the colours
+        image = cv2.transform(image, np.full((1, 3), 1 / 3, np.float32))
+    return image < _INK
+
+
+def white_columns(ink: np.ndarray, top: int, bottom: int) -> np.ndarray:
+    """Which columns are white all through the middle of a line. Tails of the
+    neighbouring lines stay out of it."""
+    trim = (bottom - top) // 5
+    return ~ink[max(0, top + trim):max(0, bottom - trim)].any(axis=0)
 
 
 def _widest_gap(white: np.ndarray, start: int, stop: int) -> tuple[int, int] | None:
@@ -35,12 +51,11 @@ def _widest_gap(white: np.ndarray, start: int, stop: int) -> tuple[int, int] | N
     return start + int(begins[i]), start + int(ends[i])
 
 
-def fit_to_print(lines: list[list[dict]], image: np.ndarray) -> list[list[dict]]:
-    """*lines* of words, each left to right, with their boxes on the print.
+def fit_to_print(lines: list[list[dict]], ink: np.ndarray) -> list[list[dict]]:
+    """*lines* of words, each left to right, with their boxes on the print
+    (*ink*, from ink_mask).
     A side with no white near it (slanted or touching letters, a photograph,
     light print on a dark cover) stays where it was."""
-    grey = image if image.ndim == 2 else image.mean(axis=2)
-    ink = grey < _INK
     out = []
     for line in lines:
         fitted, previous_end = [], 0
@@ -49,9 +64,7 @@ def fit_to_print(lines: list[list[dict]], image: np.ndarray) -> list[list[dict]]
             height = y1 - y0
             box = (x0, y0 + round(_TRIM_TOP * height),
                    x1, y1 - round(_TRIM_BOTTOM * height))
-            # The middle of the line: tails of neighbouring lines stay out
-            white = ~ink[max(0, y0 + height // 5):
-                         max(0, y1 - height // 5)].any(axis=0)
+            white = white_columns(ink, y0, y1)
             if height > 0 and not white[max(0, x0):max(0, x1)].all():
                 reach_out = round(_REACH_OUT * height)
                 reach_in = min(round(_REACH_IN * height), (x1 - x0) // 2)

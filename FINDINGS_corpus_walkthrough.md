@@ -285,13 +285,20 @@ save and reopen, and changes no other page. "Reset page" returns it to the autom
 > (`tests/check_pdf_search.py`). Tesseract isn't installed; choosing it gives an error saying
 > so. Page numbers and blank pages still use EasyOCR.
 >
+> `word_fixes.py` then puts back spaces lost in tight print ("ofJesus", "W.Torrance") and
+> turns "LoRD" into "LORD". On 22 transcribed pages this took lost spaces from 31 to 14 (most
+> of the rest stand beside a dropped footnote number) and wrong words from 1.67% to 1.28%.
+> Nearly all the gain is on two tightly set books; on the 11 pages the rules were not
+> written for, one space came back. On all 142 sample scans the rules change 37 of 46,881
+> words, none of them wrongly as far as could be seen.
+>
 > **Checked** in the app on 12 pages of *Kept for Jesus*: all three exports held the book's
 > text, phrases could be found in the PDF, two-column index pages read in order, and a reset
 > page was read again. That was with EasyOCR.
 >
 > **Left:**
-> - PP-OCRv6 drops or misreads many small raised footnote numbers, still loses a space here
->   and there in tightly set lines ("ofJesus"), and reads Greek badly.
+> - PP-OCRv6 drops or misreads many small raised footnote numbers, now the most common
+>   mistake, and reads Greek badly.
 > - Tesseract and Docling have not been run for real: Tesseract isn't installed, and
 >   Docling would first have to download its models.
 > - Greek, Chinese, Japanese and Korean text can't go in the PDF text layer; the export says so.

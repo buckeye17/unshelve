@@ -228,9 +228,9 @@ def _print(*spans, h=100, w=400):
 
 
 def _fit(boxes, image):
-    from pipeline.stages.ocr.word_boxes import fit_to_print
+    from pipeline.stages.ocr.word_boxes import fit_to_print, ink_mask
     words = [{"bbox": (x0, 10, x1, 64), "text": "word"} for x0, x1 in boxes]
-    return [w["bbox"] for w in fit_to_print([words], image)[0]]
+    return [w["bbox"] for w in fit_to_print([words], ink_mask(image))[0]]
 
 
 def test_word_boxes_move_to_the_gaps():
@@ -253,6 +253,62 @@ def test_word_boxes_stay_without_a_gap_to_move_to():
         assert [(b[0], b[2]) for b in _fit([(58, 128)], image)] == [(58, 128)]
 
 
+def _fixed(*lines):
+    """Lines of words after the word fixes, joined up again."""
+    from pipeline.stages.ocr.word_boxes import ink_mask
+    from pipeline.stages.ocr.word_fixes import fix_words
+    words = [[{"bbox": (100 * i, 10, 100 * i + 90, 64), "text": t}
+              for i, t in enumerate(line.split())] for line in lines]
+    return [" ".join(w["text"] for w in line)
+            for line in fix_words(words, ink_mask(_print()))]
+
+
+@pytest.mark.parametrize("read, meant", [
+    ("the ofJesus ofjustification, ofthe ofa",
+     "the of Jesus of justification, of the of a"),
+    ("the ofsin offaith of'sons' ifsomeone If“many”",
+     "the of sin of faith of 'sons' if someone If “many”"),
+    ("world.”Jeremias Two?”Reformed end.The", "world.” Jeremias Two?” Reformed end. The"),
+    ("grace,which all,”and", "grace, which all,” and"),
+    ("W.Torrance J.V.Fesko StanleyJ. Grenz",
+     "W. Torrance J.V. Fesko Stanley J. Grenz"),
+    ("“many”is the“many”", "“many” is the “many”"),
+    # A straight mark closes the quotation that is open, or opens one
+    ('"The Works,"trans. said,"God', '"The Works," trans. said, "God'),
+    ("the LoRD LoRD's G0D", "the LORD LORD's GOD"),
+])
+def test_word_fixes(read, meant):
+    assert _fixed(read) == [meant]
+
+
+def test_quotation_runs_on_to_the_next_line():
+    assert _fixed('he wrote "The Works', 'of Arminius,"trans. by') \
+        == ['he wrote "The Works', 'of Arminius," trans. by']
+
+
+@pytest.mark.parametrize("text", [
+    "the offer offered offends office off offspring often oftentimes iffy ifs",
+    "the Ph.D. PhD. D.Phil. M.Div. e.g., (i.e., p.m. U.S. D.D.,” J.V.",
+    "the 1:14; (11:16,28), 1b,2 1,000 3.3.5-8 world,”³ sin,”²³ own.”38",
+    "the God’s don’t Arminius's McCall Lord God www.One.Two a@b.Com",
+    "la oferta oficial",                     # a page that is not in English
+])
+def test_word_fixes_leave_the_rest_alone(text):
+    assert _fixed(text) == [text]
+
+
+def test_split_word_is_cut_at_the_white_gap():
+    from pipeline.stages.ocr.word_boxes import ink_mask
+    from pipeline.stages.ocr.word_fixes import fix_words
+    ink = ink_mask(_print((50, 90), (102, 200)))
+    words = [[{"bbox": (50, 10, 200, 64), "text": t}]
+             for t in ("ofJesus", "the")]
+    first, second = fix_words(words, ink)[0]
+    assert (first["text"], second["text"]) == ("of", "Jesus")
+    assert first["bbox"][0] == 50 and second["bbox"][2] == 200
+    assert 90 <= first["bbox"][2] == second["bbox"][0] <= 102
+
+
 @pytest.fixture
 def fake_rapidocr(monkeypatch):
     """The PP-OCRv6 tool reading scripted lines of (text, x0, x1)."""
@@ -265,7 +321,8 @@ def fake_rapidocr(monkeypatch):
                   for text, x0, x1 in line)
             for y, line in zip(range(100, 2000, 60), lines))
         monkeypatch.setattr(ppocr_tool, "_load_engine", lambda: (
-            lambda image: SimpleNamespace(word_results=results)))
+            lambda image: SimpleNamespace(boxes=[0] * len(results),
+                                          word_results=results)))
         return ppocr_tool.run_ocr(np.full((H, W, 3), 255, np.uint8), {})
     return read
 
@@ -283,11 +340,8 @@ def test_ppocr_puts_no_spaces_into_chinese(fake_rapidocr):
     assert out["full_text"] == "漢字"
 
 
-def test_ppocr_blank_page(monkeypatch):
-    from types import SimpleNamespace
+def test_live_ppocr_page_without_text():
     from pipeline.stages.ocr import ppocr_tool
-    monkeypatch.setattr(ppocr_tool, "_load_engine", lambda: (
-        lambda image: SimpleNamespace(word_results=None)))
     out = ppocr_tool.run_ocr(np.full((H, W, 3), 255, np.uint8), {})
     assert (out["full_text"], out["words"], out["confidence"]) == ("", [], None)
 

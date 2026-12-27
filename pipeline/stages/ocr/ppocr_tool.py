@@ -70,7 +70,8 @@ def _unspaced(words: list[dict]) -> bool:
 
 def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
     from pipeline.stages.ocr.text_layout import layout_text
-    from pipeline.stages.ocr.word_boxes import fit_to_print
+    from pipeline.stages.ocr.word_boxes import fit_to_print, ink_mask
+    from pipeline.stages.ocr.word_fixes import fix_words
     try:
         engine = _load_engine()
     except ImportError as exc:
@@ -82,7 +83,9 @@ def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
 
     lines, confidences = [], []
     # RapidOCR takes colours in OpenCV's order
-    for printed_line in engine(image[..., ::-1].copy()).word_results or ():
+    found = engine(image[..., ::-1].copy())
+    # On a page without text its word_results hold a placeholder, not words
+    for printed_line in found.word_results if found.boxes is not None else ():
         line = []
         for text, confidence, corners in printed_line:
             if corners is None or not text.strip():
@@ -94,7 +97,9 @@ def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
             confidences.append(float(confidence))
         lines.append(sorted(line, key=lambda w: w["bbox"][0]))
 
-    words = [word for line in fit_to_print(lines, image) for word in line]
+    ink = ink_mask(image)
+    words = [word for line in fit_to_print(fix_words(lines, ink), ink)
+             for word in line]
     full_text, blocks, ordered = layout_text(
         words, bool(params.get("paragraph", True)),
         "" if _unspaced(words) else " ")
