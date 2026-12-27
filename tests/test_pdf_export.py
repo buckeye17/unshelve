@@ -96,3 +96,52 @@ def test_unreadable_pages_are_named(book, tmp_path):
     book["pages"] = book["pages"][2:]
     with pytest.raises(ValueError):
         export_pdf(book, {}, out)
+
+
+# ── Page images ───────────────────────────────────────────────────────────────
+
+def _page_images(book, tmp_path, image, **settings):
+    """The image as the PDF holds it: (compression, bytes, pixels)."""
+    from exporters.pdf_exporter import export_pdf
+    from store.cache import ImageCache
+    ImageCache(tmp_path / ".unshelve").save_processed("s0.png", image)
+    out = tmp_path / "out.pdf"
+    export_pdf(book, settings, out)
+    page = PdfReader(str(out)).pages[0]
+    raw = page["/Resources"]["/XObject"].get_object()
+    stored = next(iter(raw.values())).get_object()
+    return (stored["/Filter"], len(stored._data),
+            np.array(page.images[0].image.convert("RGB")))
+
+
+def _text_page():
+    """Black marks on white, more to the left than to the right."""
+    rng = np.random.default_rng(1)
+    page = np.full((600, 400, 3), 255, np.uint8)
+    for y in range(40, 560, 12):
+        for x in range(30, 300, 9):
+            page[y:y + rng.integers(3, 9), x:x + rng.integers(2, 7)] = 0
+    return page
+
+
+@pytest.mark.parametrize("settings", [{}, {"lossless": True},
+                                      {"colour_mode": "Greyscale"}])
+def test_black_and_white_pages_are_stored_exactly_and_small(
+        book, tmp_path, settings):
+    page = _text_page()
+    kind, size, pixels = _page_images(book, tmp_path, page, **settings)
+    assert "/CCITTFaxDecode" in str(kind)
+    assert (pixels == page).all()
+
+    page[0, 0] = (254, 255, 255)        # no longer pure black and white
+    assert size < _page_images(book, tmp_path, page)[1] / 4
+
+
+@pytest.mark.parametrize("colour", [(255, 255, 0), (128, 128, 128)])
+def test_pages_with_colour_or_grey_keep_it(book, tmp_path, colour):
+    """Yellow highlighting has only the values 0 and 255, too."""
+    page = _text_page()
+    page[100:200, 320:390] = colour
+    kind, _, pixels = _page_images(book, tmp_path, page)
+    assert "/DCTDecode" in str(kind)
+    assert abs(pixels[150, 355].astype(int) - colour).max() < 6

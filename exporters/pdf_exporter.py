@@ -59,17 +59,24 @@ def _convert_colour(image: np.ndarray, mode: str) -> np.ndarray:
     return image  # Colour
 
 
-def _image_to_bytes(image: np.ndarray, lossless: bool, quality: int) -> tuple[bytes, str]:
+def _pdf_image(image: np.ndarray, lossless: bool,
+               quality: int) -> Image.Image | io.BytesIO:
+    """*image* the way it goes into the PDF."""
+    grey = image if image.ndim == 2 else image[..., 0]
+    if ((grey == 0) | (grey == 255)).all() \
+            and (image.ndim == 2 or (image == image[..., :1]).all()):
+        # Pure black and white, as binarized pages are: one bit per pixel.
+        # The PDF then holds it as a fax image (CCITT group 4), which is
+        # exact and takes a small part of a JPEG's size.
+        return Image.fromarray(grey).convert("1", dither=Image.Dither.NONE)
     pil = Image.fromarray(image)
     buf = io.BytesIO()
     if lossless:
         pil.save(buf, format="PNG", optimize=True)
-        return buf.getvalue(), "PNG"
     else:
-        if pil.mode != "RGB":
-            pil = pil.convert("RGB")
-        pil.save(buf, format="JPEG", quality=quality, optimize=True)
-        return buf.getvalue(), "JPEG"
+        pil.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+    buf.seek(0)
+    return buf
 
 
 def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult:
@@ -147,7 +154,6 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
                 continue
 
         image = _convert_colour(image, colour_mode)
-        img_bytes, fmt = _image_to_bytes(image, lossless, quality)
 
         h_px, w_px = image.shape[:2]
         # Fit image into usable area maintaining aspect ratio
@@ -161,8 +167,8 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
         y_off = mt + (usable_h - fit_h) / 2
 
         pdf.add_page()
-        buf = io.BytesIO(img_bytes)
-        pdf.image(buf, x=x_off, y=y_off, w=fit_w, h=fit_h)
+        pdf.image(_pdf_image(image, lossless, quality),
+                  x=x_off, y=y_off, w=fit_w, h=fit_h)
 
         ocr = ocr_by_index.get(page["index"])
         if ocr and proc_path.exists():

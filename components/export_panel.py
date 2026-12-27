@@ -70,7 +70,7 @@ def build_export_modal() -> dmc.Modal:
                                 allowDeselect=False,
                             )),
                             html.Div([
-                                html.Div("JPEG quality", className="field-label"),
+                                html.Div("JPEG quality (colour and grey pages)", className="field-label"),
                                 dmc.Slider(
                                     id="pdf-jpeg-quality",
                                     min=1, max=100, step=1, value=85,

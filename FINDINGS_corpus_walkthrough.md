@@ -68,7 +68,7 @@ Each numbered item can be taken on its own unless it says otherwise. Each cause 
 In Git Bash, write paths as `C:/...`. A `/c/...` path containing an apostrophe
 (*God's Greater Glory*) is not converted and fails.
 
-`pytest tests -q` gave 178 passed before the fixes and 314 after. `check_sparse_print` measures
+`pytest tests -q` gave 178 passed before the fixes and 319 after. `check_sparse_print` measures
 the limits that tell a nearly empty page from a blank one; rerun it before changing them.
 
 ## Results after the fixes
@@ -90,8 +90,8 @@ blanks are among them. "Covered print" is as below.
 
 These books were run with `process_books`, which uses the app's own pipeline; "Processed" is
 the number of finished pages on disk. The app itself was tried on a small book
-(item 8). Fixes A to C under "Ideas for the leftovers" came later; only *Middle Knowledge*
-was counted again after them.
+(item 8). All nine were run again after fixes A to C under "Ideas for the leftovers", with text
+recognition: the counts are the same, and no page failed.
 
 ## Results before the fixes
 
@@ -490,6 +490,12 @@ item 2, which gives the check many more numbers.
 > and a damaged one stopped the export.
 >
 > **Checked:** every size and the margins in tests, and a 120 × 180 mm export from the app.
+>
+> **Later: smaller files.** Pages that are pure black and white, about 95% of a book, are now
+> stored at one bit per pixel. That is exact, unlike JPEG, and *Arminian Theology* went from
+> 308 to 56 MB, *Calvinism: A Biblical and Theological Critique* from 657 to 41 MB. Pages with
+> colour or grey, such as highlighting and covers, are JPEGs as before; the quality setting
+> applies only to them.
 
 PDF export itself worked: 206 pages in 22 seconds, 201.6 MB.
 
