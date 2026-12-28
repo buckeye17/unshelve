@@ -114,8 +114,11 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
     # The built-in fonts' own encoding: Latin-1 plus curly quotes and dashes
     pdf.core_fonts_encoding = "cp1252"
 
-    if project.get("export_settings", {}).get("epub", {}).get("title"):
-        pdf.set_title(project["export_settings"]["epub"]["title"])
+    details = project.get("export_settings", {}).get("epub", {})
+    if details.get("title"):
+        pdf.set_title(details["title"])
+    if details.get("author"):
+        pdf.set_author(details["author"])
 
     warnings: list[str] = []
     ocr_by_index: dict[int, dict] = {}

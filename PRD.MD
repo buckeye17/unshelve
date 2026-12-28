@@ -317,8 +317,9 @@ Opened from the top nav "Export ↗" button. Contains three tabs:
 #### Tab 3 — EPUB
 - Output file path
 - Book metadata: Title, Author, Language, ISBN (optional), Cover image (file picker or "use page 1")
-- Chapter detection: not supported in v1 *(backlog item)*
-- Embed images: None | Figures only (OCR-detected) | All pages as fallback
+- The metadata is kept with the book and shown again at the next export
+- Chapters, footnotes and paragraphs are found by themselves (§10.3); an agent can correct them
+- Embed images: Pictures and tables | None | An image of every page
 - Font: System default | Embed custom font (file picker)
 - **Export EPUB** button
 
@@ -1063,16 +1064,19 @@ Each exporter is a standalone module exporting a single function. No base class 
 - EPUB 3 supports HTML5 content documents, so rich markup (headings, tables, figures) maps cleanly
 - Embedded CSS for typography (font size, line height, margins)
 - Embedded cover image
-- Table of contents generated from heading structure (`toc.ncx` + `nav.xhtml`)
-- Optional: embedded images for figures detected by OCR
-- Metadata: dc:title, dc:creator, dc:language, dc:identifier (ISBN if supplied)
+- Table of contents with parts, chapters and sections (`toc.ncx` + `nav.xhtml`), and a list of the printed pages
+- Footnotes that reading apps show in place (`epub:type="noteref"` and `"footnote"`)
+- Metadata: dc:title, dc:creator, dc:language, dc:identifier (ISBN if supplied), accessibility metadata
 
 **Process:**
-1. Run same OCR + markup conversion as Text Exporter (HTML mode)
-2. For each chapter, create an `ebooklib.epub.EpubHtml` item
-3. If "Embed images — Figures only": extract figure bounding boxes from OCR result, crop from processed page image, embed as `EpubImage` items and reference via `<img>` tags in the HTML
-4. If "Embed images — All pages as fallback": embed the entire processed page image for any page where OCR confidence is below a configurable threshold (default TBD; see §9.1 confidence note) or where `confidence` is `None`
-5. Build `EpubBook`, write spine, add TOC, write to `.epub` file
+1. `pipeline/book/layout.py`: tell what each printed line is (text, heading, quotation, footnote, running header, picture) and find each footnote's mark in the text
+2. `pipeline/book/outline.py`: find the chapters from the contents page, or from the look of the pages when there is none
+3. `pipeline/book/blocks.py`: make paragraphs, joined across pages, with split words put together and running headers left out
+4. Write one file per chapter, crop the pictures from the processed pages, and link footnotes and the printed contents
+5. If "An image of every page": put the image of each page before its text
+6. Name in the warning what did not work out: footnotes without a mark, chapters whose page was not found
+
+What was set by hand wins: `outline`, and `roles` and `pictures` of a page, in the project file. Text from an OCR tool that gives no place for each line (Docling) goes in page by page as the tool formats it.
 
 ---
 
@@ -1139,7 +1143,7 @@ Serialised to `project.unshelve.json` in the input directory. `store/project.py`
 
 Items removed from v1 scope are tracked in [BACKLOG.md](BACKLOG.md). Summary:
 
-- Automatic chapter/section detection for text & EPUB splitting
+- Splitting text exports into chapters (the EPUB has them, see §10.3)
 - Spine-shadow removal for bound books
 - Handwriting recognition
 - Right-to-left / vertical text layout (Arabic, Chinese, Japanese)

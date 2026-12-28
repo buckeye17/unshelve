@@ -20,7 +20,11 @@ a tool can't do without comes first, and the rest are options:
     unshelve read-text "C:\Books\My Book" 12-15 --lines
     unshelve correct-text "C:\Books\My Book" 12 "tbe elect" "the elect" --why "The print has an h"
     unshelve raise-issue "C:\Books\My Book" 45 "missing scan" --saw "..." --recommends "..."
-    unshelve export "C:\Books\My Book" epub --settings title="My Book" author="A. Writer"
+    unshelve set-details "C:\Books\My Book" --title "My Book" --author "A. Writer" --why "..."
+    unshelve set-outline "C:\Books\My Book" --chapters "9: Preface" "13: 1. Beginnings" --why "..."
+    unshelve set-lines "C:\Books\My Book" 12 3,7-9 quote --why "..."
+    unshelve set-pictures "C:\Books\My Book" 40 --regions 200,300,1900,1400 --why "A table"
+    unshelve export "C:\Books\My Book" epub
 
 `unshelve <command> --help` has the details of each.
 
@@ -40,9 +44,10 @@ a tool can't do without comes first, and the rest are options:
 6. If you changed a crop, `process` again: the margins of other pages may follow, and it names those
    pages.
 7. If the user wants the text proofread, do that now: see below.
-8. `export` as the user asked (pdf, epub, text). It is refused while a page is in Review or an issue
+8. If the user wants an EPUB, check its structure: see below.
+9. `export` as the user asked (pdf, epub, text). It is refused while a page is in Review or an issue
    is not settled.
-9. Report: the files, what you changed, and what waits for the user. `journal` and `issues` have the
+10. Report: the files, what you changed, and what waits for the user. `journal` and `issues` have the
    lists. When the user has settled the issues, go on from step 1.
 
 ## Reasons for Review
@@ -93,6 +98,31 @@ spelling, odd grammar and the printer's own errors stay.
 
 Corrections are kept apart from the recognised text and outlive processing the page again. Where one
 no longer clearly fits, unshelve asks the user itself.
+
+## Structuring the EPUB
+
+unshelve finds the chapters, footnotes, paragraphs and pictures itself. Check them once the text is
+read and corrected:
+
+1. `structure` lists the title and author, the chapters, the footnotes that no mark in the text was
+   found for, and the pages with pictures.
+2. `set_details`: title and author as the title page has them, and the ISBN from the page with the
+   copyright.
+3. Compare the chapters with the contents page (`look`). If one is missing, misnamed or on the wrong
+   page, give the whole corrected list to `set_outline`. If only a letter is misread, correct the
+   text on the contents page instead.
+4. For each footnote without a mark, `look` at the page. Usually the small number in the text was
+   misread or missed: add it with `correct_text` at the end of its word ("grace." to "grace.7", or
+   raised after another number: "12:32" to "12:32²"). Or the number before the footnote itself was
+   misread. If the line is no footnote, use `set_lines`.
+5. Look at the pages with pictures, and at tables, formulas and diagrams that `sheet` shows. What
+   text can't show becomes a picture with `set_pictures`; dirt that was taken for a picture goes
+   with no regions.
+6. `structure` with `pages` says what each printed line is. Use it where a page looks unusual, and
+   put wrong ones right with `set_lines`.
+
+The export names what is still open. A footnote without a link is still in the book, so it holds
+nothing back.
 
 ## Setting a crop by hand
 

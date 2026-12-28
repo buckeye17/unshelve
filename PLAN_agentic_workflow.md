@@ -1,7 +1,7 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** steps 1 to 3 of the order of work are built.
+**Status:** steps 1 to 4 of the order of work are built.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -131,6 +131,44 @@ Docling; the export says so. A line that the OCR missed entirely can't be added.
 Copying a book from the library and the finished files back is up to the agent for now; the queue
 of step 7 will do it.
 
+### Built in step 4
+
+| Module | What it does |
+|---|---|
+| `pipeline/book/page_marks.py` | Finds the printed rules and the pictures on a finished page |
+| `pipeline/book/layout.py` | Says what each printed line is: text, heading, quotation, footnote, running header, or lettering in a picture. Finds the mark in the text that each footnote belongs to |
+| `pipeline/book/outline.py` | Finds the chapters, from the contents page and the pages it names, or from the look of the pages when there is none |
+| `pipeline/book/blocks.py` | Makes paragraphs of the lines, across pages and pictures, and puts split words together |
+| `exporters/epub_exporter.py` | Writes the EPUB: chapters nested under their parts, footnotes linked both ways, pictures with their captions, and the printed page numbers |
+| `agent/commands.py` | New tools: `structure`, `set_outline`, `set_details`, `set_lines`, `set_pictures` |
+
+How it works:
+
+- **It is worked out at each export,** from the text with its corrections. Only what is set by hand
+  is stored, in `project.unshelve.json`, and it wins over what is found.
+- **Nothing is dropped silently.** A footnote without a mark in the text stays in the book without
+  a link. The export names those pages, and settings that no longer fit their page.
+- **Tables and formulas** become images where the agent marks them with `set_pictures`. They are
+  not told from text by themselves.
+- **Title, author, language and ISBN** are kept with the book. The web app shows them when you export.
+
+**The test:** four books from the library, with 1,192 scans.
+
+| Book | Chapters found | Footnotes linked | Chapters found with the contents page hidden |
+|---|---|---|---|
+| Kept for Jesus | 16 of 16 | 92 of 96 | 16 |
+| Calvinism and Middle Knowledge | 23 of 23 | 314 of 328 | 23 |
+| Elect in the Son | 13 of 13 | 211 of 215 | 12 |
+| The Book of Why | 16 of 16 | has none | 16 |
+
+`tests/check_epub.py` and Calibre's checker find no faults in the four files.
+`tests/compare_epubs.py` counts the words against the recognised text: what is missing is running
+headers, page numbers, lettering in pictures and the covers.
+
+Limits: an index in three columns is read across two of them. Endnotes without numbers get no
+links. The structure needs text with a place for each line, so with the OCR tool Docling the pages
+go in as Docling formats them.
+
 ## How the built-in agent works
 
 - The pipeline runs first, without a model. The agent only does what needs judgement.
@@ -243,7 +281,7 @@ report, and set limits there.
 | 1 (built) | Shared state on disk, versions, logic out of the callbacks | The web app works as before, and nothing is lost if the browser closes before Save |
 | 2 (built) | CLI and MCP server | A coding agent takes a sample book from scans to PDF without the web app |
 | 3 (built) | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
-| 4 | EPUB structure | A sample book has its real chapters and working footnotes |
+| 4 | EPUB structure (built) | A sample book has its real chapters and working footnotes |
 | 5 | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
 | 6 | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |

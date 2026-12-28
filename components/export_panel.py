@@ -137,7 +137,8 @@ def build_export_modal() -> dmc.Modal:
                             )),
                             _field("Title", dcc.Input(
                                 id="epub-title", type="text",
-                                className="field-input", placeholder="Book title",
+                                className="field-input",
+                                placeholder="<name of the folder>",
                                 debounce=True, style={"width": "100%"})),
                             _field("Author", dcc.Input(
                                 id="epub-author", type="text",
@@ -146,7 +147,8 @@ def build_export_modal() -> dmc.Modal:
                             _row([
                                 _field("Language", dcc.Input(
                                     id="epub-language", type="text",
-                                    className="field-input", value="en",
+                                    className="field-input",
+                                    placeholder="en",
                                     debounce=True, style={"width": "100%"})),
                                 _field("ISBN (optional)", dcc.Input(
                                     id="epub-isbn", type="text",
@@ -155,8 +157,12 @@ def build_export_modal() -> dmc.Modal:
                             ]),
                             _field("Embed images", dmc.Select(
                                 id="epub-embed-images", size="xs",
-                                data=["None", "All pages as fallback"],
-                                value="None",
+                                data=[{"label": "Pictures and tables",
+                                       "value": "Pictures"},
+                                      {"label": "None", "value": "None"},
+                                      {"label": "An image of every page",
+                                       "value": "All pages as fallback"}],
+                                value="Pictures",
                                 allowDeselect=False,
                             )),
                             html.Button("Export EPUB", id="btn-export-epub",

@@ -383,6 +383,47 @@ def set_stages(input_dir, tools: dict[str, str],
         return project["stage_configs"]
 
 
+def set_outline(input_dir, chapters: list[dict] | None) -> None:
+    """The chapters, each with title, page (a file name) and level; None goes
+    back to those that are found."""
+    with change(input_dir) as project:
+        for chapter in chapters or []:
+            find_page(project, chapter["page"])
+        project["outline"] = chapters
+
+
+def set_details(input_dir, **details: str) -> None:
+    """What the book is called and who wrote it: title, author, language,
+    isbn, for the files made of it."""
+    with change(input_dir) as project:
+        for name, value in details.items():
+            if name not in ("title", "author", "language", "isbn"):
+                raise BookError(f"A book has no detail {name}.")
+            project["export_settings"]["epub"][name] = value.strip()
+
+
+def set_line_roles(input_dir, filename: str, raw: list[str],
+                   lines: list[int], role: str | None) -> None:
+    """Say what printed lines are (one of pipeline.book.layout.ROLES), or with
+    None leave it to be found. *raw* is every line of the page as the text
+    recognition read it, *lines* are the numbers of those meant, from 0."""
+    from pipeline.book.corrections import find_line
+    with change(input_dir) as project:
+        page = find_page(project, filename)
+        kept = [entry for entry in page["roles"] if find_line(
+            raw, entry["read"], None, entry["line"]) not in lines]
+        new = [] if role is None else [
+            {"read": raw[line], "line": line, "role": role} for line in lines]
+        page["roles"] = sorted(kept + new, key=lambda entry: entry["line"])
+
+
+def set_pictures(input_dir, filename: str, pictures: dict | None) -> None:
+    """The pictures on a page: the size of the page and their boxes, as left,
+    top, right, bottom. None goes back to those that are found."""
+    with change(input_dir) as project:
+        find_page(project, filename)["pictures"] = pictures
+
+
 def set_margin_design(input_dir, design: dict) -> None:
     """The margins a run settled on, so that single pages edited later and
     the next run fit in with it."""

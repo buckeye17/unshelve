@@ -2,6 +2,7 @@
 to tell the user when some or all of it is missing."""
 from __future__ import annotations
 
+import html
 import re
 
 _LISTED = 10   # page numbers named in a warning before it says "and N more"
@@ -60,3 +61,16 @@ def markup(ocr: dict, fmt: str) -> str | None:
         return None
     body = re.search(r"<body[^>]*>(.*)</body>", text, re.S | re.I)
     return body.group(1) if fmt == "html" and body else text
+
+
+def blocks_html(ocr: dict) -> str:
+    """The blocks of a tool that gives no printed lines, as HTML."""
+    tags = {"heading_1": "h2", "heading_2": "h3", "table": "pre"}
+    out = []
+    for block in sorted(ocr.get("blocks") or [],
+                        key=lambda b: b.get("reading_order", 0)):
+        text = html.escape((block.get("text") or "").strip())
+        tag = tags.get(block.get("block_type"), "p")
+        if text:
+            out.append(f"<{tag}>{text}</{tag}>")
+    return "\n".join(out)

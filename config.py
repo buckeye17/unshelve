@@ -117,7 +117,7 @@ DEFAULT_PROJECT = {
         "text": {"output_dir": None, "format": "Plain text", "granularity": "Single file"},
         "epub": {
             "output_path": None, "title": "", "author": "", "language": "en",
-            "isbn": "", "cover_image": None, "embed_images": "None",
+            "isbn": "", "cover_image": None, "embed_images": "Pictures",
         },
     },
 }

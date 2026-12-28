@@ -20,8 +20,12 @@ from typing import Literal, NamedTuple
 from agent.pictures import NoPicture
 from pipeline.edits import EditRefused
 from store.book import (BookError, find_page, find_stage, kept_pages,
-                        open_book, read_book, set_blank, set_reviewed,
-                        set_stage_enabled, set_stage_tool, unprocessed_pages)
+                        open_book, read_book, set_blank, set_line_roles,
+                        set_reviewed, set_stage_enabled, set_stage_tool,
+                        unprocessed_pages)
+from store.book import set_details as store_details
+from store.book import set_outline as store_outline
+from store.book import set_pictures as store_pictures
 from store.issues import (SETTLED, WITH_AGENT, close, correct_line, find_issue,
                           held_back, text_of, unsettled)
 from store.issues import raise_issue as put_to_user
@@ -262,7 +266,9 @@ def export(book: str, format: Literal["pdf", "epub", "text"], *,
     """Write the finished book to its folder. Refused while a page is waiting
     in Review or an issue is not settled. *settings* are optional. pdf: output_path, page_size,
     colour_mode, jpeg_quality, include_ocr_layer. epub: output_path, title,
-    author, language, isbn, embed_images. text: output_dir. *overwrite*
+    author, language, isbn (better set for good with set_details),
+    embed_images (Pictures: those that structure names; None; or All pages as
+    fallback: an image of every page before its text). text: output_dir. *overwrite*
     replaces an earlier file; without it an existing one is left alone."""
     global _last_job
     import runtime
@@ -503,6 +509,259 @@ def correct_text(book: str, page: str, wrong: str, right: str, *, why: str,
     return f"{did}\nThe line now says: {after or '(no text)'}"
 
 
+# ── The structure of the EPUB ─────────────────────────────────────────────────
+
+def structure(book: str, pages: str | None = None) -> str:
+    """How the book goes into the EPUB: its title and author, its chapters in
+    the form that set_outline takes, the footnotes that no mark in the text
+    was found for, and the pages with pictures. With *pages* (up to 20
+    positions such as 12 or 12-15) instead what each printed line of them is:
+    text, heading, quote, note (a footnote), header (a running header or page
+    number, left out), picture (lettering inside a picture) or skip, with the
+    number and the place of the line, and where the pictures are."""
+    from pipeline.book.layout import book_layout
+    from pipeline.book.outline import book_outline
+    from store.cache import ImageCache
+    project = open_book(_folder(book))
+    cache = ImageCache(Path(project["input_dir"]) / ".unshelve")
+    chosen = pages and _pages(project, pages, _MOST_TEXT_PAGES)
+    wanted = [p for p in kept_pages(project) if not p.get("is_blank")]
+    unread = sum(not cache.ocr_path(p["filename"]).exists() for p in wanted)
+    if unread == len(wanted):
+        raise Refused("The text of this book has not been read. Turn the step "
+                      "ocr on and process it.")
+    layout = book_layout(project, cache)
+    outline = book_outline(project, layout)
+    note = [f"The text of {unread} page(s) has not been read yet, so this is "
+            f"not final. Process the book first."] if unread else []
+    if chosen:
+        return "\n\n".join(note + [_page_structure(layout, i, page)
+                                   for i, page in chosen])
+    return "\n".join(note + _book_structure(project, layout, outline))
+
+
+def _book_structure(project: dict, layout, outline) -> list[str]:
+    from exporters.run import _details
+    details = _details(Path(project["input_dir"]))
+    lines = [", ".join(f"{name}: {value or '(not set)'}"
+                       for name, value in details.items())]
+    source = {"set": "set by hand", "contents": "from the contents page",
+              "pages": "from the look of the pages, as no contents page was "
+                       "found", "none": "none found"}[outline.source]
+    lines.append(f"\nChapters, {source}:")
+    for chapter in outline.chapters:
+        sheet = layout.sheets[chapter.sheet]
+        lines.append(f"  {'>' * (chapter.level - 1)}{sheet.position}: "
+                     f"{chapter.title}" + (
+                         "" if chapter.sure else "    (this title was not "
+                         "found on the page)"))
+    if outline.lost:
+        lines.append("Named by the contents page, but not found in the book: "
+                     + "; ".join(outline.lost))
+    loose = [note for note in layout.notes if not note.ref]
+    lines.append(f"\nFootnotes: {len(layout.notes)}, "
+                 f"{len(layout.notes) - len(loose)} linked to their marks in "
+                 f"the text")
+    if loose:
+        lines.append("Without a mark in the text:")
+        for note in loose:
+            told = " (told from the notes around it)" if note.guessed else ""
+            lines.append(f"  p.{layout.sheets[note.sheet].position}, note "
+                         f"{note.mark or '?'}{told}: "
+                         f"{_shortened(note.parts[0][1][0].text)}")
+    pictures = [sheet for sheet in layout.sheets if sheet.pictures]
+    lines.append("\nPages with pictures: " + (", ".join(
+        f"p.{sheet.position}" + (f" ({len(sheet.pictures)})"
+                                 if len(sheet.pictures) > 1 else "")
+        for sheet in pictures) or "none"))
+    lost = [(sheet, what) for sheet in layout.sheets for what in sheet.lost]
+    if lost:
+        lines.append("\nSet by hand, but fitting the page no longer. Set them "
+                     "again:")
+        lines += [f"  p.{sheet.position}: {what}" for sheet, what in lost]
+    return lines
+
+
+def _page_structure(layout, position: int, page: dict) -> str:
+    sheet = next((s for s in layout.sheets if s.position == position), None)
+    head = f"── p.{position} ({_number(page)}) ──"
+    if sheet is None:
+        return f"{head}\nnot in the book (blank, or left out)"
+    if sheet.cover:
+        return f"{head}\na cover, which goes in as a picture"
+    lines = [head]
+    if not sheet.lines:
+        lines.append("no printed lines: " + (
+            "its text has not been read" if sheet.ocr is None else
+            "no words found, or the text recognition tool does not say where "
+            "they are"))
+    lines += [f"{line.n + 1} {[int(v) for v in line.box]} {line.role}"
+              f"{' (set by hand)' if line.by_hand else ''}: {line.text}"
+              for line in sorted(sheet.lines, key=lambda line: line.n)]
+    by_hand = " (set by hand)" if page.get("pictures") is not None else ""
+    lines.append(f"Pictures{by_hand}: " + (", ".join(
+        str([int(v) for v in box]) for box in sheet.pictures) or "none"))
+    lines += [f"Set by hand, but fitting no longer: {what}"
+              for what in sheet.lost]
+    return "\n".join(lines)
+
+
+def set_outline(book: str, chapters: list[str] | None = None, *, why: str,
+                automatic: bool = False) -> str:
+    """Set the list of chapters of the EPUB, all of them at once, when
+    structure shows it wrong. Each is written as structure gives it: the
+    position of its first page in the scans, a colon and its title, such as
+    "21: 1. How It Began", with a > in front for each level below the first
+    (">35: ..." for a chapter in a part). A chapter begins at its title where
+    the page has it, or else at the top of the page. *automatic* goes back to
+    the chapters that are found. *why* goes into the journal."""
+    import re
+    _need_reason(why)
+    if automatic == bool(chapters):
+        raise Refused("Give either the chapters or automatic.")
+    project = open_book(_folder(book))
+    outline, above, last = [], 0, 0
+    for text in chapters or []:
+        match = re.fullmatch(r"\s*(>*)\s*(\d+)\s*:\s*(\S.*?)\s*", text)
+        if not match:
+            raise Refused(f"\u201c{text}\u201d is not written as 21: Title.")
+        level = len(match[1]) + 1
+        if level > above + 1:
+            raise Refused(f"\u201c{text}\u201d is more than one level below the "
+                          f"chapter before it.")
+        position, page = _page(project, match[2])
+        if page.get("is_blank") or page.get("left_out"):
+            raise Refused(f"p.{position} is not in the book. Give the first "
+                          f"page of \u201c{match[3]}\u201d that is.")
+        if position < last:
+            raise Refused(f"\u201c{match[3]}\u201d on p.{position} comes after a "
+                          f"chapter on p.{last}. List them in the order of "
+                          f"the book.")
+        above, last = level, position
+        outline.append({"title": match[3], "page": page["filename"],
+                        "level": level})
+    store_outline(project["input_dir"], None if automatic else outline)
+    did = "chapters: back to those that are found" if automatic \
+        else f"set {len(outline)} chapters"
+    record(project["input_dir"], did, why)
+    return did
+
+
+def set_details(book: str, *, why: str, title: str | None = None,
+                author: str | None = None, language: str | None = None,
+                isbn: str | None = None) -> str:
+    """Set what the book is called and who wrote it, as its title page and the
+    page with the copyright say: for the EPUB, and the title for the PDF too.
+    *language* is a code such as en or de. What you leave out stays as it is.
+    *why* goes into the journal."""
+    import re
+    _need_reason(why)
+    given = {name: value for name, value in (
+        ("title", title), ("author", author), ("language", language),
+        ("isbn", isbn)) if value is not None}
+    if not given:
+        raise Refused("Give at least one of: title, author, language, isbn.")
+    if language and not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*",
+                                     language):
+        raise Refused(f"{language} is no code for a language. Give one such "
+                      f"as en, de or pt-BR.")
+    folder = open_book(_folder(book))["input_dir"]
+    store_details(folder, **given)
+    did = "set " + ", ".join(f"{name} to {value or '(nothing)'}"
+                             for name, value in given.items())
+    record(folder, did, why)
+    return did
+
+
+def set_lines(book: str, page: str, lines: str,
+              role: Literal["text", "heading", "quote", "note", "skip",
+                            "automatic"], *, why: str) -> str:
+    """Say what printed lines of a page are in the EPUB, where structure shows
+    them wrong. *lines* are their numbers, such as 3 or 12-15. heading: a
+    heading inside a chapter. quote: a quotation set apart. note: footnotes; a
+    line that begins with a number begins a new one. skip: left out, such as a
+    running header or dirt. text: plain text after all. automatic: back to
+    what is found. A line that is only misread is for correct_text instead.
+    *why* goes into the journal."""
+    _need_reason(why)
+    project = open_book(_folder(book))
+    position, entry = _page(project, page)
+    text = _text(project, position, entry)
+    numbers = _numbers(lines, len(text.raw))
+    set_line_roles(project["input_dir"], entry["filename"], text.raw,
+                   [n - 1 for n in numbers],
+                   None if role == "automatic" else role)
+    did = f"p.{position}, line {lines}: {role}"
+    record(project["input_dir"], did, why, [entry["filename"]])
+    return did + "".join(f"\n{n} {text.lines[n - 1]}" for n in numbers)
+
+
+def set_pictures(book: str, page: str, *, why: str,
+                 regions: list[str] | None = None,
+                 automatic: bool = False) -> str:
+    """Set which parts of a page go into the EPUB as pictures, all of them at
+    once, where structure shows them wrong: a drawing, a photograph, or a
+    table or formula that text can't show. Each region is left,top,right,bottom
+    in the pixels of the finished page, as look shows them on its rulers. Text
+    inside a region is left out of the running text. No regions: the page has
+    no pictures. *automatic* goes back to what is found. *why* goes into the
+    journal."""
+    _need_reason(why)
+    if automatic == (regions is not None):
+        raise Refused("Give either the regions or automatic.")
+    from PIL import Image
+    from store.cache import ImageCache
+    project = open_book(_folder(book))
+    folder = project["input_dir"]
+    position, entry = _page(project, page)
+    pictures = None
+    if not automatic:
+        path = ImageCache(Path(folder) / ".unshelve").processed_path(
+            entry["filename"])
+        if not path.exists():
+            raise Refused(f"p.{position} has not been processed.")
+        with Image.open(path) as image:
+            size = image.size
+        pictures = {"size": list(size),
+                    "boxes": [_region(r, size) for r in regions]}
+    store_pictures(folder, entry["filename"], pictures)
+    did = f"p.{position}, pictures: " + (
+        "back to those that are found" if automatic else
+        ", ".join(map(str, pictures["boxes"])) or "none")
+    record(folder, did, why, [entry["filename"]])
+    return did
+
+
+def _numbers(lines: str, most: int) -> list[int]:
+    """The numbers in a list such as 3,12-15."""
+    chosen: set[int] = set()
+    for part in str(lines).split(","):
+        first, dash, last = (s.strip() for s in part.partition("-"))
+        if not first.isdigit() or dash and not last.isdigit():
+            raise Refused(f"{lines!r} is not a list of lines such as 3 or "
+                          f"12-15.")
+        chosen.update(range(int(first), int(last or first) + 1))
+    if not chosen or min(chosen) < 1 or max(chosen) > most:
+        raise Refused(f"The page has lines 1 to {most}.")
+    return sorted(chosen)
+
+
+def _region(text: str, size: tuple[int, int]) -> list[int]:
+    try:
+        left, top, right, bottom = (
+            round(float(v)) for v in str(text).strip("[] ").split(","))
+    except ValueError:
+        raise Refused(f"{text!r} is not left,top,right,bottom.") from None
+    if not (0 <= left < right <= size[0] and 0 <= top < bottom <= size[1]):
+        raise Refused(f"{text} is not inside the page, which has {size[0]} x "
+                      f"{size[1]} pixels.")
+    return [left, top, right, bottom]
+
+
+def _shortened(text: str, most: int = 70) -> str:
+    return text if len(text) <= most else text[:most].rstrip() + "\u2026"
+
+
 # ── Asking the user ───────────────────────────────────────────────────────────
 
 def raise_issue(book: str, page: str,
@@ -651,12 +910,13 @@ def guide() -> str:
 # In the order they are listed
 TOOLS = (guide, status, process, page_info, look, sheet, read_text,
          change_step, reset_page, mark_blank, accept, correct_text,
+         structure, set_outline, set_details, set_lines, set_pictures,
          raise_issue, issues, close_issue, set_step, export, journal, changes)
 # These follow a job of the process they run in, which the command line
 # itself does until the job ends
 JOB_TOOLS = (progress, stop)
-READ_ONLY = {guide, status, page_info, look, sheet, issues, journal, changes,
-             progress}
+READ_ONLY = {guide, status, page_info, look, sheet, structure, issues,
+             journal, changes, progress}
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

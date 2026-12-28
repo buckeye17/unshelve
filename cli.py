@@ -78,6 +78,8 @@ def _add_argument(sub: argparse.ArgumentParser, p: inspect.Parameter) -> None:
         options = {"nargs": "+", "type": _pair, "metavar": "NAME=VALUE"}
     elif "list[int]" in kind:
         options = {"type": _numbers, "metavar": "LEFT,TOP,RIGHT,BOTTOM"}
+    elif "list[str]" in kind:
+        options = {"nargs": "*", "metavar": p.name.upper().rstrip("S")}
     elif kind.startswith("typing.Literal"):
         options = {"choices": p.annotation.__args__}
     elif kind in ("<class 'int'>", "int | None"):

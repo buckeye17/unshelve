@@ -4,6 +4,8 @@ from __future__ import annotations
 from dash import callback, Output, Input, State
 from dash.exceptions import PreventUpdate
 
+_DETAILS = ("title", "author", "language", "isbn")
+
 
 # ── Toggle export modal ────────────────────────────────────────────────────────
 
@@ -14,6 +16,24 @@ from dash.exceptions import PreventUpdate
 )
 def cb_toggle_export_modal(n_clicks):
     return bool(n_clicks)
+
+
+@callback(
+    Output("epub-title",    "value"),
+    Output("epub-author",   "value"),
+    Output("epub-language", "value"),
+    Output("epub-isbn",     "value"),
+    Input("export-modal",   "opened"),
+    State("store-project",  "data"),
+    prevent_initial_call=True,
+)
+def cb_show_book_details(opened, project):
+    """What is known about the book, which an agent may have set."""
+    if not opened or not project or not project.get("input_dir"):
+        raise PreventUpdate
+    from store.book import read_book
+    details = read_book(project["input_dir"])["export_settings"]["epub"]
+    return tuple(details[name] for name in _DETAILS)
 
 
 # ── Export loading overlays driven by store-export-status ────────────────────
@@ -129,6 +149,16 @@ def cb_start_export_epub(n_clicks, project, out_path, title, author,
                           language, isbn, embed_images):
     if not n_clicks:
         raise PreventUpdate
+    if project and project.get("input_dir"):
+        # Kept with the book, for the next export and for the PDF
+        from store.book import set_details
+        from store.lock import BookBusy
+        try:
+            set_details(project["input_dir"], title=title or "",
+                        author=author or "", language=language or "",
+                        isbn=isbn or "")
+        except BookBusy:
+            pass    # the export says so itself
     return _start(project, "epub", {
         "output_path": out_path, "title": title, "author": author,
         "language": language, "isbn": isbn, "embed_images": embed_images,

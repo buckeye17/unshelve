@@ -100,6 +100,28 @@ class Correction(BaseModel):
     issue: Optional[int] = None         # the issue it is the answer to
 
 
+class LineRole(BaseModel):
+    """What one printed line of a page is in the book's text, where that was
+    told wrongly (see pipeline.book.layout). The line is found again by its
+    words, as for a Correction."""
+    read: str
+    line: int = 0
+    role: str                           # one of pipeline.book.layout.ROLES
+
+
+class PagePictures(BaseModel):
+    """Which parts of a page are pictures, where that was told wrongly."""
+    size: list[int]                     # of the finished page they belong to
+    boxes: list[list[int]] = Field(default_factory=list)
+
+
+class Chapter(BaseModel):
+    """An entry in the list of chapters that was set by hand."""
+    title: str
+    page: str                           # its first page, by file name
+    level: int = 1
+
+
 class Shape(BaseModel):
     """How a page was turned and cropped when the user decided something about
     it, to tell whether that still holds for the page as it is now."""
@@ -127,6 +149,10 @@ class Page(BaseModel):
     # Not part of the book: the second copy of a page, for example
     left_out: bool = False
     corrections: list[Correction] = Field(default_factory=list)
+    # For the EPUB: what was set by hand about its lines and pictures (None:
+    # the pictures that are found)
+    roles: list[LineRole] = Field(default_factory=list)
+    pictures: Optional[PagePictures] = None
     # The code that last processed the page from its scan (see version.py);
     # edits made to the page since then don't change it.
     commit: Optional[str] = None
@@ -196,7 +222,7 @@ class EpubExportSettings(BaseModel):
     language: str = "en"
     isbn: str = ""
     cover_image: Optional[str] = None
-    embed_images: str = "None"
+    embed_images: str = "Pictures"
 
 
 class ExportSettings(BaseModel):
@@ -221,6 +247,9 @@ class Project(BaseModel):
     export_settings: ExportSettings = Field(default_factory=ExportSettings)
     processed: Optional[RunRecord] = None
     issues: list[Issue] = Field(default_factory=list)
+    # The chapters as set by hand; None: as the book's contents page and its
+    # pages show them (see pipeline.book.outline)
+    outline: Optional[list[Chapter]] = None
 
     # ── Persistence ────────────────────────────────────────────────────────────
 

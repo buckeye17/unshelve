@@ -668,7 +668,8 @@ def _content(kind, path) -> str:
         with zipfile.ZipFile(path) as z:
             return html.unescape("".join(
                 re.sub(r"<[^>]+>", " ", z.read(n).decode("utf-8"))
-                for n in sorted(z.namelist()) if "page_" in n))
+                for n in sorted(z.namelist())
+                if re.search(r"(front|chapter_\d+)\.xhtml$", n)))
     from pypdf import PdfReader
     return "\n".join(p.extract_text() for p in PdfReader(path).pages)
 

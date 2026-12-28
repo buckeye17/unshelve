@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from exporters.types import ExportResult
-from store.book import kept_pages, open_book
+from store.book import BookError, kept_pages, open_book, read_book
 from store.issues import held_back
 from store.lock import book_lock
 
@@ -55,6 +55,18 @@ def _settled(input_dir: Path) -> dict:
     return {**project, "pages": kept_pages(project)}
 
 
+def _details(input_dir: Path) -> dict:
+    """The title, author, language and ISBN that were set for the book."""
+    try:
+        stored = read_book(input_dir)["export_settings"]["epub"]
+    except BookError:
+        stored = {}
+    return {"title": stored.get("title") or input_dir.name,
+            "author": stored.get("author") or "",
+            "language": stored.get("language") or "en",
+            "isbn": stored.get("isbn") or ""}
+
+
 def with_defaults(input_dir: Path, fmt: str, settings: dict | None) -> dict:
     given = {key: value for key, value in (settings or {}).items()
              if value is not None and str(value).strip() != ""}
@@ -75,8 +87,7 @@ def with_defaults(input_dir: Path, fmt: str, settings: dict | None) -> dict:
     elif fmt == "epub":
         defaults = {
             "output_path": str(input_dir / f"{input_dir.name}.epub"),
-            "title": input_dir.name, "author": "", "language": "en",
-            "isbn": "", "embed_images": "None",
+            **_details(input_dir), "embed_images": "Pictures",
         }
     else:
         raise ValueError(f"Unknown format {fmt}; use one of {FORMATS}.")

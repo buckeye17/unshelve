@@ -98,6 +98,9 @@ class ImageCache:
     def blank_path(self, filename: str) -> Path:
         return self.cache_dir / (Path(filename).stem + "_blank.json")
 
+    def marks_path(self, filename: str) -> Path:
+        return self.cache_dir / (Path(filename).stem + "_marks.json")
+
     # ── Save / load ───────────────────────────────────────────────────────────
 
     def save_image(self, path: Path, image: np.ndarray) -> None:
@@ -182,6 +185,15 @@ class ImageCache:
         try:
             return json.loads(p.read_text(encoding="utf-8"))
         except Exception:
+            return None
+
+    def save_marks(self, filename: str, data: dict) -> None:
+        self.marks_path(filename).write_text(json.dumps(data), encoding="utf-8")
+
+    def load_marks(self, filename: str) -> Optional[dict]:
+        try:
+            return json.loads(self.marks_path(filename).read_text("utf-8"))
+        except (OSError, ValueError):
             return None
 
     # ── Convenience ──────────────────────────────────────────────────────────
