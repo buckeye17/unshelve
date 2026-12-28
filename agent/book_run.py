@@ -1,0 +1,442 @@
+"""The built-in agent takes a whole book through its jobs.
+
+    process -> pages in Review -> a look at every other page -> (process again
+    if a crop has changed) -> proofreading -> title and chapters -> export
+
+What it does to the book it does with the tools of agent.commands, so the
+journal and the issues are the same as with a coding agent. Which pages are
+done is kept next to the project file: a run that was paused, or that waits
+for the user's answers, goes on where it was.
+"""
+from __future__ import annotations
+
+import json
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Callable, NamedTuple
+
+from agent import commands, costs, jobs
+from agent.chat import ModelError, open_chat
+from agent.conversation import FINISHED, Outcome, converse
+from agent.costs import CostError, Limit, OverLimit, Spending
+from agent.jobs import BOOK, CLEAN, FLAGGED, KIND_NAMES, KINDS, TEXT, Job
+from agent.toolbox import Toolbox
+from store import lock
+from store.book import find_stage, kept_pages, open_book, read_book
+from store.cache import ImageCache
+from store.files import replace_file
+from store.issues import WITH_AGENT, hand_back, unsettled
+
+DONE_FILE_NAME = "agent.unshelve.json"
+
+DEFAULT_MODEL = "claude-opus-5-6"
+DEFAULT_EFFORT = "medium"
+
+# A limit is this many times what was measured or estimated
+_ROOM = 1.5
+# The whole-book job is measured on very few books
+_ROOM_FOR_BOOK_JOB = 3.0
+# The most for one page while the model has not been measured
+_UNMEASURED = 1.0
+
+# Changed crops change the margins of other pages, which may then be flagged
+_MOST_ROUNDS = 3
+_SAY_EVERY = 20     # pages
+
+
+# ── What a model costs, as measured ───────────────────────────────────────────
+
+def measured(model: str, effort: str) -> dict | None:
+    """The result of the last calibration (agent.calibrate)."""
+    return costs.load("measured").get(f"{model} {effort}")
+
+
+def out_of_date(result: dict, price: costs.Price) -> str | None:
+    """Why the measured costs may no longer be right."""
+    changed = [what for what, then, now in (
+        ("the instructions, tools or picture sizes", result["fingerprint"],
+         jobs.fingerprint()),
+        ("the prices", result["prices"], price_mark(price))) if then != now]
+    return f"Since this model was measured on {result['at'][:10]}, " \
+           f"{' and '.join(changed)} have changed. Calibrate again for a " \
+           f"sound estimate." if changed else None
+
+
+def price_mark(price: costs.Price) -> list:
+    return [price.rates, price.long_from, price.long]
+
+
+def page_limits(result: dict | None) -> dict[str, float]:
+    if not result:
+        return dict.fromkeys(KINDS, _UNMEASURED)
+    return {kind: (_ROOM_FOR_BOOK_JOB if kind == BOOK else _ROOM)
+            * result["kinds"][kind]["p95"]
+            if kind in result["kinds"] else _UNMEASURED for kind in KINDS}
+
+
+def estimate_cost(result: dict | None, work: dict[str, list]) -> float | None:
+    """None when a kind of work that is needed has not been measured."""
+    needed = {kind: len(pages) for kind, pages in work.items() if pages}
+    if not result or set(needed) - set(result["kinds"]):
+        return None
+    return sum(count * result["kinds"][kind]["mean"]
+               for kind, count in needed.items())
+
+
+# ── What is done ──────────────────────────────────────────────────────────────
+
+class Done:
+    """Which pages have been looked over and proofread, each with the state
+    of the page that this holds good for."""
+
+    def __init__(self, folder: str) -> None:
+        self._path = Path(folder) / DONE_FILE_NAME
+        try:
+            self._keys = json.loads(self._path.read_text("utf-8"))
+        except (FileNotFoundError, ValueError):
+            self._keys = {}
+
+    def has(self, kind: str, name: str, key: str) -> bool:
+        return self._keys.get(kind, {}).get(name) == key
+
+    def add(self, kind: str, name: str, key: str) -> None:
+        self._keys.setdefault(kind, {})[name] = key
+        replace_file(self._path, lambda temp: temp.write_text(
+            json.dumps(self._keys, indent=1), encoding="utf-8"))
+
+
+def work_left(project: dict, done: Done, proofread: bool, epub: bool,
+              layout=None) -> dict[str, list[int]]:
+    """The pages that each kind of work is still to be done for. Without
+    *proofread* only those are read whose footnotes lack a mark, for an EPUB;
+    *layout* is needed to find them."""
+    pages = project["pages"]
+    flagged = jobs.pages_in_review(project)
+    clean = [i for i in jobs.pages_with_print(project) if i not in flagged
+             and not done.has(CLEAN, pages[i - 1]["filename"],
+                              jobs.look_key(pages[i - 1]))]
+    text = []
+    if proofread or epub:
+        wanted = None if proofread else jobs.loose_notes(layout)
+        # A page the user is asked about may change with the answer
+        waiting = {i["page"] for i in unsettled(project) if i["kind"] != "text"}
+        text = [i for i in jobs.pages_to_proofread(project)
+                if (wanted is None or i in wanted)
+                and (name := pages[i - 1]["filename"]) not in waiting
+                and not done.has(TEXT, name,
+                                 jobs.text_key(project, pages[i - 1]))]
+    book = [0] if epub and not done.has(BOOK, "", jobs.book_key(project)) \
+        else []
+    return {FLAGGED: flagged, CLEAN: clean, TEXT: text, BOOK: book}
+
+
+def layout_of(project: dict):
+    """Takes some seconds for a whole book."""
+    from pipeline.book.layout import book_layout
+    return book_layout(project, _cache(project))
+
+
+def _cache(project: dict) -> ImageCache:
+    return ImageCache(Path(project["input_dir"]) / ".unshelve")
+
+
+# ── Doing a job ───────────────────────────────────────────────────────────────
+
+class Worker:
+    """One model at work on one book."""
+
+    def __init__(self, folder: str, spending: Spending,
+                 limits: dict[str, float], say: Callable[[str], None],
+                 opener=open_chat) -> None:
+        self.folder, self.spending, self.limits = folder, spending, limits
+        self.say, self._open = say, opener
+        self.done: dict[str, list[float]] = {kind: [] for kind in KINDS}
+        self.broken: list[str] = []
+
+    def do(self, job: Job) -> Outcome:
+        """Raises OverLimit when a limit of the run is reached, and
+        ModelError."""
+        family = jobs.FAMILIES[jobs.FAMILY_OF[job.kind]]
+        toolbox = Toolbox(self.folder, family.tools,
+                          {job.page} if job.page else None)
+        price = self.spending.price
+        chat = self._open(price.provider, price.model, self.spending.effort,
+                          family.instructions(), toolbox.tools(), job.parts)
+        project = read_book(self.folder)
+        about = {"book": Path(self.folder).name, "job": job.kind,
+                 "page": project["pages"][job.page - 1]["filename"]
+                 if job.page else None}
+        outcome = converse(
+            chat, toolbox, self.spending, about,
+            Limit("this page" if job.page else "this job",
+                  self.limits[job.kind]),
+            jobs.MOST_STEPS[job.kind], job.left)
+        self.done[job.kind].append(outcome.cost)
+        self.broken += [f"p.{job.page}: {error}" if job.page else error
+                        for error in toolbox.broken]
+        if outcome.ended == FINISHED:
+            return outcome
+        raised = self._put_to_user(job, outcome.ended)
+        return outcome._replace(text=f"Not finished, as {outcome.ended}. " + (
+            "It is raised as an issue." if raised else
+            "What was open about it is settled."))
+
+    def _put_to_user(self, job: Job, why: str) -> bool:
+        """What the agent did not finish is for the user. False when nothing
+        was left to do after all."""
+        project = open_book(self.folder)
+        position = job.page or jobs.pages_with_print(project)[0]
+        page = project["pages"][position - 1]
+        for issue in unsettled(project):
+            if job.kind == FLAGGED and issue["page"] == page["filename"] \
+                    and issue["state"] == WITH_AGENT:
+                hand_back(self.folder, issue["id"], why)
+        if job.kind == FLAGGED and not jobs.open_points(
+                open_book(self.folder), position):
+            return False
+        what = {FLAGGED: "did not finish checking this page",
+                CLEAN: "did not finish looking this page over",
+                TEXT: "did not finish proofreading this page",
+                BOOK: "did not finish checking the title and the chapters of "
+                      "the book"}[job.kind]
+        try:
+            commands._raise(open_book(self.folder), page, "page",
+                            f"unshelve's agent {what}: {why}.",
+                            "Check the title and the chapters yourself."
+                            if job.kind == BOOK else
+                            "Check the page yourself.")
+        except commands.Refused:
+            pass        # there is an issue about this page already
+        return True
+
+
+# ── The whole book ────────────────────────────────────────────────────────────
+
+class Result(NamedTuple):
+    spent: float
+    estimate: float | None
+    by_kind: dict[str, list[float]]     # what each job cost
+    paused: str | None                  # why it stopped before the end
+
+
+def run_book(folder: str, model: str = DEFAULT_MODEL,
+             effort: str = DEFAULT_EFFORT, *, proofread: bool = False,
+             export: tuple[str, ...] = (), overwrite: bool = False,
+             limit: float | None = None, say: Callable[[str], None] = print,
+             opener=open_chat) -> Result:
+    """*limit*: for this run, in dollars, instead of the one that follows from
+    the estimate. Raises CostError, and what agent.commands raises, before
+    anything is spent."""
+    price = costs.price_of(model)
+    result = measured(model, effort)
+    if result is None and limit is None:
+        raise CostError(
+            f"{model} has not been measured with effort {effort}, so there is "
+            f"no estimate to set a limit by. Run calibrate first, or give the "
+            f"most this run may cost with --limit.")
+    # Now, not after processing: is there a sign-in, and is the model known?
+    opener(price.provider, model, effort, "Test", [], ["Test"]).count()
+    with costs.only_run(), _named(f"unshelve's agent ({model})"):
+        project = _prepare(folder, say)
+        done, epub = Done(folder), "epub" in export
+        layout = layout_of(project) if epub and not proofread else None
+        work = work_left(project, done, proofread, epub, layout)
+        estimate = estimate_cost(result, work)
+        if limit is None and estimate is None:
+            raise CostError("Part of this work has not been measured. "
+                            "Calibrate again, or give a --limit.")
+        most = limit if limit is not None else _ROOM * estimate
+        say(describe_work(work, result, estimate))
+        if result and (warning := out_of_date(result, price)):
+            say(warning)
+        say(f"Limit for this run: ${most:.2f}")
+        limits = [Limit("this run", most)]
+        if (month := costs.month_limit()) is not None:
+            limits.append(Limit("this month", month, costs.spent_in_month()))
+        worker = Worker(folder, Spending(price, effort, limits),
+                        page_limits(result), say, opener)
+        paused = None
+        try:
+            _pages(worker, done)
+            if proofread or epub:
+                _texts(worker, done, proofread, epub)
+            if epub:
+                _book(worker, done)
+        except (OverLimit, ModelError, *commands.EXPECTED) as exc:
+            paused = str(exc)       # or the book is in use, say
+        for error in worker.broken:
+            say(f"Error in unshelve, {error}")
+        if paused:
+            say(f"Paused: {paused} What is finished is kept, and the next run "
+                f"goes on from there.")
+        else:
+            _export(folder, export, overwrite, say)
+        spent = worker.spending.total
+        say(f"Spent: ${spent:.2f}"
+            + (f", estimated ${estimate:.2f}" if estimate is not None else ""))
+        return Result(spent, estimate, worker.done, paused)
+
+
+def describe_work(work: dict[str, list[int]], result: dict | None,
+                  estimate: float | None) -> str:
+    lines = []
+    for kind, pages in work.items():
+        if not pages:
+            continue
+        line = f"  {KIND_NAMES[kind]}: {len(pages)}"
+        if result and kind in result["kinds"]:
+            each = result["kinds"][kind]["mean"]
+            line += f" x ${each:.4f} = ${len(pages) * each:.2f}"
+        lines.append(line)
+    if not lines:
+        return "Nothing is left to do for the agent."
+    return "\n".join(["To do:", *lines, f"Estimate: ${estimate:.2f}"
+                      if estimate is not None else "Estimate: none, as this "
+                      "has not been measured"])
+
+
+@contextmanager
+def _named(name: str):
+    """The name that the journal and the issues give."""
+    before, lock.holder_name = lock.holder_name, name
+    try:
+        yield
+    finally:
+        lock.holder_name = before
+
+
+def _prepare(folder: str, say) -> dict:
+    """The book, processed and with its text read."""
+    project = open_book(folder)
+    if not find_stage(project, "ocr").get("enabled", True):
+        commands.set_step(folder, "ocr", enabled=True, why="The agent reads "
+                          "the text, and the files made of the book need it")
+    if _unfinished(open_book(folder)):
+        process(folder, say)
+    return open_book(folder)
+
+
+def _unfinished(project: dict) -> bool:
+    """Whether an image or a text is missing."""
+    cache = _cache(project)
+    return any(not cache.processed_path(page["filename"]).exists()
+               or not cache.ocr_path(page["filename"]).exists()
+               for page in kept_pages(project) if not page.get("is_blank"))
+
+
+def process(folder: str, say) -> None:
+    commands.process(folder)
+    say("Processing the book")
+    say(_wait())
+
+
+def _wait() -> str:
+    """Until the processing or export has ended. Ctrl+C stops the processing,
+    which keeps the finished pages, and then the run."""
+    import runtime
+    try:
+        while True:
+            running, text = commands.job()
+            if not running:
+                return text
+            time.sleep(0.2)
+    except KeyboardInterrupt:
+        runtime.cancel_pipeline()
+        while commands.job()[0]:
+            time.sleep(0.2)
+        raise
+
+
+def _pages(worker: Worker, done: Done) -> None:
+    for _ in range(_MOST_ROUNDS):
+        before = _shapes(worker.folder)
+        _review(worker, done)
+        _look_over(worker, done)
+        # A page that turned out blank changes nothing about the others
+        changed = any(before.get(name, key) != key
+                      for name, key in _shapes(worker.folder).items())
+        if not changed and not _unfinished(open_book(worker.folder)):
+            return
+        process(worker.folder, worker.say)
+
+
+def _shapes(folder: str) -> dict[str, str]:
+    return {page["filename"]: jobs.look_key(page)
+            for page in kept_pages(open_book(folder))
+            if not page.get("is_blank")}
+
+
+def _review(worker: Worker, done: Done) -> None:
+    for position in jobs.pages_in_review(open_book(worker.folder)):
+        project = open_book(worker.folder)
+        # An issue about another page may have settled it
+        if not jobs.open_points(project, position):
+            continue
+        outcome = worker.do(jobs.review(project, position))
+        _say_outcome(worker, position, outcome)
+        _looked_at(worker.folder, done, position)
+
+
+def _look_over(worker: Worker, done: Done) -> None:
+    project = open_book(worker.folder)
+    pages = work_left(project, done, False, False)[CLEAN]
+    for count, position in enumerate(pages, 1):
+        outcome = worker.do(jobs.look_over(open_book(worker.folder), position))
+        _say_outcome(worker, position, outcome)
+        _looked_at(worker.folder, done, position)
+        _say_count(worker, "Looked over", count, len(pages))
+
+
+def _looked_at(folder: str, done: Done, position: int) -> None:
+    page = open_book(folder)["pages"][position - 1]
+    done.add(CLEAN, page["filename"], jobs.look_key(page))
+
+
+def _texts(worker: Worker, done: Done, proofread: bool, epub: bool) -> None:
+    project = open_book(worker.folder)
+    layout = layout_of(project)
+    pages = work_left(project, done, proofread, epub, layout)[TEXT]
+    for count, position in enumerate(pages, 1):
+        project = open_book(worker.folder)
+        outcome = worker.do(jobs.proofread(project, layout, position))
+        _say_outcome(worker, position, outcome)
+        page = project["pages"][position - 1]
+        done.add(TEXT, page["filename"], jobs.text_key(project, page))
+        _say_count(worker, "Proofread", count, len(pages))
+
+
+def _book(worker: Worker, done: Done) -> None:
+    project = open_book(worker.folder)
+    if done.has(BOOK, "", jobs.book_key(project)):
+        return
+    outcome = worker.do(jobs.structure(project))
+    worker.say(f"Title and chapters: {_words(outcome)}  "
+               f"(${outcome.cost:.3f})")
+    done.add(BOOK, "", jobs.book_key(project))
+
+
+def _words(outcome: Outcome) -> str:
+    return " ".join(outcome.text.split())
+
+
+def _say_outcome(worker: Worker, position: int, outcome: Outcome) -> None:
+    words = _words(outcome)
+    if words.lower().strip(".! ") != "fine":
+        worker.say(f"p.{position}: {words}  (${outcome.cost:.3f})")
+
+
+def _say_count(worker: Worker, what: str, count: int, total: int) -> None:
+    if count % _SAY_EVERY == 0 or count == total:
+        worker.say(f"{what}: {count} of {total} pages, "
+                   f"${worker.spending.total:.2f} spent so far")
+
+
+def _export(folder: str, formats, overwrite: bool, say) -> None:
+    for format in formats:
+        try:
+            commands.export(folder, format, overwrite=overwrite)
+        except commands.EXPECTED as exc:
+            say(str(exc))
+            continue
+        say(_wait())

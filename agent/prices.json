@@ -1,0 +1,13 @@
+{
+  "checked": "2026-12-27",
+  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "unit": "US dollars per million tokens. input: at the full price; written: also put into the cache for 5 minutes; read: from the cache; output: with thinking. long: the prices of a request with more input than long_from.",
+  "models": {
+    "claude-opus-5-6": {"provider": "claude", "input": 4.0, "written": 5.0, "read": 0.2, "output": 20.0},
+    "claude-opus-5-5": {"provider": "claude", "input": 4.0, "written": 5.0, "read": 0.2, "output": 20.0},
+    "claude-sonnet-5-6": {"provider": "claude", "input": 2.0, "written": 2.5, "read": 0.1, "output": 10.0},
+    "claude-fable-5-2": {"provider": "claude", "input": 8.0, "written": 10.0, "read": 0.2, "output": 40.0},
+    "claude-haiku-5-5": {"provider": "claude", "input": 0.1, "written": 0.125, "read": 0.01, "output": 0.5,
+      "long_from": 100000, "long": {"input": 0.5, "written": 0.625, "read": 0.05, "output": 2.5}}
+  }
+}

@@ -1,7 +1,8 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** steps 1 to 4 of the order of work are built.
+**Status:** steps 1 to 4 of the order of work are done. Step 5 is built; the measurement of a
+model is still to be made.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -169,6 +170,44 @@ Limits: an index in three columns is read across two of them. Endnotes without n
 links. The structure needs text with a place for each line, so with the OCR tool Docling the pages
 go in as Docling formats them.
 
+### Built in step 5
+
+| Module | What it does |
+|---|---|
+| `agent/book_run.py` | Takes a book through all its work: `unshelve run <book>` |
+| `agent/jobs.py` | The four kinds of job, with their instructions (from `agent/guide.md`), tools and pictures |
+| `agent/conversation.py`, `agent/toolbox.py` | One job: ask, carry out the tools, stop when done or at a limit. A job can only change its own page |
+| `agent/chat.py`, `agent/claude.py` | What a conversation is to unshelve, and the adapter for Claude |
+| `agent/costs.py`, `agent/prices.json` | Prices with the date they were checked, the log of every call, and the limits |
+| `agent/calibrate.py`, `agent/test_set.json` | Measures a model on fixed pages and scores what it did |
+| `agent/own.py` | The commands `run`, `estimate`, `calibrate` and `spending`. They cost money, so they are not tools of the MCP server |
+
+How it works:
+
+- **Four kinds of job:** a page in Review, a look at any other page, proofreading a page, and once
+  per book the title and chapters. Proofreading is optional. Without it, only pages whose
+  footnotes lack a mark are read, for an EPUB.
+- **A run can stop at any time** and goes on where it was, also after you have settled issues. What
+  is done is in `agent.unshelve.json` next to the project file.
+- **What the agent doesn't finish becomes an issue:** a page that reaches its limit or its number of
+  steps, or that the model declines to work on.
+- **The log, the monthly limit and the measured costs** are in the folder `.unshelve` in your home
+  folder, for all books together. One run works at a time, so that the limits hold.
+- **A call that got no answer** is logged and counted with the most it can have cost.
+
+Where it differs from the plan below:
+
+- **The whole book of the test runs only when asked for** (`calibrate --whole-book`), as it costs many
+  times more than the first three steps. Those end by saying what it would cost.
+- **The limit of a page** assumes that what was just sent comes from the cache, which it nearly always
+  does. The limits of the run and the month assume the worst, so they can't be overshot; a page
+  can go over its own by a few cents.
+- **The job for title and chapters** gets 3 times its measured cost, not 1.5, as it is measured on very
+  few books.
+
+Still to do: measure Claude Opus 5.6. This needs a sign-in for the Claude API and your go-ahead to
+spend.
+
 ## How the built-in agent works
 
 - The pipeline runs first, without a model. The agent only does what needs judgement.
@@ -282,7 +321,7 @@ report, and set limits there.
 | 2 (built) | CLI and MCP server | A coding agent takes a sample book from scans to PDF without the web app |
 | 3 (built) | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure (built) | A sample book has its real chapters and working footnotes |
-| 5 | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
+| 5 (built, not yet measured) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
 | 6 | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 

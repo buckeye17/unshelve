@@ -201,6 +201,14 @@ def close(input_dir, number: int, how: str) -> dict:
     return issue
 
 
+def hand_back(input_dir, number: int, why: str) -> None:
+    """The agent did not get done what the user left to it: ask again."""
+    with change(input_dir) as project:
+        issue = find_issue(project, number)
+        _reopen(issue)
+        issue["saw"] += f" (You left this to the agent, but {why}.)"
+
+
 def settle_for_page(project: dict, filename: str, kinds, how: str) -> None:
     """Issues that a decision about the whole page has settled."""
     for issue in unsettled(project):

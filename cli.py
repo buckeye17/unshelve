@@ -1,4 +1,5 @@
-"""The command line: what agent.commands offers, one command each.
+"""The command line: what agent.commands offers, one command each, and the
+commands of unshelve's own agent (agent.own).
 
     unshelve status "C:\\Books\\My Book"
     unshelve change-step "C:\\Books\\My Book" 12 crop --values crop_box=10,20,900,1400 --why "..."
@@ -46,12 +47,13 @@ def build_parser() -> argparse.ArgumentParser:
     """One subcommand per command, from its signature: what it needs is
     positional, choices are options."""
     from agent.commands import TOOLS
+    from agent.own import OWN
     parser = argparse.ArgumentParser(
         prog="unshelve", description="Turn page scans into a clean book. "
         "Agents: start with the command guide.")
     subs = parser.add_subparsers(dest="command", required=True,
                                  metavar="command")
-    for command in TOOLS:
+    for command in TOOLS + OWN:
         doc = " ".join(inspect.getdoc(command).split()).replace("%", "%%")
         sub = subs.add_parser(
             command.__name__.replace("_", "-"), description=doc,
@@ -84,6 +86,8 @@ def _add_argument(sub: argparse.ArgumentParser, p: inspect.Parameter) -> None:
         options = {"choices": p.annotation.__args__}
     elif kind in ("<class 'int'>", "int | None"):
         options = {"type": int}
+    elif "float" in kind:
+        options = {"type": float, "metavar": "DOLLARS"}
     if required and p.kind is not inspect.Parameter.KEYWORD_ONLY:
         sub.add_argument(p.name, **options)
     else:
@@ -92,7 +96,7 @@ def _add_argument(sub: argparse.ArgumentParser, p: inspect.Parameter) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from agent import commands
+    from agent import commands, own
     from store import lock
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):      # book text goes beyond cp1252
@@ -110,13 +114,20 @@ def main(argv: list[str] | None = None) -> int:
             arguments[name] = dict(value)
     try:
         result = command(**arguments)
+        if isinstance(result, bool):    # it has said all there is to say
+            return 0 if result else 1
         if isinstance(result, commands.Picture):
             result = f"{result.text}\nPicture: {_save(result, arguments, out)}"
         print(result, flush=True)
         if command in (commands.process, commands.export):
             return _follow()
-    except commands.EXPECTED as exc:
+    except own.EXPECTED as exc:
         print(exc, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        if command not in own.OWN:
+            raise
+        print("Stopped. What is finished is kept.", file=sys.stderr)
         return 1
     return 0
 

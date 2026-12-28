@@ -18,6 +18,10 @@ A book takes minutes: run `process` in the background if your shell has a time l
 server's processing ends with your session; the command line's ends with the command. Finished
 pages are kept either way.
 
+The commands `run`, `estimate`, `calibrate` and `spending` are for unshelve's own agent, which does the
+same work with a model of its own. `run` and `calibrate` spend the user's money: only start them when
+the user asks for it.
+
 ## Changing unshelve
 
 If a book comes out wrong because of a defect in unshelve, you may fix the code. Fix the cause
@@ -33,6 +37,8 @@ for every book, not the one page.
 - Commit before processing a book for real. Pages made by code with uncommitted changes are
   marked `-dirty`, and nobody can tell later what made them.
 - The MCP server uses changed code from the next call on. The web app needs a restart, and says so.
+- After changing the guide, the tools or `agent/jobs.py`, the measured costs of the built-in agent are
+  out of date. Tell the user, who decides whether to measure again.
 - Test scripts belong in `tests/`. Never commit page scans.
 - New controls in the web app use Dash Mantine Components.
 

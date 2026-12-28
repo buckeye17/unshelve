@@ -96,7 +96,7 @@ unshelve/
 ├── app.py                   # Dash app entry point
 ├── cli.py                   # Command line (unshelve.bat)
 ├── mcp_server.py            # MCP server for coding agents
-├── agent/                   # The agents' tools, shared by both, and their guide
+├── agent/                   # The agents' tools, shared by both, their guide, and unshelve's own agent
 ├── config.py                # App-wide constants & defaults
 ├── assets/                  # CSS, fonts, static images
 ├── components/              # Reusable Dash UI components (all functions)
