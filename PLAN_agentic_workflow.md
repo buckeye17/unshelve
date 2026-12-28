@@ -1,8 +1,8 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** steps 1 to 4 of the order of work are done. Step 5 is built; the measurement of a
-model is still to be made.
+**Status:** steps 1 to 4 of the order of work are done. Step 5 is built and
+Claude Opus 5.6 is measured; a whole book is still to be compared with its estimate.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -207,8 +207,24 @@ Where it differs from the plan below:
 - **The job for title and chapters** gets 3 times its measured cost, not 1.5, as it is measured on very
   few books.
 
-Still to do: measure Claude Opus 5.6. This needs a sign-in for the Claude API and your go-ahead to
-spend.
+Measured on 2026-12-28: Claude Opus 5.6 at effort medium, for $2.89.
+
+| Kind of work | Mean cost per page |
+|---|---|
+| Page in Review | $0.043 |
+| Any other page looked over | $0.023 |
+| Page proofread | $0.047 |
+| Title and chapters, per book | $0.052 |
+
+- 52 of 54 verdicts on pages, footnotes and chapters were right. The pages in Review were judged
+  alike both times.
+- Of 131 misread letters it corrected 46 and introduced none. It put 12 lines to the user, all
+  rightly.
+- The two wrong verdicts are both about how far a page is turned. For the index page (Kept for
+  Jesus, p.200) the test set is wrong: the deskew step had tilted it by about 1 degree, and the
+  model put it straight.
+
+Still to do: run a whole book (`calibrate --whole-book`) and compare it with its estimate, $16.38.
 
 ## How the built-in agent works
 
@@ -323,7 +339,7 @@ report, and set limits there.
 | 2 (built) | CLI and MCP server | A coding agent takes a sample book from scans to PDF without the web app |
 | 3 (built) | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure (built) | A sample book has its real chapters and working footnotes |
-| 5 (built, not yet measured) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
+| 5 (built and measured, whole book still to run) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
 | 6 | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 
