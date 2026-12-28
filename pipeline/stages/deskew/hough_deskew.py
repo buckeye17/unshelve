@@ -1,9 +1,12 @@
-"""Deskew using the Probabilistic Hough Line Transform."""
+"""Deskew using the Probabilistic Hough Line Transform.
+
+The transform looks for lines in steps of a whole degree: finer steps take it
+half a minute per page. The text lines then give the exact angle."""
 from __future__ import annotations
 import numpy as np
 import cv2
 
-from pipeline.stages.deskew import rotate_expanded
+from pipeline.stages.deskew import refine_angle, rotate_expanded
 from pipeline.stages.tool_spec import ToolSpec, ToolResult
 
 PARAMETER_SCHEMA: list[dict] = [
@@ -79,12 +82,12 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
             confidence=0.3, warnings=["All detected lines exceeded max_angle; skipping deskew."],
         )
 
-    median_angle = float(np.median(angles))
+    angle = refine_angle(image, float(np.median(angles)))
     confidence = min(1.0, len(angles) / 20.0)
 
     return ToolResult(
         stage="deskew", tool_name="hough_deskew",
-        params={"skew_angle_degrees": round(median_angle, 3)},
+        params={"skew_angle_degrees": round(angle, 3)},
         confidence=round(confidence, 3), warnings=[],
     )
 

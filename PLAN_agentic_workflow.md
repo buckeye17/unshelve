@@ -221,8 +221,8 @@ Measured on 2026-12-28: Claude Opus 5.6 at effort medium, for $2.89.
 - Of 131 misread letters it corrected 46 and introduced none. It put 12 lines to the user, all
   rightly.
 - The two wrong verdicts are both about how far a page is turned. For the index page (Kept for
-  Jesus, p.200) the test set is wrong: the deskew step had tilted it by about 1 degree, and the
-  model put it straight.
+  Jesus, p.200) the test set was wrong: the deskew step had tilted it by about 1 degree, and the
+  model put it straight. The deskew step measured whole degrees only; it is finer since.
 
 Still to do: run a whole book (`calibrate --whole-book`) and compare it with its estimate, $16.38.
 

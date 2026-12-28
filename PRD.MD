@@ -915,7 +915,7 @@ def process_all(
 
 | Tool | Method |
 |------|--------|
-| `hough_deskew` | Probabilistic Hough line transform on binarised image; finds dominant text-line angle |
+| `hough_deskew` | Probabilistic Hough line transform finds the text-line angle to the nearest degree; row profiles of the text then refine it to 0.05°, part by part of the page, where the lines are clear enough |
 | `projection_profile_deskew` | Horizontal projection profile method: binarises the image, sweeps a range of candidate angles, and selects the angle that maximises the variance of the row-sum projection (peaked, well-separated peaks indicate correct alignment); fast, fully classical, no model required |
 | `dl_deskew` | Regression model (e.g., DocUNet variant) predicting continuous skew angle |
 

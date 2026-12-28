@@ -72,6 +72,64 @@ def test_straight_page_measures_near_zero_skew(tool_name):
     assert abs(detected) < 0.5, f"{tool_name}: phantom skew {detected}° on a straight page"
 
 
+def _lines(columns, fan: float = 0.0) -> np.ndarray:
+    """A page of printed lines, *fan* degrees steeper at the bottom than at
+    the top."""
+    page = np.full((1400, 1000, 3), 235, np.uint8)
+    for y in range(150, 1250, 30):
+        slope = np.tan(np.radians(fan * (y - 700) / 1100))
+        for x in range(150, 850, 14):
+            if (x // 14) % 7 and columns(x):
+                top = round(y + slope * (x - 500))
+                page[top:top + 14, x:x + 8] = 25
+    return page
+
+
+@pytest.mark.parametrize("angle", [0.3, 0.5, -0.65, 1.45, -2.4])
+def test_the_angle_is_finer_than_whole_degrees(angle):
+    """The Hough transform's own steps left most pages up to half a degree
+    from level."""
+    from pipeline.registry import get_tool
+    from pipeline.stages.deskew import rotate_expanded
+
+    tool = get_tool("deskew", "hough_deskew")
+    tilted = rotate_expanded(_lines(lambda x: True), angle)
+    found = tool["compute"](tilted, {})["params"]["skew_angle_degrees"]
+    assert abs(found + angle) <= 0.1
+
+
+def test_an_index_in_columns_is_not_tilted():
+    """Kept for Jesus 200: one degree of tilt put on a straight page of
+    numbers in columns."""
+    from pipeline.stages.deskew import refine_angle
+    page = _lines(lambda x: x // 100 % 2)
+    assert abs(refine_angle(page, 1.0)) <= 0.1
+
+
+def test_lines_that_fan_out_are_level_in_the_middle():
+    from pipeline.stages.deskew import refine_angle
+    assert abs(refine_angle(_lines(lambda x: True, fan=1.2), 0.0)) <= 0.15
+
+
+def test_two_halves_at_different_angles_share_the_tilt():
+    """The Book of Why 261: text above and below a diagram, almost a degree
+    apart. Neither half may set the angle alone."""
+    from pipeline.stages.deskew import refine_angle, rotate_expanded
+    page = _lines(lambda x: True)
+    page[700:] = rotate_expanded(page, -0.8)[700:1400, :1000]
+    assert abs(refine_angle(page, 0.0) - 0.4) <= 0.15
+
+
+def test_a_page_without_lines_keeps_the_first_estimate():
+    from pipeline.stages.deskew import refine_angle
+    specks = np.full((1400, 1000, 3), 235, np.uint8)
+    rng = np.random.default_rng(1)
+    for x, y in zip(rng.integers(20, 970, 900), rng.integers(20, 1370, 900)):
+        specks[y:y + 9, x:x + 9] = 25
+    assert refine_angle(specks, 0.7) == 0.7
+    assert refine_angle(np.full_like(specks, 235), 0.7) == 0.7
+
+
 @pytest.mark.parametrize("tool_name", TOOLS)
 def test_white_rim_of_a_scan_does_not_hide_the_scanner_bed(tool_name):
     """Liberating Romans 205, 229 and 231: the scan's last rows are pure
