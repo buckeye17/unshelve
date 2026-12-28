@@ -305,7 +305,7 @@ not know the models. What both did alike was not checked.
 | Unfinished jobs | 2 | 1, but what was open is settled |
 | Questions to the user | 49 | 38 |
 | Letters introduced | 0 found | 0 found |
-| Pages with a printed quotation that is not marked | 1 | 26 (276 lines) |
+| Pages with a printed quotation that is not marked | 2 (10 lines) | 26 (276 lines) |
 | Pages where only the other kept a row of dots or asterisks as a picture | 25 | 1 |
 | Such pictures that cut or miss the row, among those that differ | 0 | 13 |
 
