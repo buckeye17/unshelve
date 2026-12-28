@@ -262,7 +262,7 @@ Recommended, but the default model is unchanged:
 |---|---|---|
 | Pages in Review | Opus, medium | Sonnet never raised the blurred scan, in 8 looks. Opus did in 3 of 4, counting its first run. There are few such pages, so it costs about $0.43 more per book than Sonnet |
 | Pages looked over | Sonnet, medium | Nothing was left wrong in either run, at half the price. High was no better |
-| Proofreading | Sonnet, high; Opus, medium for an EPUB | Sonnet reads nearly as well as Opus, and introduced nothing, but skips quotations (see the whole book below). Opus still finds a few more commas and quotation marks, for about $4 more per book |
+| Proofreading | Sonnet, high | Nearly as good as Opus, and introduced nothing. Opus still finds a few more commas and quotation marks, for about $4 more per book |
 | Title and chapters | Sonnet, medium | The same author, ISBN and chapters as Opus. Once it left out the subtitle |
 
 An average book would cost about $11.20 that way. `run` and `estimate` take the mix as
@@ -305,7 +305,7 @@ not know the models. What both did alike was not checked.
 | Unfinished jobs | 2 | 1, but what was open is settled |
 | Questions to the user | 49 | 38 |
 | Letters introduced | 0 found | 0 found |
-| Pages with a printed quotation that is not marked | 2 (10 lines) | 26 (276 lines) |
+| Printed quotations that are not marked, and not set as one in the EPUB either | 7 lines | 22 lines, fixed since |
 | Pages where only the other kept a row of dots or asterisks as a picture | 25 | 1 |
 | Such pictures that cut or miss the row, among those that differ | 0 | 13 |
 
@@ -313,19 +313,21 @@ not know the models. What both did alike was not checked.
 - **Text, Sonnet high:** of 76 lines handled differently, most differ only in the spaces between dots.
   It left a few misreadings that Opus corrected or raised, such as "And i" for "And I" (p.176) and an
   omission mark that was not recognised (p.108).
-- **Quotations:** on those 26 pages Sonnet marked none at all, so it skips the step. The EPUB would show
-  the quoted words as the author's own. The PDF is not affected.
-- **Rows of dots** mark what a quotation leaves out. Opus dropped them on 12 pages without a word.
-  Neither model is reliable here.
+- **Quotations:** Opus marked 276 lines on 26 pages that Sonnet did not. That hardly matters: unshelve
+  knows quotations by their small type, and set 254 of these lines as quotations by itself. The other 22
+  became the caption of a row of dots that was kept as a picture. In this book unshelve finds about 94%
+  of the quotation lines without a model. Agents now see which ones, and need not mark them.
+- **Rows of dots** mark what a quotation leaves out. Opus dropped them on 12 pages without a word, and
+  Sonnet's pictures of them were often cut. unshelve now finds the rows itself and sets them as text: all
+  67 in this book, for either run.
+- **Tried and dropped:** telling quotations by the room around them and the distance of their lines as
+  well. It found half of the missing 6%, but made quotations of ordinary paragraphs in other books.
 - **Title:** Sonnet left the title without its subtitle.
 - **Footnotes over two pages:** Sonnet raised five. Three were joined correctly already. Two are a
   defect of unshelve that Opus did not report: the end of note 50 (p.137) went to note 51, and the end
   of note 2 (p.212) to note 4. Both are fixed since.
 
-So the mix holds for a PDF or a text file. For an EPUB, proofread with Opus until unshelve finds
-quotations by their smaller type itself: `--model claude-sonnet-5-6 --models review=claude-opus-5-6
-proofread=claude-opus-5-6`. The test pages don't score quotations or rows of dots, which is why this did
-not show before.
+So the mix holds for the EPUB as well as for a PDF or a text file.
 
 The runs are kept in the folder `.unshelve\kept runs`, and `tests/compare_models.py` compares them.
 

@@ -1,9 +1,12 @@
-"""What is printed on a page besides its text: rules and pictures.
+"""What is printed on a page besides its text: rules, pictures, and rows of
+dots or asterisks.
 
 The rule above the footnotes tells where the text ends, and a picture has to
-be cut out of the page for an EPUB. Both are found on the finished page image
-around the lines that the text recognition read, and are kept next to it in
-the page's ``*_marks.json`` for as long as that image and text stay the same.
+be cut out of the page for an EPUB. A row of dots says that a quotation leaves
+something out, and text recognition mostly passes over it. All are found on
+the finished page image around the lines that the text recognition read, and
+are kept next to it in the page's ``*_marks.json`` for as long as that image
+and text stay the same.
 """
 from __future__ import annotations
 
@@ -13,7 +16,7 @@ import cv2
 import numpy as np
 
 # Raise it when the marks come out differently, so that kept ones are redone
-_VERSION = 2
+_VERSION = 4
 
 _HALF = 2                   # marks are looked for at half the size
 _INK = 150                  # darker than this is ink
@@ -24,14 +27,18 @@ _STROKE = 0.045             # a picture has at least one piece of this size...
 _PICTURE = (0.08, 0.055)    # ...and measures at least this, across and down
 _NEAR = 0.02                # pieces this close belong to one picture
 _SPECK = 0.005              # smaller pieces are dirt, or dots of a grey tone
+_DOT = (0.003, 0.012)       # a dot of a row measures this much...
+_STAR = (0.007, 0.025)      # ...and an asterisk this
+_FEWEST = 3                 # signs in a row
 
 
 def page_marks(cache, filename: str, words: list[dict]) -> dict:
-    """{"rules": [box, ...], "pictures": [box, ...]} in pixels of the finished
-    page, top to bottom. *words* are the recognised ones."""
+    """{"rules": [box, ...], "pictures": [box, ...], "rows": [[box, text],
+    ...]} in pixels of the finished page, top to bottom. *words* are the
+    recognised ones."""
     path = cache.processed_path(filename)
     if not path.exists():
-        return {"rules": [], "pictures": []}
+        return {"rules": [], "pictures": [], "rows": []}
     stamp = [_VERSION, path.stat().st_mtime_ns, len(words)]
     kept = cache.load_marks(filename)
     if kept and kept.get("stamp") == stamp:
@@ -59,7 +66,8 @@ def find_marks(gray: np.ndarray, words: list) -> dict:
             and rule[1] <= box[3] and box[1] <= rule[3] for box in pictures)],
         key=lambda b: b[1])
     return {"rules": [_full(box) for box in rules],
-            "pictures": [_full(box) for box in pictures]}
+            "pictures": [_full(box) for box in pictures],
+            "rows": find_rows(gray)}
 
 
 def _full(box) -> list[int]:
@@ -128,6 +136,67 @@ def _pictures(ink: np.ndarray, rules: list, width: int) -> list[list[int]]:
             continue
         out.append([x0, y0, x1, y1])
     return _merged(out)
+
+
+def find_rows(gray: np.ndarray) -> list[list]:
+    """[box, text] of each row of dots or asterisks that has the height of a
+    line to itself. The words are not needed: some of the signs may have been
+    read as one."""
+    width = gray.shape[1]
+    pieces = _boxes((gray < _INK).astype(np.uint8))[1]
+    across, down = pieces[:, 2] - pieces[:, 0], pieces[:, 3] - pieces[:, 1]
+    # The rule above the footnotes can stand at the height of a row
+    rule = (across > _RULE_LENGTH * width) & (across > 8 * down)
+    pieces = pieces[(np.maximum(across, down) >= _DOT[0] * width) & ~rule]
+    pieces = pieces[np.argsort(pieces[:, 1], kind="stable")]
+    rows, start, foot = [], 0, -1
+    for k in range(len(pieces) + 1):
+        if k < len(pieces) and (k == start or pieces[k, 1] <= foot):
+            foot = max(foot, pieces[k, 3])
+            continue
+        row = _row(pieces[start:k], width)
+        if row:
+            rows.append(row)
+        if k < len(pieces):
+            start, foot = k, pieces[k, 3]
+    return rows
+
+
+def _row(pieces: np.ndarray, width: int) -> list | None:
+    """The pieces at one height as a row: alike, and evenly apart."""
+    if not _FEWEST <= len(pieces) <= 60:
+        return None
+    pieces = pieces[np.argsort(pieces[:, 0])].astype(float)
+    across, down = pieces[:, 2] - pieces[:, 0], pieces[:, 3] - pieces[:, 1]
+    size = np.maximum(across, down)
+    usual = np.median(size)
+    if size.max() > 1.5 * usual:            # there is more than the row
+        return None
+    signs = size > 0.65 * usual             # the others are specks
+    pieces, across, down = pieces[signs], across[signs], down[signs]
+    if len(pieces) < max(_FEWEST, 0.8 * len(signs)):
+        return None
+    filled = np.median(pieces[:, 4] / (across * down))
+    shape = np.median(across / down)
+    if not 0.7 < shape < 1.45:
+        return None
+    if filled > 0.62 and _DOT[0] * width <= usual <= _DOT[1] * width:
+        sign = "."
+    elif filled <= 0.62 and _STAR[0] * width <= usual <= _STAR[1] * width:
+        sign = "*"
+    else:
+        return None
+    gaps = np.diff((pieces[:, 0] + pieces[:, 2]) / 2)
+    gap = np.median(gaps)
+    # A sign that did not print leaves room for one
+    steps = np.maximum(1, np.round(gaps / gap)) if gap else gaps
+    uneven = np.abs(gaps / steps / gap - 1).max() if gap else 1
+    if gap < 1.8 * usual or gap > 0.2 * width or steps.max() > 3 \
+            or uneven > (0.12 if len(pieces) < 6 else 0.25):
+        return None
+    box = [int(pieces[:, 0].min()), int(pieces[:, 1].min()),
+           int(pieces[:, 2].max()), int(pieces[:, 3].max())]
+    return [box, " ".join(sign * (1 + int(steps.sum())))]
 
 
 def _merged(boxes: list[list[int]]) -> list[list[int]]:

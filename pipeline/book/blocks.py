@@ -13,9 +13,9 @@ import statistics
 from collections import Counter
 from dataclasses import dataclass, field
 
-from pipeline.book.layout import (HEADER, HEADING, NOTE, QUOTE, SKIP, TEXT,
-                                  Layout, Line, Note, Sheet, _ends, is_caption,
-                                  sizes, vocabulary)
+from pipeline.book.layout import (FLAT, HEADER, HEADING, NOTE, QUOTE, SKIP,
+                                  TEXT, Layout, Line, Note, Sheet, _ends,
+                                  is_caption, sizes, vocabulary)
 from pipeline.book.outline import (Chapter, Entry, Outline, body, is_display)
 
 # Signs inside a text: a mark that refers to a note (with the note's id), the
@@ -36,7 +36,8 @@ _HYPHEN = re.compile(r"[^\W\d_]-$")
 @dataclass
 class Block:
     # "title", "label" (the number above it), "heading", "para", "quote",
-    # "item", "entry" (of an index), "centre", "caption", "picture",
+    # "item", "entry" (of an index), "centre", "row" (of dots or asterisks),
+    # "caption", "picture",
     # "contents", "html" (made by the text recognition), "missing"
     kind: str
     text: str = ""
@@ -49,6 +50,7 @@ class Block:
     indented: bool = False
     short: bool = False
     ended: bool = True
+    lines: list[int] = field(default_factory=list)      # of a paragraph
 
 
 @dataclass
@@ -119,6 +121,20 @@ def book_text(project: dict, layout: Layout, outline: Outline,
     texts = {note.id: _note_text(book, note) for note in layout.notes}
     sections = [s for s in sections if s.blocks or s.notes]
     return BookText(layout, outline, sections, texts)
+
+
+def quoted_lines(layout: Layout, sheet: Sheet) -> set[int]:
+    """The lines of a page that are a quotation in the book, going by their
+    type and their place, or set by hand."""
+    book = _Book(layout, Outline([], {}, "none"), False)
+    lines = [line for line in sheet.lines
+             if line.role in (TEXT, HEADING, QUOTE)]
+    if is_display(sheet):
+        return set()
+    small = _sizes(book, sheet, lines)
+    kinds = _line_kinds(book, 0, sheet, lines, {}, small)
+    return {n for block in _grouped(book, 0, sheet, lines, kinds, small)
+            if block.kind == "quote" for n in block.lines}
 
 
 def _starts(outline: Outline) -> dict[int, list[tuple[int, bool]]]:
@@ -261,6 +277,7 @@ def _line_kinds(book: _Book, i: int, sheet: Sheet, lines: list[Line],
                 marks: dict, small: dict) -> list[str]:
     pitch = book.layout.pitch
     kinds = ["text"] * len(lines)
+    pictures = [p for p in sheet.pictures if p[3] - p[1] >= FLAT * pitch]
     for k, line in enumerate(lines):
         if line.n in marks:
             kinds[k] = marks[line.n][0]
@@ -274,11 +291,11 @@ def _line_kinds(book: _Book, i: int, sheet: Sheet, lines: list[Line],
         gap = line.middle - lines[k - 1].middle if k else 9 * pitch
         if k and kinds[k - 1] == "caption" and 0 < gap < 1.35 * pitch:
             kinds[k] = "caption"
-        elif any(0 < line.box[1] - box[3] < 2.5 * pitch for box in sheet.pictures) \
+        elif any(0 < line.box[1] - box[3] < 2.5 * pitch for box in pictures) \
                 and (small[line.n] or 1) < _SMALL \
                 or is_caption(line.text) and gap > 1.2 * pitch \
                 and any(max(box[1] - line.box[3], line.box[1] - box[3])
-                        < 4 * pitch for box in sheet.pictures):
+                        < 4 * pitch for box in pictures):
             kinds[k] = "caption"
     begun = not any(kind == "title" for kind in kinds)
     k = 0
@@ -348,19 +365,23 @@ def _heading(book: _Book, sheet: Sheet, lines: list[Line], kinds: list[str],
 
 def _grouped(book: _Book, i: int, sheet: Sheet, lines: list[Line],
              kinds: list[str], small: dict) -> list[Block]:
-    """The blocks of the page, the pictures where they stand among them."""
+    """The blocks of the page, the pictures and the rows of dots where they
+    stand among them."""
     pitch = book.layout.pitch
-    pictures = sorted((box for box in sheet.pictures if book.pictures),
-                      key=lambda box: box[1])
+    between = sorted(
+        [Block("picture", sheet=i, box=box)
+         for box in sheet.pictures if book.pictures]
+        + [Block("row", text, i, box=box) for box, text in sheet.rows],
+        key=lambda block: block.box[1])
     out: list[Block] = []
     k = 0
     while k < len(lines):
-        while pictures and pictures[0][1] < lines[k].middle:
-            out.append(Block("picture", sheet=i, box=pictures.pop(0)))
+        while between and between[0].box[1] < lines[k].middle:
+            out.append(between.pop(0))
         end = k + 1
         while end < len(lines) and kinds[end] == kinds[k] \
                 and lines[end].middle > lines[end - 1].middle - 0.5 * pitch \
-                and not (pictures and pictures[0][1] < lines[end].middle):
+                and not (between and between[0].box[1] < lines[end].middle):
             end += 1
         run, kind = lines[k:end], kinds[k]
         if kind in ("text", "quote"):
@@ -378,7 +399,7 @@ def _grouped(book: _Book, i: int, sheet: Sheet, lines: list[Line],
         else:
             out.append(Block(kind, _joined(book, i, sheet, run), i))
         k = end
-    return out + [Block("picture", sheet=i, box=box) for box in pictures]
+    return out + between
 
 
 def _apart(lines: list[Line], gap: float) -> list[list[Line]]:
@@ -436,7 +457,8 @@ def _paragraphs(book: _Book, i: int, sheet: Sheet, lines: list[Line],
         block = Block(kind, _joined(book, i, sheet, group), i,
                       indented=lefts[0] > (min(lefts[1:]) if len(group) > 1
                                            else 0) + _INDENT,
-                      short=rights[-1] > 0.03, ended=_ends(group[-1]))
+                      short=rights[-1] > 0.03, ended=_ends(group[-1]),
+                      lines=[line.n for line in group])
         out.append(block)
     # A single line between two quotations, or indented like one beside it
     for k, block in enumerate(out):

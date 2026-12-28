@@ -35,6 +35,8 @@ _MEASURABLE = 30
 # Lines are of a smaller size than the text when the width of their letters and
 # the distance between them come to less than this part of the text's
 _SMALL = 0.92
+# A picture less high than this many lines is a row of signs, or an ornament
+FLAT = 1.5
 # Two running headers of the same chapter, as read on different pages
 _SAME_HEADER = 0.8
 _HEADER_PAGES = 8           # ...at most this many pages apart
@@ -99,6 +101,8 @@ class Sheet:
     lines: list[Line] = field(default_factory=list)
     rules: list = field(default_factory=list)
     pictures: list = field(default_factory=list)
+    # Rows of dots or asterisks that are not among the lines: [box, text]
+    rows: list = field(default_factory=list)
     ocr: dict | None = None
     cover: bool = False
     # Left and right edge of the text, each as (slope, offset) down the page
@@ -161,6 +165,7 @@ def book_layout(project: dict, cache) -> Layout:
     for sheet in sheets:
         _heading_first(sheet, pitch)
         _find_tables(sheet, pitch)
+        _place_rows(sheet, pitch)
         _mark_pictures(sheet, pitch)
         _mark_dirt(sheet)
     notes = _find_notes(sheets, type_width, pitch)
@@ -180,6 +185,7 @@ def _sheet(cache, position: int, page: dict, cover: bool) -> Sheet:
     if not cover:
         marks = page_marks(cache, page["filename"], words)
         sheet.rules, sheet.pictures = marks["rules"], marks["pictures"]
+        sheet.rows = marks["rows"]
     if not text:
         return sheet
     printed: dict[int, list[dict]] = {}
@@ -382,6 +388,33 @@ def _mark_dirt(sheet: Sheet) -> None:
                 and not re.search(r"\w", line.text) \
                 and not _DOTS.fullmatch(line.text):
             line.role = SKIP
+
+
+def _place_rows(sheet: Sheet, pitch: float) -> None:
+    """Keep the rows of dots or asterisks that the text doesn't have yet. What
+    was recognised of one, a single asterisk or a few letters, makes way."""
+    kept = []
+    for box, text in sheet.rows:
+        middle = (box[1] + box[3]) / 2
+        # A picture as flat as a line was cut out by hand to keep the row
+        sheet.pictures = [p for p in sheet.pictures
+                          if p[3] - p[1] >= FLAT * pitch
+                          or abs((p[1] + p[3]) / 2 - middle) > pitch]
+        if any(p[1] < middle < p[3] and p[0] < box[2] and box[0] < p[2]
+               for p in sheet.pictures):
+            continue
+        beside = [line for line in sheet.lines
+                  if box[1] < line.middle < box[3]
+                  or line.box[1] < middle < line.box[3]
+                  and line.box[3] - line.box[1] < pitch]
+        if any(line.by_hand or not re.search(r"\w", line.text)
+               and len(re.findall(r"[^\s\w]", line.text)) >= len(text.split())
+               for line in beside):
+            continue
+        for line in beside:
+            line.role = SKIP
+        kept.append([box, text])
+    sheet.rows = kept
 
 
 def _find_tables(sheet: Sheet, pitch: float) -> None:

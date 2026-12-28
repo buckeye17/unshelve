@@ -583,6 +583,7 @@ def _book_structure(project: dict, layout, outline) -> list[str]:
 
 
 def _page_structure(layout, position: int, page: dict) -> str:
+    from pipeline.book.blocks import quoted_lines
     sheet = next((s for s in layout.sheets if s.position == position), None)
     head = f"── p.{position} ({_number(page)}) ──"
     if sheet is None:
@@ -595,12 +596,19 @@ def _page_structure(layout, position: int, page: dict) -> str:
             "its text has not been read" if sheet.ocr is None else
             "no words found, or the text recognition tool does not say where "
             "they are"))
-    lines += [f"{line.n + 1} {[int(v) for v in line.box]} {line.role}"
+    # Quotations are known by their small type, which the role doesn't say
+    quoted = quoted_lines(layout, sheet)
+    lines += [f"{line.n + 1} {[int(v) for v in line.box]} "
+              f"{'quote' if line.n in quoted else line.role}"
               f"{' (set by hand)' if line.by_hand else ''}: {line.text}"
               for line in sorted(sheet.lines, key=lambda line: line.n)]
     by_hand = " (set by hand)" if page.get("pictures") is not None else ""
     lines.append(f"Pictures{by_hand}: " + (", ".join(
         str([int(v) for v in box]) for box in sheet.pictures) or "none"))
+    if sheet.rows:
+        lines.append("In the book as text, though not among the lines: "
+                     + ", ".join(f"{[int(v) for v in box]} {text}"
+                                 for box, text in sheet.rows))
     lines += [f"Set by hand, but fitting no longer: {what}"
               for what in sheet.lost]
     return "\n".join(lines)

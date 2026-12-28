@@ -34,6 +34,7 @@ h3 { font-size: 1.05em; margin: 1.3em 0 0.6em; text-align: left; }
 p { margin: 0; text-indent: 1.3em; }
 p.flush { text-indent: 0; }
 p.centre { text-align: center; text-indent: 0; margin: 1em 0; }
+p.row, blockquote p.row { text-align: center; margin: 0.8em 0; }
 p.item { text-indent: -1.3em; margin: 0.3em 0 0.3em 2.6em; }
 p.entry { text-indent: -1.3em; margin-left: 1.3em; }
 p.toc { text-indent: -1.3em; margin: 0.4em 0 0.4em 1.3em; }
@@ -271,12 +272,17 @@ class _Writer:
                              and blocks[k + 1].kind == "title")
                 out.append(self._title(blocks[k:k + count]))
             elif block.kind == "quote":
-                while k + count < len(blocks) \
-                        and blocks[k + count].kind == "quote" \
-                        and blocks[k + count].chapter is None:
-                    count += 1
-                inside = "\n".join(f"<p>{self._inline(b.text)}</p>"
-                                   for b in blocks[k:k + count])
+                # A row of dots inside a quotation is part of it
+                for more, other in enumerate(blocks[k + 1:], 2):
+                    if other.kind not in ("quote", "row") \
+                            or other.chapter is not None:
+                        break
+                    if other.kind == "quote":
+                        count = more
+                inside = "\n".join(
+                    f"<p>{self._inline(b.text)}</p>" if b.kind == "quote"
+                    else f'<p class="row">{self._inline(b.text)}</p>'
+                    for b in blocks[k:k + count])
                 out.append(f"{self._anchor(block)}<blockquote>\n{inside}\n"
                            f"</blockquote>")
             elif block.kind == "picture" and self.has_cover \
