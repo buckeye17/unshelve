@@ -319,8 +319,8 @@ not know the models. What both did alike was not checked.
   Neither model is reliable here.
 - **Title:** Sonnet left the title without its subtitle.
 - **Footnotes over two pages:** Sonnet raised five. Three were joined correctly already. Two are a
-  defect of unshelve that Opus did not report: the end of note 50 (p.137) goes to note 51, and the end
-  of note 2 (p.212) to note 4.
+  defect of unshelve that Opus did not report: the end of note 50 (p.137) went to note 51, and the end
+  of note 2 (p.212) to note 4. Both are fixed since.
 
 So the mix holds for a PDF or a text file. For an EPUB, proofread with Opus until unshelve finds
 quotations by their smaller type itself: `--model claude-sonnet-5-6 --models review=claude-opus-5-6

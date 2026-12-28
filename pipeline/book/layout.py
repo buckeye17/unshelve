@@ -553,8 +553,13 @@ def _note_zone(sheet: Sheet, type_width: float, pitch: float) -> list[Line]:
         return _NOTE_START.match(lines[k].text) \
             if sheet.indents(lines[k])[0] < 0.12 else None
 
+    # The rule under the running header says nothing about what is below it
+    headed = max((rule[3] for rule in sheet.rules for line in sheet.of(HEADER)
+                  if 0 < rule[1] - line.middle < 1.5 * pitch), default=0)
+
     def ruled(k: int) -> bool:
-        return _rule_between(sheet, lines[k - 1] if k else None, lines[k])
+        return _rule_between(sheet, lines[k - 1].middle if k else headed,
+                             lines[k])
 
     # Up from the last line, as far as the type is small
     first = len(lines)
@@ -583,8 +588,9 @@ def _note_zone(sheet: Sheet, type_width: float, pitch: float) -> list[Line]:
     return []
 
 
-def _rule_between(sheet: Sheet, above: Line | None, below: Line) -> bool:
-    top = above.middle if above else 0
+def _rule_between(sheet: Sheet, top: float, below: Line) -> bool:
+    """Whether a rule begins at the left edge between the height *top* and
+    the line *below*."""
     left, right = sheet.left(below.middle), sheet.right(below.middle)
     near = 0.08 * (right - left)
     return any(top < (rule[1] + rule[3]) / 2 < below.middle
@@ -597,7 +603,9 @@ def _split_notes(i: int, sheet: Sheet, zone: list[Line],
     """Each note's lines. What stands above the first number goes on from the
     page before, unless the sentence was over there: then it is a note whose
     number was not read."""
-    before = notes[-1] if notes and i - notes[-1].parts[-1][0] <= 2 else None
+    before = _printed_last(notes)
+    if before and i - before.parts[-1][0] > 2:
+        before = None
     last = _last_number(notes)
     current: Note | None = None
     started: list[Note] = []
@@ -620,11 +628,19 @@ def _split_notes(i: int, sheet: Sheet, zone: list[Line],
                 current = Note(None, [(i, [])])
                 started.append(current)
         elif before and before not in (current, None) \
-                and _rule_between(sheet, above, line):
+                and _rule_between(sheet, above.middle, line):
             current = before            # goes on below this page's own notes
             current.parts.append((i, []))
         current.parts[-1][1].append(line)
     notes += started
+
+
+def _printed_last(notes: list[Note]) -> Note | None:
+    """The note that the last page with notes ends with, the only one that can
+    go on from there. A note that goes on below the page's own notes stands
+    after those that began later."""
+    return max(notes, default=None, key=lambda note: (
+        note.parts[-1][0], note.parts[-1][1][-1].middle))
 
 
 def _last_number(notes: list[Note]) -> int:

@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 # Raise it when the marks come out differently, so that kept ones are redone
-_VERSION = 1
+_VERSION = 2
 
 _HALF = 2                   # marks are looked for at half the size
 _INK = 150                  # darker than this is ink
@@ -50,8 +50,14 @@ def find_marks(gray: np.ndarray, words: list) -> dict:
     for x0, y0, x1, y1 in words:
         text[max(0, y0 // _HALF - 1):y1 // _HALF + 2,
              max(0, x0 // _HALF - 2):x1 // _HALF + 3] = 1
-    rules = _rules(ink, text, width)
+    rules, close = _rules(ink, text, width)
     pictures = _pictures(np.where(text, 0, ink).astype(np.uint8), rules, width)
+    # The lines of a table are close to its text too, and part of its picture
+    rules = sorted(rules + [
+        rule for rule in close if not any(
+            rule[0] < box[2] and box[0] < rule[2]
+            and rule[1] <= box[3] and box[1] <= rule[3] for box in pictures)],
+        key=lambda b: b[1])
     return {"rules": [_full(box) for box in rules],
             "pictures": [_full(box) for box in pictures]}
 
@@ -69,26 +75,33 @@ def _boxes(mask: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return labels, found
 
 
-def _rules(ink: np.ndarray, text: np.ndarray, width: int) -> list[list[int]]:
-    """Long thin lines that stand clear of the text. An underlined word or a
-    long dash is part of it."""
+def _rules(ink: np.ndarray, text: np.ndarray,
+           width: int) -> tuple[list[list[int]], list[list[int]]]:
+    """Long thin lines that stand clear of the text, and those that are only
+    close to it. An underlined word or a long dash is part of it."""
     # A little thicker, so that a sloping line is not cut into steps
     solid = cv2.dilate(ink, np.ones((3, 1), np.uint8))
     runs = cv2.morphologyEx(
         solid, cv2.MORPH_OPEN,
         np.ones((1, max(8, round(_RULE_LENGTH * width / 2))), np.uint8))
-    out = []
-    for x0, y0, x1, y1, _ in _boxes(runs)[1]:
+    clear, close = [], []
+    labels, pieces = _boxes(runs)
+    for i, (x0, y0, x1, y1, _) in enumerate(pieces, 1):
         if x1 - x0 < _RULE_LENGTH * width or y1 - y0 > _RULE_THICK * width + 2:
             continue
-        if text[y0:y1, x0:x1].any(axis=0).mean() > 0.1:
+        # Its middle, column by column: the box around a rule that slopes a
+        # little may touch the lines above and below it
+        piece = labels[y0:y1, x0:x1] == i
+        middle = (np.arange(y0, y1) @ piece / piece.sum(axis=0)).round()
+        if text[middle.astype(int), np.arange(x0, x1)].mean() > 0.1:
             continue
+        touches = text[y0:y1, x0:x1].any(axis=0).mean() > 0.1
         # Nothing hangs on it: the side of a frame or a table is no rule
         band = ink[max(0, y0 - 6):y1 + 6, x0:x1]
         if (band.sum(axis=0) > y1 - y0 + 4).mean() > 0.1:
             continue
-        out.append([x0, y0, x1, y1])
-    return sorted(out, key=lambda b: b[1])
+        (close if touches else clear).append([x0, y0, x1, y1])
+    return sorted(clear, key=lambda b: b[1]), close
 
 
 def _pictures(ink: np.ndarray, rules: list, width: int) -> list[list[int]]:
