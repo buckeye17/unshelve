@@ -234,6 +234,47 @@ cost $13.75, and its estimate was $16.93.
   page (p.6). On the other (p.74) Claude had turned a straight page by 0.8 degrees, and could not
   turn it back.
 
+### Which model for which work
+
+Round 1, on 2026-12-28, all at effort medium on the same page images: Haiku 5.5 three times, Sonnet
+5.6 twice, Opus 5.6 once. Together they cost $5.96. Where a figure differs between runs, all are given.
+
+| | Opus 5.6 | Sonnet 5.6 | Haiku 5.5 |
+|---|---|---|---|
+| Verdicts right, of 55 | 54 | 51, 52 | 48, 49, 47 |
+| The same, corrected against the scans | 54 | 53, 53 | 50, 51, 50 |
+| Cost of a page in Review | $0.043 | $0.015 to $0.020 | $0.001 |
+| Cost of a page looked over | $0.020 | $0.010 | $0.0008 |
+| Cost of a page proofread | $0.046 | $0.025 | $0.0013 |
+| Title and chapters, per book | $0.054 | $0.028, $0.037 | $0.003 |
+| Letters introduced | 0 | 0 | 0 |
+| Latin script: corrected, of 54 misread | 30 | 23, 26 | 12, 15, 13 |
+| Latin script: still wrong when all that was raised is accepted | 6 | 13, 9 | 33, 20, 25 |
+| Lines raised wrongly | 0 | 0 | 0 |
+| Unfinished jobs | 0 | 0 | 0 |
+| An average book, proofread | $17.64 | $9.58, $9.21 | $0.57, $0.53, $0.54 |
+
+Every page where the runs differ was compared with its scan:
+
+- **The blurred scan** (The Book of Why, p.149) is the only real fault that Sonnet missed, all 4 times.
+  Haiku missed it all 6 times. Opus raised it once and accepted it once; in its first run it raised
+  it both times.
+- **The page scanned twice** (p.255 and p.257): Haiku advised keeping the damaged copy in 4 of 6
+  answers, and the test counts that as right. Sonnet and Opus never did.
+- **Planted faults:** Sonnet and Opus repaired all four. Haiku never saw the tilted page, and in 2 of
+  3 runs it missed the running header that was cut off.
+- **Structure:** Haiku marked almost no headings or quotations on the transcribed pages. In one run
+  it made the end of a footnote part of the text.
+- **A blank page** (The Book of Why, p.6) stayed in the book as a page full of specks in 2 of Haiku's 6
+  answers. Once it also dropped "Contents" from the list of chapters.
+- **Too strict:** the test counts four good crops as missed for being a little wide (one of Sonnet,
+  three of Haiku), a harmless one of Haiku as a false alarm, and blank pages that come out clean
+  white without being marked as missed (two of Sonnet, three of Haiku). The corrected row counts
+  these as right.
+
+The blur and the tilt are one page each, and the title was tested on one book. The runs are kept in
+the folder `.unshelve\kept runs`, and `tests/compare_models.py` compares them.
+
 ## How the built-in agent works
 
 - The pipeline runs first, without a model. The agent only does what needs judgement.
