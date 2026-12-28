@@ -193,6 +193,8 @@ How it works:
   steps, or that the model declines to work on.
 - **The log, the monthly limit and the measured costs** are in the folder `.unshelve` in your home
   folder, for all books together. One run works at a time, so that the limits hold.
+- **The key for Claude** is read from `UNSHELVE_ANTHROPIC_API_KEY`, which no other program uses.
+  Without it, the sign-in or key that all programs on the computer share is used.
 - **A call that got no answer** is logged and counted with the most it can have cost.
 
 Where it differs from the plan below:

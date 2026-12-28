@@ -532,6 +532,30 @@ def server(monkeypatch):
     return start
 
 
+@pytest.mark.parametrize("own, sent", [
+    (" own-key ", "own-key"), ("", "shared-key")])
+def test_unshelve_has_a_key_of_its_own(monkeypatch, own, sent):
+    """It goes before a key that other programs use, and goes alone."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "shared-key")
+    monkeypatch.setenv(claude.OWN_KEY, own)
+    if own:
+        monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "shared-token")
+    seen = []
+
+    def reply(request):
+        seen.append(request.headers)
+        return httpx2.Response(200, json={"input_tokens": 1})
+    claude._client.cache_clear()
+    client = claude._client().with_options(
+        http_client=anthropic.DefaultHttpxClient(
+            transport=httpx2.MockTransport(reply)))
+    claude._client.cache_clear()
+    client.messages.count_tokens(
+        model=OPUS, messages=[{"role": "user", "content": "Hi"}])
+    assert seen[0]["authorization"] == f"Bearer {sent}"
+    assert "x-api-key" not in seen[0]
+
+
 def _claude():
     picture = io.BytesIO()
     Image.new("RGB", (8, 8)).save(picture, "JPEG")
@@ -588,7 +612,7 @@ def test_claude_says_how_a_reply_ended(server, stop, ended):
 
 
 @pytest.mark.parametrize("reply, words, billed", [
-    (401, "Sign in", False), (404, "doesn't know", False),
+    (401, "UNSHELVE_ANTHROPIC_API_KEY", False), (404, "doesn't know", False),
     (429, "rate limit", False), (500, "500", False),
     (httpx2.ConnectError("x"), "can't be reached", True),
     (httpx2.ReadTimeout("x"), "can't be reached", True)])
@@ -613,7 +637,7 @@ def test_claude_is_asked_again_when_it_is_busy(server, monkeypatch):
 @pytest.mark.parametrize("lost_config", [False, True])
 def test_without_a_sign_in_the_user_is_told_how_to_get_one(
         monkeypatch, tmp_path, lost_config):
-    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+    for name in (claude.OWN_KEY, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
                  "ANTHROPIC_PROFILE", "ANTHROPIC_CONFIG_DIR"):
         monkeypatch.delenv(name, raising=False)
     for name in ("HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME"):

@@ -11,6 +11,7 @@ won't work on goes to the user.
 from __future__ import annotations
 
 import base64
+import os
 import time
 from contextlib import contextmanager
 from functools import lru_cache
@@ -31,15 +32,24 @@ _LONGEST_WAIT = 120
 _ENDED = {"end_turn": DONE, "stop_sequence": DONE, "tool_use": CALLS,
           "refusal": REFUSED}
 
+# A key for unshelve alone. It goes before what the SDK finds by itself, which
+# every program on the computer shares.
+OWN_KEY = "UNSHELVE_ANTHROPIC_API_KEY"
+
 _SIGN_IN = ("No sign-in for the Claude API was found, or it is not valid. "
-            "Sign in with \u201cant auth login\u201d (a Claude Console account; "
+            f"Set {OWN_KEY} to an API key that only unshelve uses, and open a "
+            "new terminal. Or sign in with \u201cant auth login\u201d (a Claude "
+            "Console account; "
             "the program ant is at github.com/anthropics/anthropic-cli/"
-            "releases), or set ANTHROPIC_API_KEY to an API key.")
+            "releases), or set ANTHROPIC_API_KEY, which other programs use "
+            "too.")
 
 
 @lru_cache(maxsize=1)
 def _client() -> anthropic.Anthropic:
-    return anthropic.Anthropic(max_retries=4)
+    # With no key of its own (None), the SDK looks for the shared ones
+    return anthropic.Anthropic(
+        api_key=os.environ.get(OWN_KEY, "").strip() or None, max_retries=4)
 
 
 class ClaudeChat:
