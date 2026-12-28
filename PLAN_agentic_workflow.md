@@ -339,6 +339,8 @@ Together AI. It has passed tests against a mock server only. No model has been m
 Decided on 2026-12-28:
 
 - **Hosts:** an American company is enough. The servers need not be in the US.
+- **"Open-weight"** here means a model whose maker adds little or nothing to the price. Whether its
+  weights can be downloaded does not matter.
 - **Makers:** any, also Chinese ones, as the pages only go to the American host.
 - **Quality:** slightly worse than the mix of Claude models is fine for a large saving, such as a few
   more misreadings missed. A model must never introduce wrong letters.
@@ -356,9 +358,10 @@ of Claude models $11.20.
 | Inkling 2 Small | Fireworks | $0.30 / $0.03 / $1.00 | $1.20 |
 | Step 5 | Together | $1.00 / $0.10 / $2.70 | $3.75 |
 | Muse Spark Open | Fireworks | $1.25 / $0.15 / $4.25 | $5 |
+| Qwen4 Max | Fireworks | $1.50 / $0.075 / $4.50 | $5.30 |
 | GLM-5.4 | Fireworks | $1.40 / $0.26 / $4.40 | $6 |
 
-Left out: Kimi K3.1 Pro (about $9, little saving) and Qwen4 Max (its weights are not open).
+Left out: Kimi K3.1 Pro (about $9, little saving).
 
 - **Keys:** `UNSHELVE_FIREWORKS_API_KEY` and `UNSHELVE_TOGETHER_API_KEY`.
 - **Data:** Fireworks says it does not store prompts to open models. Together starts new organizations
