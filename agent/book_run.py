@@ -67,6 +67,46 @@ def price_mark(price: costs.Price) -> list:
     return [price.rates, price.long_from, price.long]
 
 
+class Engine(NamedTuple):
+    """The model that does one kind of work."""
+    price: costs.Price
+    effort: str
+    result: dict | None         # what was measured of it
+
+    def __str__(self) -> str:
+        return f"{self.price.model}, effort {self.effort}"
+
+
+def choose(model: str, effort: str,
+           models: dict[str, tuple[str, str]] | None = None,
+           ) -> dict[str, Engine]:
+    """The engine for each kind of work: *models* has the (model, effort) of
+    those that differ from *model* and *effort*. Raises CostError for a model
+    without a price."""
+    chosen = {}
+    for kind in KINDS:
+        name, how = (models or {}).get(kind, (model, effort))
+        chosen[kind] = Engine(costs.price_of(name), how, measured(name, how))
+    return chosen
+
+
+def measured_together(engines: dict[str, Engine]) -> dict:
+    """What was measured of each kind of work, with the model that does it."""
+    return {"kinds": {kind: engine.result["kinds"][kind]
+                      for kind, engine in engines.items()
+                      if engine.result and kind in engine.result["kinds"]}}
+
+
+def warnings(engines: dict[str, Engine], work: dict[str, list]) -> list[str]:
+    """Why the estimate for *work* may be wrong."""
+    found = []
+    for kind, engine in engines.items():
+        if work.get(kind) and engine.result and (
+                warning := out_of_date(engine.result, engine.price)):
+            found.append(f"{engine}: {warning}")
+    return list(dict.fromkeys(found))
+
+
 def page_limits(result: dict | None) -> dict[str, float]:
     if not result:
         return dict.fromkeys(KINDS, _UNMEASURED)
@@ -144,9 +184,11 @@ def _cache(project: dict) -> ImageCache:
 # ── Doing a job ───────────────────────────────────────────────────────────────
 
 class Worker:
-    """One model at work on one book."""
+    """The agent at work on one book. *spending*: by the kind of work, as each
+    can have its own model. Their limits for the run are the same objects, so
+    they hold for all of them together."""
 
-    def __init__(self, folder: str, spending: Spending,
+    def __init__(self, folder: str, spending: dict[str, Spending],
                  limits: dict[str, float], say: Callable[[str], None],
                  opener=open_chat) -> None:
         self.folder, self.spending, self.limits = folder, spending, limits
@@ -154,21 +196,30 @@ class Worker:
         self.done: dict[str, list[float]] = {kind: [] for kind in KINDS}
         self.broken: list[str] = []
 
+    @property
+    def spent(self) -> float:
+        return sum({id(s): s.total for s in self.spending.values()}.values())
+
     def do(self, job: Job) -> Outcome:
         """Raises OverLimit when a limit of the run is reached, and
         ModelError."""
+        with _named(agent_name(self.spending[job.kind].price.model)):
+            return self._do(job)
+
+    def _do(self, job: Job) -> Outcome:
+        spending = self.spending[job.kind]
         family = jobs.FAMILIES[jobs.FAMILY_OF[job.kind]]
         toolbox = Toolbox(self.folder, family.tools,
                           {job.page} if job.page else None)
-        price = self.spending.price
-        chat = self._open(price.provider, price.model, self.spending.effort,
+        price = spending.price
+        chat = self._open(price.provider, price.model, spending.effort,
                           family.instructions(), toolbox.tools(), job.parts)
         project = read_book(self.folder)
         about = {"book": Path(self.folder).name, "job": job.kind,
                  "page": project["pages"][job.page - 1]["filename"]
                  if job.page else None}
         outcome = converse(
-            chat, toolbox, self.spending, about,
+            chat, toolbox, spending, about,
             Limit("this page" if job.page else "this job",
                   self.limits[job.kind]),
             jobs.MOST_STEPS[job.kind], job.left)
@@ -221,25 +272,36 @@ class Result(NamedTuple):
 
 
 def run_book(folder: str, model: str = DEFAULT_MODEL,
-             effort: str = DEFAULT_EFFORT, *, proofread: bool = False,
-             export: tuple[str, ...] = (), overwrite: bool = False,
-             limit: float | None = None, say: Callable[[str], None] = print,
-             opener=open_chat) -> Result:
-    """*limit*: for this run, in dollars, instead of the one that follows from
-    the estimate. Raises CostError, and what agent.commands raises, before
-    anything is spent."""
-    price = costs.price_of(model)
-    result = measured(model, effort)
-    if result is None and limit is None:
-        raise CostError(
-            f"{model} has not been measured with effort {effort}, so there is "
-            f"no estimate to set a limit by. Run calibrate first, or give the "
-            f"most this run may cost with --limit.")
-    # Now, not after processing: is there a sign-in, and is the model known?
-    opener(price.provider, model, effort, "Test", [], ["Test"]).count()
-    with costs.only_run(), _named(f"unshelve's agent ({model})"):
+             effort: str = DEFAULT_EFFORT, *,
+             models: dict[str, tuple[str, str]] | None = None,
+             proofread: bool = False, export: tuple[str, ...] = (),
+             overwrite: bool = False, limit: float | None = None,
+             say: Callable[[str], None] = print, opener=open_chat) -> Result:
+    """*models*: the (model, effort) for kinds of work that are not done with
+    *model* and *effort*. *limit*: for this run, in dollars, instead of the
+    one that follows from the estimate. Raises CostError, and what
+    agent.commands raises, before anything is spent."""
+    engines, epub = choose(model, effort, models), "epub" in export
+    needed = [FLAGGED, CLEAN, *([TEXT] if proofread or epub else []),
+              *([BOOK] if epub else [])]
+    # Now, not after processing: is there an estimate to come, is there a
+    # sign-in, and are the models known?
+    used = {str(engines[kind]): engines[kind] for kind in needed}
+    for engine in used.values():
+        if engine.result is None and limit is None:
+            raise CostError(
+                f"{engine.price.model} has not been measured with effort "
+                f"{engine.effort}, so there is no estimate to set a limit by. "
+                f"Run calibrate first, or give the most this run may cost "
+                f"with --limit.")
+    for engine in used.values():
+        opener(engine.price.provider, engine.price.model, engine.effort,
+               "Test", [], ["Test"]).count()
+    result = measured_together(engines)
+    names = dict.fromkeys(engine.price.model for engine in used.values())
+    with costs.only_run(), _named(agent_name(", ".join(names))):
         project = _prepare(folder, say)
-        done, epub = Done(folder), "epub" in export
+        done = Done(folder)
         layout = layout_of(project) if epub and not proofread else None
         work = work_left(project, done, proofread, epub, layout)
         estimate = estimate_cost(result, work)
@@ -247,14 +309,17 @@ def run_book(folder: str, model: str = DEFAULT_MODEL,
             raise CostError("Part of this work has not been measured. "
                             "Calibrate again, or give a --limit.")
         most = limit if limit is not None else _ROOM * estimate
-        say(describe_work(work, result, estimate))
-        if result and (warning := out_of_date(result, price)):
+        say(describe_work(work, engines, estimate))
+        for warning in warnings(engines, work):
             say(warning)
         say(f"Limit for this run: ${most:.2f}")
         limits = [Limit("this run", most)]
         if (month := costs.month_limit()) is not None:
             limits.append(Limit("this month", month, costs.spent_in_month()))
-        worker = Worker(folder, Spending(price, effort, limits),
+        spending = {name: Spending(engine.price, engine.effort, limits)
+                    for name, engine in used.items()}
+        worker = Worker(folder, {kind: spending[str(engines[kind])]
+                                 for kind in needed},
                         page_limits(result), say, opener)
         paused = None
         try:
@@ -272,28 +337,37 @@ def run_book(folder: str, model: str = DEFAULT_MODEL,
                 f"goes on from there.")
         else:
             _export(folder, export, overwrite, say)
-        spent = worker.spending.total
+        spent = worker.spent
         say(f"Spent: ${spent:.2f}"
             + (f", estimated ${estimate:.2f}" if estimate is not None else ""))
         return Result(spent, estimate, worker.done, paused)
 
 
-def describe_work(work: dict[str, list[int]], result: dict | None,
+def describe_work(work: dict[str, list[int]], engines: dict[str, Engine],
                   estimate: float | None) -> str:
+    """Says which model does what where there is more than one."""
+    result = measured_together(engines)
+    mixed = len({str(engines[kind]) for kind in work if work[kind]}) > 1
     lines = []
     for kind, pages in work.items():
         if not pages:
             continue
         line = f"  {KIND_NAMES[kind]}: {len(pages)}"
-        if result and kind in result["kinds"]:
+        if kind in result["kinds"]:
             each = result["kinds"][kind]["mean"]
             line += f" x ${each:.4f} = ${len(pages) * each:.2f}"
+        if mixed:
+            line += f"  ({engines[kind]})"
         lines.append(line)
     if not lines:
         return "Nothing is left to do for the agent."
     return "\n".join(["To do:", *lines, f"Estimate: ${estimate:.2f}"
                       if estimate is not None else "Estimate: none, as this "
                       "has not been measured"])
+
+
+def agent_name(model: str) -> str:
+    return f"unshelve's agent ({model})"
 
 
 @contextmanager
@@ -429,7 +503,7 @@ def _say_outcome(worker: Worker, position: int, outcome: Outcome) -> None:
 def _say_count(worker: Worker, what: str, count: int, total: int) -> None:
     if count % _SAY_EVERY == 0 or count == total:
         worker.say(f"{what}: {count} of {total} pages, "
-                   f"${worker.spending.total:.2f} spent so far")
+                   f"${worker.spent:.2f} spent so far")
 
 
 def _export(folder: str, formats, overwrite: bool, say) -> None:

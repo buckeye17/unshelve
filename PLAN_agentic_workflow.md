@@ -265,8 +265,12 @@ Recommended, but the default model is unchanged:
 | Proofreading | Sonnet, high | Nearly as good as Opus, and introduced nothing. Opus still finds a few more commas and quotation marks, for about $4 more per book |
 | Title and chapters | Sonnet, medium | The same title, author, ISBN and chapters as Opus |
 
-An average book would cost about $11.20 that way. `run` takes one model for all kinds of work, so this
-needs a change first.
+An average book would cost about $11.20 that way. `run` and `estimate` take the mix as
+
+    --model claude-sonnet-5-6 --models review=claude-opus-5-6 proofread=claude-sonnet-5-6:high
+
+`--model` is for every kind of work that `--models` doesn't name (review, look-over, proofread,
+chapters). The limits hold for all models together, and the journal names the one that did each job.
 
 The pages where they differ:
 

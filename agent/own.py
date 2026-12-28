@@ -9,58 +9,85 @@ from collections import defaultdict
 from typing import Literal
 
 from agent import commands, costs
-from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Done, describe_work,
-                            estimate_cost, layout_of, measured, out_of_date,
-                            run_book, work_left)
+from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Done, choose,
+                            describe_work, estimate_cost, layout_of,
+                            measured_together, run_book, warnings, work_left)
 from agent.chat import ModelError
+from agent.jobs import BOOK, CLEAN, FLAGGED, TEXT
 from store.book import open_book
 
 EXPECTED = (*commands.EXPECTED, costs.CostError, ModelError)
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
+# What the kinds of work are called in *models*
+WORK = {"review": FLAGGED, "look-over": CLEAN, "proofread": TEXT,
+        "chapters": BOOK}
+
+
+def _by_kind(models: dict | None, effort: str) -> dict[str, tuple[str, str]]:
+    """*models* as given on the command line: the kind of work, and its model
+    or model:effort. *effort* is for those that name none."""
+    found = {}
+    for name, value in (models or {}).items():
+        if name not in WORK:
+            raise commands.Refused(f"There is no kind of work {name}. There "
+                                   f"are: {', '.join(WORK)}.")
+        model, colon, own = str(value).partition(":")
+        if colon and own not in Effort.__args__:
+            raise commands.Refused(f"There is no effort {own!r}. There are: "
+                                   f"{', '.join(Effort.__args__)}.")
+        found[WORK[name]] = model, own or effort
+    return found
+
 
 def run(book: str, *, model: str = DEFAULT_MODEL,
-        effort: Effort = DEFAULT_EFFORT, proofread: bool = False,
-        export: list[str] | None = None, overwrite: bool = False,
-        limit: float | None = None) -> bool:
+        effort: Effort = DEFAULT_EFFORT, models: dict | None = None,
+        proofread: bool = False, export: list[str] | None = None,
+        overwrite: bool = False, limit: float | None = None) -> bool:
     """Let unshelve's own agent take a book through its work: process it,
     settle the pages in Review, look over the others, with *proofread* compare
     the text with the print, and *export* the formats named (pdf, epub, text)
-    when nothing waits for the user. This costs money. The estimate comes
-    first, and the run pauses before 1.5 times that, or before *limit* dollars.
-    Run it again to go on, also after settling issues in the web app."""
+    when nothing waits for the user. *models* gives kinds of work a model of
+    their own, and an effort if wanted, such as review=claude-opus-5-6
+    proofread=claude-sonnet-5-6:high; the kinds are review, look-over,
+    proofread and chapters. This costs money. The estimate comes first, and
+    the run pauses before 1.5 times that, or before *limit* dollars. Run it
+    again to go on, also after settling issues in the web app."""
     formats = tuple(export or ())
     unknown = set(formats) - {"pdf", "epub", "text"}
     if unknown:
         raise commands.Refused(f"There is no format {', '.join(unknown)}. "
                                f"There are: pdf, epub, text.")
     return run_book(commands._folder(book), model, effort,
-                    proofread=proofread, export=formats, overwrite=overwrite,
-                    limit=limit, say=_say).paused is None
+                    models=_by_kind(models, effort), proofread=proofread,
+                    export=formats, overwrite=overwrite, limit=limit,
+                    say=_say).paused is None
 
 
 def estimate(book: str, *, model: str = DEFAULT_MODEL,
-             effort: Effort = DEFAULT_EFFORT, proofread: bool = False,
-             export: list[str] | None = None) -> str:
+             effort: Effort = DEFAULT_EFFORT, models: dict | None = None,
+             proofread: bool = False, export: list[str] | None = None) -> str:
     """What run would cost for a processed book, from the measured costs of
-    the model. Nothing is sent to a model. The options are those of run."""
+    the models. Nothing is sent to a model. The options are those of run."""
     project = open_book(commands._folder(book))
     missing = len(commands.unprocessed_pages(project))
     if missing:
         raise commands.Refused(f"{missing} page(s) are still to be processed, "
                                f"and only then it is known which need work. "
                                f"Processing costs nothing.")
-    price, result = costs.price_of(model), measured(model, effort)
+    engines = choose(model, effort, _by_kind(models, effort))
     epub = "epub" in (export or ())
     work = work_left(project, Done(project["input_dir"]), proofread, epub,
                      layout_of(project) if epub and not proofread else None)
-    text = describe_work(work, result, estimate_cost(result, work))
-    if result is None:
-        text += f"\n{model} with effort {effort}: run calibrate to measure it."
-    elif warning := out_of_date(result, price):
-        text += f"\n{warning}"
-    return text
+    unmeasured = dict.fromkeys(
+        f"{engine.price.model} with effort {engine.effort}: run calibrate to "
+        f"measure it." for kind, engine in engines.items()
+        if work[kind] and engine.result is None)
+    return "\n".join([
+        describe_work(work, engines,
+                      estimate_cost(measured_together(engines), work)),
+        *unmeasured, *warnings(engines, work)])
 
 
 def calibrate(*, model: str = DEFAULT_MODEL, effort: Effort = DEFAULT_EFFORT,

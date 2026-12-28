@@ -27,8 +27,8 @@ from typing import NamedTuple
 
 from agent import commands, costs, jobs
 from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Worker, _named,
-                            layout_of, measured, out_of_date, price_mark,
-                            process, run_book)
+                            agent_name, layout_of, measured, out_of_date,
+                            price_mark, process, run_book)
 from agent.chat import Answer, ModelError, Tool, open_chat
 from agent.conversation import FINISHED, converse
 from agent.costs import CostError, Limit, OverLimit, Spending
@@ -402,7 +402,7 @@ class Test:
     def run(self, item: Item, folder: Path) -> None:
         before = shape(find_page(read_book(
             _folder() / "books" / item.book), item.page)) if item.page else {}
-        worker = Worker(str(folder), self.spending,
+        worker = Worker(str(folder), dict.fromkeys(KINDS, self.spending),
                         dict.fromkeys(KINDS, _PER_PAGE), self.say, self._open)
         project = open_book(folder)
         outline = commands.structure(str(folder)) if item.page is None else ""
@@ -525,7 +525,7 @@ def calibrate(model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
     opener(price.provider, model, effort, "Test", [], ["Test"]).count()
     fresh = known and not out_of_date(known, price)
     if not (whole_book and fresh):
-        with costs.only_run(), _named(f"unshelve's agent ({model})"):
+        with costs.only_run(), _named(agent_name(model)):
             known = _measure(model, effort, say, opener)
         if known is None:
             return False

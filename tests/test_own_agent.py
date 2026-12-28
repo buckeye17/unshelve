@@ -23,7 +23,7 @@ from store import book as books
 from store.cache import ImageCache
 from tests.test_agent_tools import _put_in_review, book, raw  # noqa: F401
 
-OPUS = "claude-opus-5-6"
+OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 
 
 @pytest.fixture(autouse=True)
@@ -330,11 +330,11 @@ def read(book):
     return book
 
 
-def _measure(**kinds) -> None:
+def _measure(model=OPUS, effort="medium", **kinds) -> None:
     from agent.book_run import price_mark
-    costs.save("measured", {f"{OPUS} medium": {
+    costs.save("measured", {**costs.load("measured"), f"{model} {effort}": {
         "at": "2026-12-27T10:00:00", "fingerprint": jobs.fingerprint(),
-        "prices": price_mark(costs.price_of(OPUS)),
+        "prices": price_mark(costs.price_of(model)),
         "kinds": {kind: {"mean": cost, "p95": 2 * cost, "median": cost,
                          "pages": 9} for kind, cost in kinds.items()}}})
 
@@ -443,6 +443,62 @@ def test_the_estimate_sets_the_limit(read):
     assert limits[BOOK] == pytest.approx(1.2)
 
 
+def _accept(chat):
+    """Accepts a page in Review, and finds nothing to do on the others."""
+    if chat.steps == 0 and "is in Review" in chat.text:
+        return [("accept", {"page": "2", "why": "It is fine."})]
+    return "Fine."
+
+
+def test_each_kind_of_work_can_have_its_own_model(read):
+    _put_in_review(read)
+    _measure(flagged=0.1, clean=0.04, text=0.05, book=0.2)
+    _measure(SONNET, clean=0.02, text=0.03, book=0.1)
+    _measure(SONNET, "high", text=0.04)
+    chats: list[FakeChat] = []
+    result, said = _run(
+        read, _accept, chats, model=SONNET, proofread=True,
+        models={FLAGGED: (OPUS, "medium"), TEXT: (SONNET, "high")})
+    assert result.paused is None
+    asked = {(c.model, c.effort, "is in Review" in c.text,
+              "to be looked over" in c.text) for c in chats}
+    assert asked == {(OPUS, "medium", True, False),
+                     (SONNET, "medium", False, True),
+                     (SONNET, "high", False, False)}
+    # The estimate and the cost are those of all models together
+    assert result.estimate == pytest.approx(0.1 + 2 * 0.02 + 3 * 0.04)
+    assert f"({OPUS}, effort medium)" in said
+    calls = costs.logged()
+    assert {c["model"] for c in calls} == {OPUS, SONNET}
+    assert result.spent == pytest.approx(sum(c["cost"] for c in calls))
+    # The journal names the model that did it, not all of them
+    assert {e["by"] for e in journal.entries(read)
+            if e["did"].startswith("p.2: accepted")} \
+        == {f"unshelve's agent ({OPUS})"}
+
+
+def test_the_limit_of_a_run_counts_all_its_models(read):
+    _put_in_review(read)
+    result, _ = _run(read, _accept, limit=0.12, proofread=True,
+                     models={CLEAN: (SONNET, "medium"),
+                             TEXT: (SONNET, "high")})
+    assert "this run" in result.paused
+    assert {c["model"] for c in costs.logged()} == {OPUS, SONNET}
+    assert result.spent == pytest.approx(
+        sum(c["cost"] for c in costs.logged()))
+    assert result.spent <= 0.12
+
+
+def test_only_the_models_that_are_needed_have_to_be_measured(read):
+    _measure(flagged=0.1, clean=0.04)
+    models = {TEXT: (SONNET, "high")}
+    result, _ = _run(read, lambda chat: "Fine.", models=models)
+    assert result.paused is None
+    with pytest.raises(CostError, match=f"{SONNET} has not been measured "
+                                        f"with effort high"):
+        _run(read, lambda chat: "Fine.", models=models, proofread=True)
+
+
 def test_an_estimate_needs_every_kind_of_work_measured():
     _measure(clean=0.04)
     result = measured(OPUS, "medium")
@@ -480,6 +536,26 @@ def test_the_command_line_has_them_and_the_mcp_server_has_not(read, capsys):
     assert cli.main(["run", str(read)]) == 1
     assert "not been measured" in capsys.readouterr().err
     assert not set(own.OWN) & set(commands.TOOLS + commands.JOB_TOOLS)
+
+
+def test_the_command_line_takes_a_model_for_each_kind_of_work(read, capsys):
+    import cli
+    _measure(clean=0.04, text=0.05)
+    _measure(SONNET, "high", text=0.03)
+    ask = ["estimate", str(read), "--proofread", "--models"]
+    assert cli.main([*ask, f"proofread={SONNET}:high"]) == 0
+    said = capsys.readouterr().out
+    assert f"3 x $0.0300 = $0.09  ({SONNET}, effort high)" in said
+    assert f"3 x $0.0400 = $0.12  ({OPUS}, effort medium)" in said
+    assert "Estimate: $0.21" in said
+    assert cli.main([*ask, f"look-over={SONNET}"]) == 0
+    assert f"{SONNET} with effort medium: run calibrate" \
+        in capsys.readouterr().out
+    for wrong, words in (("pages=x", "no kind of work pages"),
+                         (f"review={SONNET}:most", "no effort 'most'"),
+                         ("review=claude-unknown", "no price")):
+        assert cli.main([*ask, wrong]) == 1
+        assert words in capsys.readouterr().err
 
 
 def test_spending_is_listed_by_book_and_kind():
