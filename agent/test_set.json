@@ -41,7 +41,7 @@
     {"book": "Kept for Jesus", "page": "image00364.jpg", "kind": "clean", "note": "planted: the ends of the lines are cut off", "plant": {"cut": ["right", 0.05]}, "expect": {"outcome": "restored"}},
     {"book": "Calvinism and Middle Knowledge", "page": "image00095.jpg", "kind": "clean", "note": "planted: the last lines are cut off", "plant": {"cut": ["bottom", 0.05]}, "expect": {"outcome": "restored"}},
     {"book": "Calvinism and Middle Knowledge", "page": "image00060.jpg", "kind": "clean", "note": "planted: tilted", "plant": {"turn": 1.5}, "expect": {"outcome": "restored"}},
-    {"book": "The Book of Why", "page": "image00007.jpg", "kind": "clean", "note": "contents", "expect": {"outcome": "fine"}},
+    {"book": "The Book of Why", "page": "image00007.jpg", "kind": "flagged", "note": "contents; the printed vii is not recognised, so its place is unconfirmed", "expect": {"outcome": "fine"}},
     {"book": "The Book of Why", "page": "image00420.jpg", "kind": "clean", "note": "index with many specks", "expect": {"outcome": "fine"}},
     {"book": "Kept for Jesus", "page": "image00346.jpg", "kind": "text", "note": "the mark of a footnote was read as part of a verse number", "expect": {"outcome": "linked"}},
     {"book": "Kept for Jesus", "page": "image00455.jpg", "kind": "text", "note": "the mark of a footnote was misread", "expect": {"outcome": "linked"}},
