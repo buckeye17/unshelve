@@ -103,6 +103,7 @@ unshelve/
 │   ├── page_strip.py        # Horizontal filmstrip of page thumbnails
 │   ├── editor_panel.py      # Single-page editing view
 │   ├── pipeline_panel.py    # Per-stage tool selector + parameters
+│   ├── issues_panel.py      # List of issues, and the panel to settle one
 │   └── export_panel.py      # Output format options & export button
 ├── callbacks/               # All Dash callback registrations
 │   ├── project_callbacks.py # Load, save, init
@@ -111,6 +112,7 @@ unshelve/
 │   ├── pipeline_callbacks.py# Stage config, run-page, run-all, step-through
 │   ├── poll_callbacks.py    # dcc.Interval polling for pipeline & export
 │   ├── export_callbacks.py  # Export trigger, export poll
+│   ├── issue_callbacks.py   # Settling issues, undoing corrections, leaving pages out
 │   └── watch_callbacks.py   # Changes made outside the app, outdated code
 ├── pipeline/
 │   ├── registry.py          # Tool registry — maps stage names to lists of ToolSpec dicts
@@ -149,6 +151,7 @@ unshelve/
 │   └── epub_exporter.py
 ├── store/
 │   ├── journal.py           # What agents changed, and why
+│   ├── issues.py            # Problems that wait for the user, and corrected text
 │   ├── project.py           # Project state Pydantic model (serialisable to JSON)
 │   └── cache.py             # On-disk thumbnail & processed-image cache
 └── tests/
@@ -278,6 +281,18 @@ When expanded:
 - **Run page** / **Run all** buttons
 
 **Accordion + step-through interaction:** when the step-through runner is active, the accordion of the last completed stage opens automatically (blue left-border highlight); all other sections collapse. Manual clicks still toggle individual sections when not in step-through mode.
+
+#### Issues
+
+The switch at the top of the right column changes from the pipeline to the list of issues:
+
+- **To settle**: problems raised by an agent, or by unshelve when a correction no longer clearly fits
+- **Left to the agent**, **Pages in Review**, **Text corrected on this page** (with Undo) and **Settled**
+
+Selecting an issue shows its page, with a panel above it that says what is wrong, what is
+recommended and which answers there are. For text, the panel shows the printed line, what was read,
+the recommended correction and a field for the user's own. **Export** is refused while an issue is
+not settled.
 
 ### 7.7 Export Modal
 

@@ -8,14 +8,28 @@ _LISTED = 10   # page numbers named in a warning before it says "and N more"
 
 
 def page_texts(project: dict, cache) -> list[tuple[dict, dict | None]]:
-    """(page, its stored OCR result or None) for every page not blank."""
-    return [(page, cache.load_ocr(page["filename"]))
+    """(page, its recognised text with the corrections made to it, or None)
+    for every page not blank."""
+    from pipeline.book.corrections import corrected
+    return [(page, corrected(cache.load_ocr(page["filename"]),
+                             page.get("corrections")))
             for page in project.get("pages", []) if not page.get("is_blank")]
 
 
 def text_warning(project: dict, cache,
                  texts: list[tuple[dict, dict | None]]) -> tuple[bool, str | None]:
     """(whether any page has words, the warning to show or None)."""
+    has_text, warning = _missing_text(project, cache, texts)
+    unused = sum(len(page.get("corrections") or []) for page, ocr in texts
+                 if ocr and ocr.get("words") is None)
+    if unused:
+        warning = " ".join(filter(None, (warning, (
+            f"{unused} correction(s) to the text are left out, because this "
+            f"text recognition tool does not say where the lines are."))))
+    return has_text, warning
+
+
+def _missing_text(project: dict, cache, texts) -> tuple[bool, str | None]:
     missing = [page["index"] + 1 for page, ocr in texts if ocr is None]
     if len(missing) == len(texts):
         on = any(c["stage"] == "ocr" and c.get("enabled", True)

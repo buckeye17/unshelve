@@ -80,7 +80,7 @@ def _add_argument(sub: argparse.ArgumentParser, p: inspect.Parameter) -> None:
         options = {"type": _numbers, "metavar": "LEFT,TOP,RIGHT,BOTTOM"}
     elif kind.startswith("typing.Literal"):
         options = {"choices": p.annotation.__args__}
-    elif kind == "<class 'int'>":
+    elif kind in ("<class 'int'>", "int | None"):
         options = {"type": int}
     if required and p.kind is not inspect.Parameter.KEYWORD_ONLY:
         sub.add_argument(p.name, **options)

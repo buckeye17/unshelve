@@ -207,13 +207,14 @@ def submit_pipeline(input_dir, only_new: bool = False) -> dict:
 
 def _start_run(input_dir, only_new: bool, lock) -> None:
     global _cancel_event, _pipeline_thread
-    from store.book import open_book, unprocessed_pages
+    from store.book import kept_pages, open_book, unprocessed_pages
     from store.project import store_transforms
 
     project = open_book(input_dir)
     stage_configs, book = project["stage_configs"], project["pages"]
-    if only_new:
-        project = {**project, "pages": unprocessed_pages(project)}
+    kept = kept_pages(project)
+    project = {**project,
+               "pages": unprocessed_pages(project) if only_new else kept}
     scope = "full_pipeline_all_pages"
 
     q = get_pipeline_queue()
@@ -249,7 +250,7 @@ def _start_run(input_dir, only_new: bool, lock) -> None:
         try:
             from pipeline.runner import process_all
             process_all(project, stage_configs, q, scope=scope,
-                        all_pages=book, cancel=cancel)
+                        all_pages=kept, cancel=cancel)
         except Exception as exc:
             q.put({"type": "page_error", "page_index": -1, "error": str(exc)})
             q.put({"type": "done"})

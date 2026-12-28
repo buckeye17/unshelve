@@ -687,7 +687,17 @@ def recognise_text(input_dir, pages: list[dict], stage_configs: list[dict],
 
     *progress* is called with (pages done, pages to read). Returns None, or a
     message for the user when pages could not be read; those pages are left
-    without text."""
+    without text. Corrections that don't fit the new text become issues for
+    the user."""
+    from store.issues import check_texts
+    try:
+        return _read_texts(input_dir, pages, stage_configs, progress, cancel)
+    finally:    # also when cancelled: some pages have new text
+        check_texts(input_dir, [page["filename"] for page in pages])
+
+
+def _read_texts(input_dir, pages: list[dict], stage_configs: list[dict],
+                progress, cancel) -> str | None:
     global _verify_executor
     from concurrent.futures.process import BrokenProcessPool
     from pipeline.book.text import ocr_settings, pages_to_read

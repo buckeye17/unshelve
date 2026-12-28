@@ -97,7 +97,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
     blank_src = None
 
     review_only = (strip_filter == "review")
-    facts = book_facts(pages)
+    facts = book_facts(pages, project.get("issues"))
     cards = []
     for i, page in enumerate(pages):
         reasons = review_reasons(page, facts)
@@ -152,6 +152,7 @@ def cb_render_page_strip(project, ui, pipeline_status, loading, strip_filter,
             selected=(i == sel),
             page_number_label=pn_label,
             blank_label="blank" if is_blank else ("blank?" if detected_blank else None),
+            left_out=bool(page.get("left_out")),
             review_reasons=reasons,
         ))
 

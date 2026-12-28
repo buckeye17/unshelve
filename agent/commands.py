@@ -8,7 +8,8 @@ position in the scans, from 1, as in the web app, or by its file name.
 
 Everything here is also what the web app does, through the same functions;
 only the rules for agents are added: a reason for every change, a journal,
-and no export while a page is still waiting in Review.
+no export while a page is still waiting in Review, and only small corrections
+to the text without asking the user.
 """
 from __future__ import annotations
 
@@ -18,9 +19,12 @@ from typing import Literal, NamedTuple
 
 from agent.pictures import NoPicture
 from pipeline.edits import EditRefused
-from store.book import (BookError, find_page, find_stage, open_book,
-                        read_book, set_blank, set_reviewed, set_stage_enabled,
-                        set_stage_tool, unprocessed_pages)
+from store.book import (BookError, find_page, find_stage, kept_pages,
+                        open_book, read_book, set_blank, set_reviewed,
+                        set_stage_enabled, set_stage_tool, unprocessed_pages)
+from store.issues import (SETTLED, WITH_AGENT, close, correct_line, find_issue,
+                          held_back, text_of, unsettled)
+from store.issues import raise_issue as put_to_user
 from store.journal import entries, record
 from store.lock import BookBusy, acquire
 
@@ -49,16 +53,19 @@ class Picture(NamedTuple):
 
 def status(book: str) -> str:
     """Where a book stands: how far it is processed, which pages wait in
-    Review and why, which steps are on, and whether it can be exported. Start
-    here. *book* is the folder that holds the scans, or their jpgs subfolder."""
+    Review and why, which issues are raised, which steps are on, and whether
+    it can be exported. Start here. *book* is the folder that holds the scans, or their jpgs subfolder."""
     notices: list[str] = []
     project = open_book(_folder(book), notices)
     pages = project["pages"]
     missing = {p["filename"] for p in unprocessed_pages(project)}
-    blank = sum(bool(p.get("is_blank")) for p in pages)
+    out = sum(bool(p.get("left_out")) for p in pages)
+    blank = sum(bool(p.get("is_blank")) and not p.get("left_out")
+                for p in pages)
     lines = [f"{Path(project['input_dir']).name}: {len(pages)} scans, "
-             f"{len(pages) - blank - len(missing)} processed, {blank} marked "
-             f"blank, {len(missing)} still to process",
+             f"{len(pages) - blank - out - len(missing)} processed, {blank} "
+             f"marked blank, {len(missing)} still to process"
+             + (f", {out} left out by the user" if out else ""),
              f"Folder: {project['input_dir']}", *notices]
     run = project.get("processed")
     if run:
@@ -69,7 +76,7 @@ def status(book: str) -> str:
     if busy:
         lines.append(busy)
 
-    waiting = _in_review(pages)
+    waiting = _in_review(project)
     if waiting:
         lines.append(f"\nIn Review ({len(waiting)}):")
         lines += [f"  p.{i}  {page['filename']}  {', '.join(reasons)}"
@@ -79,6 +86,10 @@ def status(book: str) -> str:
     accepted = sum(bool(p.get("reviewed")) for p in pages)
     if accepted:
         lines.append(f"Accepted after a look: {accepted} page(s)")
+    raised = unsettled(project)
+    if raised:
+        lines.append(f"\nIssues ({len(raised)}):")
+        lines += [f"  {_issue_line(project, issue)}" for issue in raised]
     lines.append("Export: " + (_not_ready(project) or "ready"))
     return "\n".join(lines)
 
@@ -88,17 +99,18 @@ def page_info(book: str, page: str) -> str:
     numbers around it, what each step did with it and which values and tools
     can be changed. *page* is its position in the scans, from 1, or its file
     name."""
-    from pipeline.book.review import all_reasons, book_facts, review_reasons
+    from pipeline.book.review import all_reasons, book_facts, open_reasons
     from pipeline.registry import get_tool, page_tool, tool_names_for_stage
     from store.cache import ImageCache
     project = open_book(_folder(book))
     pages = project["pages"]
     position, entry = _page(project, page)
     facts = book_facts(pages)
-    waiting = review_reasons(entry, facts)
+    waiting = open_reasons(entry, facts)
     accepted = [r for r in all_reasons(entry, facts) if r not in waiting]
     lines = [f"p.{position} of {len(pages)}, {entry['filename']}"
-             + (", marked blank" if entry.get("is_blank") else ""),
+             + (", marked blank" if entry.get("is_blank") else "")
+             + (", left out by the user" if entry.get("left_out") else ""),
              f"In Review: {', '.join(waiting) or 'no'}"]
     if accepted:
         lines.append(f"Accepted after a look: {', '.join(accepted)}")
@@ -142,6 +154,13 @@ def page_info(book: str, page: str) -> str:
     ocr = cache.load_ocr(entry["filename"])
     lines.append("Text: " + (f"{len(ocr['full_text'].split())} words"
                              if ocr else "not read yet; read_text and export do it"))
+    if entry["corrections"]:
+        lines.append(f"Corrections to the text ({len(entry['corrections'])}):")
+        lines += [f"  {_correction(c)}" for c in entry["corrections"]]
+    about = [i for i in project["issues"] if i["page"] == entry["filename"]]
+    if about:
+        lines.append("Issues:")
+        lines += [f"  {_issue_line(project, issue)}" for issue in about]
     return "\n".join(lines)
 
 
@@ -179,10 +198,12 @@ def sheet(book: str, pages: str,
                        for i, p in chosen], view))
 
 
-def read_text(book: str, pages: str) -> str:
-    """The recognised text of up to 20 pages, reading those that have none
-    yet. *pages* is a list of positions such as 12 or 12-15. The ocr step must
-    be on."""
+def read_text(book: str, pages: str, lines: bool = False) -> str:
+    """The recognised text of up to 20 pages with the corrections made to it,
+    reading those that have none yet. *pages* is a list of positions such as
+    12 or 12-15. With *lines* the text comes as it is printed: every line with
+    its number and its place on the page (left, top, right, bottom, which look
+    takes as region), as correct_text needs it. The ocr step must be on."""
     from exporters.ocr_text import page_texts
     from pipeline.runner import recognise_text
     from store.cache import ImageCache
@@ -200,12 +221,16 @@ def read_text(book: str, pages: str) -> str:
         with book_lock(folder, "reading text"):
             error = recognise_text(folder, wanted["pages"],
                                    project["stage_configs"])
+        project = read_book(folder)     # some corrections may not fit now
+        chosen = [(i, project["pages"][i - 1]) for i, _ in chosen]
+        wanted = {**project, "pages": [p for _, p in chosen]}
     texts = {p["filename"]: ocr for p, ocr in page_texts(wanted, cache)}
     parts = [error] if error else []
     for position, page in chosen:
         ocr = texts.get(page["filename"])
         body = "[marked blank]" if page.get("is_blank") else \
             "[no text: the page has not been processed]" if ocr is None else \
+            _numbered(project, page["filename"]) if lines else \
             ocr["full_text"].strip() or "[no words found]"
         parts.append(f"── p.{position} ({_number(page)}) ──\n{body}")
     return "\n\n".join(parts)
@@ -235,7 +260,7 @@ def process(book: str, *, every_page: bool = False) -> str:
 def export(book: str, format: Literal["pdf", "epub", "text"], *,
            settings: dict | None = None, overwrite: bool = False) -> str:
     """Write the finished book to its folder. Refused while a page is waiting
-    in Review. *settings* are optional. pdf: output_path, page_size,
+    in Review or an issue is not settled. *settings* are optional. pdf: output_path, page_size,
     colour_mode, jpeg_quality, include_ocr_layer. epub: output_path, title,
     author, language, isbn, embed_images. text: output_dir. *overwrite*
     replaces an earlier file; without it an existing one is left alone."""
@@ -394,32 +419,36 @@ def mark_blank(book: str, pages: str, *, why: str, undo: bool = False) -> str:
     if undo and any(p["filename"] in names for p in unprocessed_pages(after)):
         did += ". Process the book again, as this has no result yet."
     waiting = [f"p.{i} ({', '.join(reasons)})" for i, page, reasons
-               in _in_review(after["pages"]) if page["filename"] in names]
+               in _in_review(after) if page["filename"] in names]
     return did + (f"\nStill in Review: {'; '.join(waiting)}" if waiting else "")
 
 
 def accept(book: str, page: str, *, why: str, undo: bool = False) -> str:
     """Take a page out of Review after looking at it, because it is fine as it
-    is; *undo* puts it back. Never do this to get an export through: a page
-    you are unsure about stays in Review for the user. A page that was scanned
+    is; *undo* puts it back. Never do this to get an export through: raise an
+    issue about a page you are unsure of. A page that was scanned
     twice, or that breaks the order because a scan is missing, is always for
     the user. *why* goes into the journal."""
-    from pipeline.book.review import all_reasons, book_facts, review_reasons
+    from pipeline.book.review import all_reasons, book_facts, open_reasons
     _need_reason(why)
     project = open_book(_folder(book))
     position, entry = _page(project, page)
     facts = book_facts(project["pages"])
-    waiting = review_reasons(entry, facts)
+    waiting = open_reasons(entry, facts)
     if undo:
         set_reviewed(project["input_dir"], entry["filename"], [])
         did = "back in Review"
     else:
         if not waiting:
-            raise Refused(f"p.{position} is not in Review.")
+            raise Refused(f"p.{position} is not in Review."
+                          if not _in_review(project, entry) else
+                          f"p.{position} has only issues, which the user "
+                          f"settles in the web app.")
         for reason in waiting:
             if reason.startswith("duplicate scan"):
                 raise Refused(f"p.{position}: {reason}. Which copy stays is "
-                              f"for the user to decide, in the web app.")
+                              f"for the user to decide. Compare the two, and "
+                              f"say with raise_issue which is better.")
             if reason == "not processed":
                 raise Refused(f"p.{position} has no result. Process the book, "
                               f"or find out why the scan can't be read.")
@@ -429,6 +458,119 @@ def accept(book: str, page: str, *, why: str, undo: bool = False) -> str:
     record(project["input_dir"], f"p.{position}: {did}", why,
                    [entry["filename"]])
     return f"p.{position}: {did}"
+
+
+def correct_text(book: str, page: str, wrong: str, right: str, *, why: str,
+                 line: int | None = None, ask: bool = False) -> str:
+    """Correct the recognised text of a page where it differs from the print.
+    Look at the print first: this is for what the recognition misread, never
+    for the author's own spelling or errors. *wrong* is part of one printed
+    line as read_text gives it with lines, and *right* takes its place (empty:
+    it is no print). When *wrong* is there more than once, give the number of
+    the *line*. A change of a letter or two in a word, or of the spaces, is
+    made at once. A larger one, or with *ask* any that you are unsure of, is
+    put to the user as an issue with your correction as the recommendation.
+    Putting the misread text back takes your correction back. *why* says what
+    the print shows; the user reads it."""
+    from pipeline.book.corrections import is_small_fix
+    _need_reason(why)
+    project = open_book(_folder(book))
+    folder = project["input_dir"]
+    position, entry = _page(project, page)
+    text = _text(project, position, entry)
+    if not wrong.strip():
+        raise Refused("Give the words that are wrong, with a word beside them "
+                      "if one is missing.")
+    at = _find(text.lines, wrong, line)
+    before = text.lines[at]
+    after = " ".join(before.replace(wrong, right, 1).split())
+    if after == before:
+        raise Refused("That changes nothing.")
+    settled = text.used.get(at)
+    if settled and settled["by_user"]:
+        raise Refused(f"The user has settled line {at + 1}. It says: "
+                      f"{settled['text']}")
+    if ask or not is_small_fix(text.raw[at], after):
+        issue = _raise(project, entry, "text", why, "", line=at,
+                       read=text.raw[at], text=after)
+        return (f"Put to the user as issue #{issue['id']}, with your "
+                f"correction as the recommendation: line {at + 1} of "
+                f"p.{position}, {after or '(no text)'}")
+    correct_line(folder, entry["filename"], at, after)
+    did = f"p.{position}, line {at + 1}: \u201c{wrong}\u201d corrected to " \
+          f"\u201c{right}\u201d"
+    record(folder, did, why, [entry["filename"]])
+    return f"{did}\nThe line now says: {after or '(no text)'}"
+
+
+# ── Asking the user ───────────────────────────────────────────────────────────
+
+def raise_issue(book: str, page: str,
+                kind: Literal["text", "page", "missing scan",
+                              "duplicate scan"], *,
+                saw: str, recommends: str, line: int | None = None,
+                again: bool = False) -> str:
+    """Put a problem to the user that you can't settle, or that is for the
+    user to decide: always a missing or duplicate scan. They answer in the web
+    app, and until then the book is not exported. *kind* page: something is
+    wrong with how the page looks. missing scan: *page* is the last one before
+    the gap. text: you can't tell what a printed *line* says (its number in
+    read_text with lines); where you can, use correct_text instead. *saw* is
+    what is wrong and how you know, *recommends* what you would do about it,
+    both in plain words for somebody who has not followed your work. *again*
+    is needed where the user has settled the same before: only when something
+    new speaks for it."""
+    if not saw.strip() or not recommends.strip():
+        raise Refused("Say what you saw and what you recommend: the user "
+                      "decides by it.")
+    project = open_book(_folder(book))
+    position, entry = _page(project, page)
+    details = {}
+    if kind == "text":
+        text = _text(project, position, entry)
+        if line is None or not 1 <= line <= len(text.lines):
+            raise Refused(f"Give the number of the line, from 1 to "
+                          f"{len(text.lines)}.")
+        details = {"line": line - 1, "read": text.raw[line - 1]}
+        settled = text.used.get(line - 1)
+        if settled and settled["by_user"] and not again:
+            raise Refused(f"The user has settled this line. It says: "
+                          f"{settled['text']}")
+    elif line is not None:
+        raise Refused("Only an issue about the text has a line.")
+    else:
+        earlier = [i for i in project["issues"] if i["kind"] == kind
+                   and i["page"] == entry["filename"]
+                   and i["state"] == SETTLED]
+        if earlier and not again:
+            raise Refused("The user has settled this before:\n"
+                          + _issue_line(project, earlier[-1]))
+    issue = _raise(project, entry, kind, saw, recommends, **details)
+    return f"Raised as issue #{issue['id']} on p.{position}."
+
+
+def issues(book: str) -> str:
+    """Every issue raised about this book, with the user's answers. Those left
+    to you are yours to do; say with close_issue when they are done."""
+    project = open_book(_folder(book))
+    todo = {i["id"] for i in unsettled(project)}
+    return "\n".join(
+        [_issue_line(project, i) for i in unsettled(project)]
+        + [_issue_line(project, i) for i in project["issues"]
+           if i["id"] not in todo]) or "None."
+
+
+def close_issue(book: str, issue: int, *, why: str) -> str:
+    """Close an issue without the user: because you have done what they left
+    to you, or because it was a mistake to raise it. *why* says which, and
+    what you did."""
+    _need_reason(why)
+    folder = open_book(_folder(book))["input_dir"]
+    mine = find_issue(read_book(folder), issue)["state"] == WITH_AGENT
+    closed = close(folder, issue, f"{'Done' if mine else 'Taken back'} by the "
+                                  f"agent: {why.strip()}")
+    record(folder, f"Issue #{issue} closed", why, [closed["page"]])
+    return f"Issue #{issue} is closed."
 
 
 def set_step(book: str, step: str, *, why: str,
@@ -508,12 +650,12 @@ def guide() -> str:
 
 # In the order they are listed
 TOOLS = (guide, status, process, page_info, look, sheet, read_text,
-         change_step, reset_page, mark_blank, accept, set_step, export,
-         journal, changes)
+         change_step, reset_page, mark_blank, accept, correct_text,
+         raise_issue, issues, close_issue, set_step, export, journal, changes)
 # These follow a job of the process they run in, which the command line
 # itself does until the job ends
 JOB_TOOLS = (progress, stop)
-READ_ONLY = {guide, status, page_info, look, sheet, journal, changes,
+READ_ONLY = {guide, status, page_info, look, sheet, issues, journal, changes,
              progress}
 
 
@@ -561,11 +703,98 @@ def _pages(project: dict, pages: str, most: int | None = None,
     return sorted(chosen.items())
 
 
-def _in_review(pages: list[dict]) -> list[tuple[int, dict, list[str]]]:
+def _in_review(project: dict, only: dict | None = None,
+               ) -> list[tuple[int, dict, list[str]]]:
+    """The pages waiting in Review, or whether the page *only* is there."""
     from pipeline.book.review import book_facts, review_reasons
-    facts = book_facts(pages)
-    return [(i, page, reasons) for i, page in enumerate(pages, 1)
-            if (reasons := review_reasons(page, facts))]
+    facts = book_facts(project["pages"], project.get("issues"))
+    return [(i, page, reasons) for i, page in enumerate(project["pages"], 1)
+            if only in (None, page)
+            and (reasons := review_reasons(page, facts))]
+
+
+def _text(project: dict, position: int, page: dict):
+    """The page's printed lines (corrections.PageText)."""
+    if page.get("is_blank"):
+        raise Refused(f"p.{position} is marked as blank.")
+    text = text_of(project, page["filename"])
+    if text is None:
+        raise Refused(f"There are no printed lines for p.{position}. Read its "
+                      f"text with read_text first; the text recognition tool "
+                      f"docling_tool gives none.")
+    return text
+
+
+def _numbered(project: dict, filename: str) -> str:
+    text = text_of(project, filename)
+    if text is None:
+        raise Refused("This text recognition tool does not say where the "
+                      "lines are. Leave out lines.")
+    return "\n".join(f"{i} {[int(v) for v in box]} {line}"
+                     for i, (line, box) in enumerate(
+                         zip(text.lines, text.boxes), 1)) or "[no words found]"
+
+
+def _find(lines: list[str], wrong: str, line: int | None) -> int:
+    """The one printed line with *wrong* in it, from 0."""
+    if line is not None and not 1 <= line <= len(lines):
+        raise Refused(f"The page has lines 1 to {len(lines)}.")
+    found = [i for i, text in enumerate(lines) if wrong in text
+             and line in (None, i + 1)]
+    if not found:
+        raise Refused(f"\u201c{wrong}\u201d is not in "
+                      + (f"line {line}." if line else "any printed line of the "
+                         "page. Take it from read_text with lines: the text "
+                         "must be within one line, as it is printed."))
+    if len(found) > 1:
+        listed = ", ".join(str(i + 1) for i in found)
+        raise Refused(f"\u201c{wrong}\u201d is in the lines {listed}. Give the "
+                      f"line, or more of its words.")
+    if lines[found[0]].count(wrong) > 1:
+        raise Refused(f"\u201c{wrong}\u201d is in line {found[0] + 1} more than "
+                      f"once. Give more of the words around it.")
+    return found[0]
+
+
+def _raise(project: dict, page: dict, kind: str, saw: str, recommends: str,
+           **details) -> dict:
+    """Raise it unless that is done already, and note it in the journal."""
+    same = next((i for i in unsettled(project)
+                 if (i["page"], i["kind"], i["line"], i["read"]) == (
+                     page["filename"], kind, details.get("line"),
+                     details.get("read"))), None)
+    if same:
+        raise Refused(f"This is raised already:\n{_issue_line(project, same)}")
+    folder = project["input_dir"]
+    issue = put_to_user(folder, page["filename"], kind, saw.strip(),
+                        recommends.strip(), **details)
+    record(folder, f"p.{project['pages'].index(page) + 1}: raised issue "
+                   f"#{issue['id']} ({kind})", saw, [page["filename"]])
+    return issue
+
+
+def _issue_line(project: dict, issue: dict) -> str:
+    position = 1 + next(i for i, p in enumerate(project["pages"])
+                        if p["filename"] == issue["page"])
+    text = f"#{issue['id']}  p.{position}, {issue['kind']}: {issue['saw']}"
+    if issue["read"] is not None:
+        text += f"  Read as: {issue['read']}"
+    if issue["text"] is not None:
+        text += f"  Recommended: {issue['text'] or '(no text)'}"
+    if issue["recommends"]:
+        text += f"  Recommended: {issue['recommends']}"
+    text += {SETTLED: f"  SETTLED. {issue['answer']}",
+             WITH_AGENT: "  LEFT TO YOU by the user"}.get(
+                 issue["state"], "  Waits for the user")
+    return text + (f". The user's note: {issue['note']}" if issue["note"]
+                   else "")
+
+
+def _correction(correction: dict) -> str:
+    if correction["read"] == correction["text"]:
+        return f"right as it was read: {correction['text']}  [by the user]"
+    return (f"{correction['read']}  ->  {correction['text'] or '(no text)'}  "
+            f"[{'the user' if correction['by_user'] else correction['by']}]")
 
 
 def _not_ready(project: dict) -> str | None:
@@ -573,14 +802,17 @@ def _not_ready(project: dict) -> str | None:
     missing = len(unprocessed_pages(project))
     if missing:
         return f"{missing} page(s) are still to be processed."
-    waiting = _in_review(project["pages"])
+    from pipeline.book.review import book_facts, open_reasons
+    facts = book_facts(project["pages"])
+    waiting = [(i, page, None) for i, page in enumerate(project["pages"], 1)
+               if open_reasons(page, facts)]
     if waiting:
         listed = ", ".join(f"p.{i}" for i, _, _ in waiting[:10])
         more = f" and {len(waiting) - 10} more" if len(waiting) > 10 else ""
         return (f"{len(waiting)} page(s) are waiting in Review: {listed}{more}. "
-                f"Fix or accept those you are sure about; the user settles the "
-                f"others in the web app.")
-    return None
+                f"Fix or accept those you are sure about, and raise an issue "
+                f"where you are not; the user settles those in the web app.")
+    return held_back(project)
 
 
 def _steps_line(project: dict) -> str:
@@ -598,7 +830,7 @@ def _text_line(project: dict) -> str:
     if not find_stage(project, "ocr").get("enabled", True):
         return "Text: not read, because the step ocr is off"
     cache = ImageCache(Path(project["input_dir"]) / ".unshelve")
-    wanted = [p for p in project["pages"] if not p.get("is_blank")]
+    wanted = [p for p in kept_pages(project) if not p.get("is_blank")]
     read = sum(cache.ocr_path(p["filename"]).exists() for p in wanted)
     return f"Text: read on {read} of {len(wanted)} pages"
 
@@ -715,7 +947,8 @@ def _after_edit(project: dict, position: int, filename: str,
                 step: str | None = None) -> str:
     from pipeline.book.review import book_facts, review_reasons
     page = find_page(project, filename)
-    reasons = review_reasons(page, book_facts(project["pages"]))
+    reasons = review_reasons(page, book_facts(project["pages"],
+                                              project["issues"]))
     done = page.get("transforms") or {}
     failed = [s for s, e in done.items() if (e or {}).get("failed")]
     text = f"p.{position} was processed again."

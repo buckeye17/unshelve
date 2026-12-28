@@ -50,7 +50,10 @@ def open_book(input_dir, notices: list[str] | None = None) -> dict:
                 _write(input_dir, project)
             return project
     except BookBusy:
-        return _up_to_date(input_dir, _read(input_dir), scans)
+        # New scans have to wait: they would shift the pages under the run
+        # that is at work on them
+        project = _read(input_dir)
+        return _up_to_date(input_dir, project, [] if project else scans)
 
 
 def find_scans(input_dir) -> list[Path]:
@@ -77,10 +80,15 @@ def read_book(input_dir) -> dict:
     return project
 
 
+def kept_pages(project: dict) -> list[dict]:
+    """The pages that belong to the book: all but those left out."""
+    return [page for page in project["pages"] if not page.get("left_out")]
+
+
 def unprocessed_pages(project: dict) -> list[dict]:
     """The pages a run still has to make an image for."""
     cache = ImageCache(Path(project["input_dir"]) / CACHE_DIR_NAME)
-    return [page for page in project["pages"] if not page.get("is_blank")
+    return [page for page in kept_pages(project) if not page.get("is_blank")
             and not cache.processed_path(page["filename"]).exists()]
 
 
@@ -149,15 +157,38 @@ def _up_to_date(input_dir: Path, project: dict | None,
     # A copied or moved book still names the folder it came from
     model = Project.from_dict({**project, "input_dir": str(input_dir)})
     merge_missing_stages(model)
-    known = {page.filename for page in model.pages}
-    index = max((page.index for page in model.pages), default=-1) + 1
-    for scan in scans:
-        if scan.name not in known:
-            model.pages.append(Page(index=index, filename=scan.name))
-            index += 1
+    add_scans(model, [scan.name for scan in scans])
     project = model.to_dict()
     hydrate_from_cache(project, ImageCache(input_dir / CACHE_DIR_NAME))
     return Project.from_dict(project).to_dict()
+
+
+def add_scans(project: Project, names: list[str]) -> None:
+    """Put scans that are new in the folder where their names belong, as a
+    page that was missing usually comes later. The pages behind them move on,
+    and what refers to a page by its place follows."""
+    pages = project.pages
+    known = {page.filename for page in pages}
+    new = [name for name in names if name not in known]
+    if not new:
+        return
+    before = {page.index: page for page in pages}
+    places = {page.filename: i for i, page in enumerate(pages, 1)}
+    for name in new:
+        at = next((i for i, page in enumerate(pages) if page.filename > name),
+                  len(pages))
+        pages.insert(at, Page(index=0, filename=name))
+    for i, page in enumerate(pages):
+        page.index = i
+    moved = {f"duplicate scan (p.{places[page.filename]})":
+             f"duplicate scan (p.{page.index + 1})"
+             for page in pages if page.filename in places}
+    for page in pages:
+        page.reviewed = [moved.get(reason, reason) for reason in page.reviewed]
+        number = page.page_number
+        if number and number.duplicate_of is not None:
+            other = before.get(number.duplicate_of)
+            number.duplicate_of = other.index if other else None
 
 
 def merge_missing_stages(project: Project) -> None:
@@ -228,7 +259,7 @@ def _hydrate_page_numbers(project: dict, cache: ImageCache) -> None:
     from pipeline.book.page_numbers import (entries_for, resolve_page_numbers,
                                             store_page_number)
     from pipeline.book.review import is_cover
-    pages = project["pages"]
+    pages = kept_pages(project)
     found = sum(cache.page_number_path(pg["filename"]).exists() for pg in pages)
     if found < 0.5 * len(pages):
         return
@@ -279,15 +310,51 @@ def find_stage(project: dict, stage: str) -> dict:
 def set_blank(input_dir, filenames: list[str], is_blank: bool) -> None:
     """Say whether pages are blank; blank pages are left out of processing
     and come out empty."""
+    from store.issues import settle_for_page
     with change(input_dir) as project:
         for filename in filenames:
             find_page(project, filename)["is_blank"] = is_blank
+            if is_blank:
+                settle_for_page(project, filename, ("text",),
+                                "The page is marked as blank")
+
+
+def set_left_out(input_dir, filename: str, left_out: bool) -> dict:
+    """Leave a page out of the book, or take it back in. Its scan and all that
+    is known about it stay. Returns the project, with the page order of the
+    remaining pages checked again."""
+    with change(input_dir) as project:
+        _leave_out(project, filename, left_out)
+    return project
+
+
+def _leave_out(project: dict, filename: str, left_out: bool) -> None:
+    from store.issues import settle_for_page
+    page = find_page(project, filename)
+    page["left_out"] = left_out
+    if left_out:
+        page["page_number"] = None
+        settle_for_page(project, filename, ("text", "page", "duplicate scan"),
+                        "The page is left out")
+    for other in project["pages"]:      # one copy left is no duplicate
+        number = other.get("page_number") or {}
+        if left_out and number.get("duplicate_of") == page["index"]:
+            number["duplicate_of"] = None
+    _hydrate_page_numbers(project, ImageCache(
+        Path(project["input_dir"]) / CACHE_DIR_NAME))
 
 
 def set_reviewed(input_dir, filename: str, reasons: list[str]) -> None:
-    """Accept these reasons for review on a page (none: take it back)."""
+    """Accept these reasons for review on a page as it is now (none: take it
+    back)."""
     with change(input_dir) as project:
-        find_page(project, filename)["reviewed"] = list(reasons)
+        _accept_reasons(find_page(project, filename), reasons)
+
+
+def _accept_reasons(page: dict, reasons: list[str]) -> None:
+    from pipeline.book.review import shape
+    page["reviewed"] = list(reasons)
+    page["reviewed_as"] = shape(page) if reasons else None
 
 
 def set_stage_enabled(input_dir, stage: str, enabled: bool) -> None:
@@ -324,15 +391,23 @@ def set_margin_design(input_dir, design: dict) -> None:
 
 
 def store_page_result(input_dir, filename: str,
-                      page_numbers: dict[str, dict] | None = None) -> dict:
+                      page_numbers: dict[str, dict] | None = None,
+                      stage: str | None = None) -> dict:
     """After a page was processed again: take its values over from the cache,
     and with *page_numbers* (stored entries by file name) the whole book's
-    page numbers. Returns the project."""
+    page numbers. *stage* is the one that was changed on the page (None: all
+    of them). Returns the project."""
+    from pipeline.book.review import shape
     with change(input_dir) as project:
         page = find_page(project, filename)
         cache = ImageCache(Path(input_dir) / CACHE_DIR_NAME)
         cached, page["commit"] = cache.load_page_result(filename)
         page["transforms"] = store_transforms(cached)
+        if stage in (None, "orientation", "deskew", "dewarp", "crop"):
+            # Set by hand on the page as it is now, or not at all
+            by_hand = (page["transforms"].get("crop") or {}).get(
+                "manual_override")
+            page["cropped_as"] = shape(page) if by_hand and stage else None
         for other in project["pages"]:
             if other["filename"] in (page_numbers or {}):
                 other["page_number"] = page_numbers[other["filename"]]

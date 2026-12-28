@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from store.book import find_page, find_stage, read_book, store_page_result
+from store.book import (find_page, find_stage, kept_pages, read_book,
+                        store_page_result)
 from store.lock import book_lock
 
 _DOING = "changing a page"
@@ -67,15 +68,17 @@ def _apply(input_dir, filename: str, stage: str, params,
         reapply_page_with_override(
             Path(input_dir), filename, project["stage_configs"], stored,
             stage, params(stored.get(stage) or {}), tool_name=tool_name)
-        return _finish(input_dir, filename, project)
+        return _finish(input_dir, filename, project, stage)
 
 
-def _finish(input_dir, filename: str, project: dict) -> dict:
+def _finish(input_dir, filename: str, project: dict,
+            stage: str | None = None) -> dict:
     """Save what the page became. Its crop is now newer than its detected
     page number, so that page alone is read again; the check of the book's
     page order is pure arithmetic."""
     return store_page_result(input_dir, filename,
-                             _page_numbers(input_dir, project["pages"]))
+                             _page_numbers(input_dir, kept_pages(project)),
+                             stage)
 
 
 def _page_numbers(input_dir, pages: list[dict]) -> dict[str, dict]:

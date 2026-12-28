@@ -37,7 +37,16 @@ def build_editor_layout() -> html.Div:
                         title="Mark/unmark this page as a blank page "
                               "(blank pages are skipped by processing and "
                               "exported as clean empty pages)"),
+            html.Button("Leave out", id="btn-leave-out",
+                        className="btn btn-sm", n_clicks=0,
+                        title="Leave this page out of the book, such as the "
+                              "second scan of the same page (click again to "
+                              "take it back in). The scan is kept."),
         ], className="editor-toolbar"),
+
+        # What somebody raised about this page, with the answers to choose
+        # from (callbacks/issue_callbacks.py)
+        html.Div(id="issue-panel", className="issue-panel", children=[]),
 
         # ── Image area (Plotly figure — native zoom/pan via modebar) ─────────
         dcc.Loading(

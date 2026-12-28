@@ -47,7 +47,8 @@ def cb_navigate_page(prev_clicks, next_clicks, ui, project, strip_filter=None):
     current = ui.get("selected_page_index", 0)
     new_idx = _neighbour(project["pages"], current,
                          -1 if ctx.triggered_id == "btn-prev" else 1,
-                         review_only=strip_filter == "review")
+                         review_only=strip_filter == "review",
+                         issues=project.get("issues"))
     if new_idx == current:
         raise PreventUpdate
     p = Patch()
@@ -56,11 +57,11 @@ def cb_navigate_page(prev_clicks, next_clicks, ui, project, strip_filter=None):
 
 
 def _neighbour(pages: list[dict], current: int, step: int,
-               review_only: bool) -> int:
+               review_only: bool, issues: list[dict] | None = None) -> int:
     """The page before (*step* -1) or after (1) *current*, or *current*
     itself when there is none."""
     from pipeline.book.review import book_facts, review_reasons
-    facts = book_facts(pages) if review_only else None
+    facts = book_facts(pages, issues) if review_only else None
     i = current + step
     while 0 <= i < len(pages):
         if not review_only or review_reasons(pages[i], facts):
@@ -72,15 +73,16 @@ def _neighbour(pages: list[dict], current: int, step: int,
 # ── Mark as reviewed ───────────────────────────────────────────────────────────
 
 def _selected_reasons(ui, project) -> tuple[int, dict | None, list, list]:
-    """(place, page, all its reasons for review, those still open)."""
-    from pipeline.book.review import all_reasons, book_facts, review_reasons
+    """(place, page, all its reasons for review, those still open). Issues
+    are not among them: each is settled by its own answer."""
+    from pipeline.book.review import all_reasons, book_facts, open_reasons
     pages = (project or {}).get("pages") or []
     sel = (ui or {}).get("selected_page_index", 0)
     if not (0 <= sel < len(pages)):
         return sel, None, [], []
     facts = book_facts(pages)
     return sel, pages[sel], all_reasons(pages[sel], facts), \
-        review_reasons(pages[sel], facts)
+        open_reasons(pages[sel], facts)
 
 
 @callback(
@@ -96,6 +98,7 @@ def cb_mark_reviewed(n_clicks, ui, project):
     sel, page, reasons, still_open = _selected_reasons(ui, project)
     if not n_clicks or not reasons:
         raise PreventUpdate
+    from pipeline.book.review import shape
     from store.book import set_reviewed
     accepted = reasons if still_open else []
     problem = saved(set_reviewed, project, page["filename"], accepted)
@@ -103,6 +106,7 @@ def cb_mark_reviewed(n_clicks, ui, project):
         return no_update, problem
     p = Patch()
     p["pages"][sel]["reviewed"] = accepted
+    p["pages"][sel]["reviewed_as"] = shape(page) if accepted else None
     return p, no_update
 
 

@@ -10,11 +10,19 @@ from pipeline.registry import page_tool
 def build_pipeline_layout() -> html.Div:
     """Static shell; dynamic content updated by rendering callbacks."""
     return html.Div([
-        html.Div("PIPELINE", className="pipeline-header"),
+        # The steps, or the list of what waits for the user
+        dmc.SegmentedControl(
+            id="side-view", value="pipeline", size="xs", fullWidth=True,
+            data=[{"label": "Pipeline", "value": "pipeline"},
+                  {"label": "Issues", "value": "issues"}],
+            style={"margin": "6px 8px", "flexShrink": "0"},
+        ),
         html.Div([
             _build_step_runner_shell(),
             html.Div(id="stage-accordion", children=[]),
-        ], className="pipeline-scroll"),
+        ], id="side-pipeline", className="pipeline-scroll"),
+        html.Div(id="side-issues", className="pipeline-scroll",
+                 style={"display": "none"}, children=[]),
     ], className="pipeline-outer")
 
 

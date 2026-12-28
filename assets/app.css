@@ -481,6 +481,80 @@ html, body {
 
 .stage-body.hidden { display: none; }
 
+/* ── Issues ─────────────────────────────────────────────────────────────────── */
+.issue-panel:empty { display: none; }
+.issue-panel {
+  flex-shrink: 0;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid var(--warning);
+  overflow-wrap: anywhere;
+}
+.issue-kind {
+  font-family: var(--font-head);
+  color: var(--accent);
+  margin-right: 8px;
+}
+.issue-print { max-width: 100%; border-radius: 2px; flex-shrink: 0; align-self: flex-start; }
+.issue-label { display: inline-block; width: 96px; color: var(--muted); }
+.issue-panel mark, .correction-row mark {
+  background: rgba(251,191,36,0.25);
+  color: var(--warning);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+.issue-answers { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.issue-answers .mantine-TextInput-label { color: var(--muted); font-size: 11px; }
+.issue-answers input, .issue-answers textarea {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
+}
+.issue-foot, .issue-none { font-size: 11px; color: var(--muted); }
+.issue-none { padding: 10px 12px; }
+
+.issue-section {
+  padding: 10px 12px 4px;
+  font-family: var(--font-head);
+  font-size: 11px;
+  color: var(--muted);
+}
+.issue-row {
+  display: flex;
+  gap: 8px;
+  padding: 5px 12px;
+  font-size: 11px;
+  cursor: pointer;
+  border-left: 3px solid transparent;
+}
+.issue-row > span:last-child {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.issue-row:hover { background: var(--surface); }
+.issue-row.selected { background: var(--surface); border-left-color: var(--accent); }
+.issue-row-page { color: var(--accent); min-width: 38px; flex-shrink: 0; }
+.correction-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 5px 12px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.issue-was { color: var(--muted); }
+
+.page-card.left-out .page-card-thumb { opacity: 0.25; }
+
 /* ── Status bar ─────────────────────────────────────────────────────────────── */
 .status-bar {
   display: flex;

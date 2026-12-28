@@ -104,6 +104,7 @@ DEFAULT_PROJECT = {
     "version": "1",
     "input_dir": None,
     "pages": [],
+    "issues": [],
     "stage_configs": DEFAULT_STAGE_CONFIGS,
     "export_settings": {
         "pdf": {
@@ -121,7 +122,8 @@ DEFAULT_PROJECT = {
     },
 }
 
-DEFAULT_UI = {"selected_page_index": 0, "view_mode": "processed", "editor_zoom": "fit"}
+DEFAULT_UI = {"selected_page_index": 0, "view_mode": "processed", "editor_zoom": "fit",
+              "issue": None}
 
 DEFAULT_STEP_THROUGH = {"active": False, "completed_stage_index": -1}
 

@@ -17,25 +17,33 @@ a tool can't do without comes first, and the rest are options:
     unshelve change-step "C:\Books\My Book" 12 crop --values crop_box=197,590,1530,1884 --why "..."
     unshelve change-step "C:\Books\My Book" 12 crop --automatic --why "..."
     unshelve mark-blank "C:\Books\My Book" 6,10 --why "Only show-through"
+    unshelve read-text "C:\Books\My Book" 12-15 --lines
+    unshelve correct-text "C:\Books\My Book" 12 "tbe elect" "the elect" --why "The print has an h"
+    unshelve raise-issue "C:\Books\My Book" 45 "missing scan" --saw "..." --recommends "..."
     unshelve export "C:\Books\My Book" epub --settings title="My Book" author="A. Writer"
 
 `unshelve <command> --help` has the details of each.
 
 ## Order of work
 
-1. `status`: what is done, what is waiting.
+1. `status`: what is done, what is waiting. If issues are left to you, do those first: the user
+   has answered them. Then `close_issue`.
 2. `set_step`: turn the step `ocr` on, unless the user wants a PDF without text.
 3. `process`. A book of 280 pages takes some minutes. If it stops halfway, process again: finished
    pages are kept.
-4. Go through the pages in Review, using `page_info` and `look`. Fix, accept or leave each one.
+4. Go through the pages in Review, using `page_info` and `look`. Fix each one, accept it or raise an issue.
 5. Look over the whole book with `sheet`, 12 pages at a time, for faults nobody flagged: a cut-off
    line, a missing page number, a tilted page, a finger or part of the next page, a page that is
    too dark or washed out. Use `look` where something seems wrong. Print that lies wholly outside
    the crop is not flagged: on pages with an unusual layout (title pages, contents, tables, index)
    use `look` with view `before_crop` and check that nothing is left out beside the red frame.
 6. If you changed a crop, `process` again: the margins of other pages may follow, and it names those
-   pages. Then `export` as the user asked (pdf, epub, text). It is refused while a page is in Review.
-7. Report: the files, what you changed, and what waits for the user. `journal` has the list.
+   pages.
+7. If the user wants the text proofread, do that now: see below.
+8. `export` as the user asked (pdf, epub, text). It is refused while a page is in Review or an issue
+   is not settled.
+9. Report: the files, what you changed, and what waits for the user. `journal` and `issues` have the
+   lists. When the user has settled the issues, go on from step 1.
 
 ## Reasons for Review
 
@@ -45,22 +53,46 @@ a tool can't do without comes first, and the rest are options:
 | ink on the crop edge | Letters may be cut off. `look` with view `before_crop` and `region` along the red frame. If print goes on beyond the frame, set `crop_box`. If it is a finger, a stain or the edge of a picture, accept |
 | possible blank, uncertain blank | Look at the scan. Faint, mirrored or blurred text shows through from the other side: that is a blank page. Print of any size, even one line, is not. `mark_blank` or accept. A blank page can also be "order unconfirmed", which needs its own accept |
 | order unconfirmed | No printed number confirms the page's place. Normal for title pages, pictures and chapter openings: check that the text runs on from the page before and into the next, then accept. For a blank page, what shows through should be the page on its other side |
-| breaks page order | Look at the printed numbers of this page and its neighbours. If a number was only misread, accept. If a scan is missing or out of place, leave it for the user |
-| duplicate scan | Always for the user |
-| a step failed | Try another tool for the step, or leave it for the user |
-| not processed | The scan may be damaged. Process again; if that fails, leave it for the user |
+| breaks page order | Look at the printed numbers of this page and its neighbours. If a number was only misread, accept. If a scan is missing or out of place, raise an issue: "missing scan" on the last page before the gap, with the printed numbers |
+| duplicate scan | Always for the user. Compare the two copies and raise an issue on the one you would leave out, saying why it is the worse one |
+| check your crop | The user set this crop, and the page has been turned differently since. Look with view `before_crop`. If the box still fits, accept; otherwise raise an issue |
+| a step failed | Try another tool for the step, or raise an issue |
+| not processed | The scan may be damaged. Process again; if that fails, raise an issue |
+| issue: … | Raised already. `page_info` shows it. It waits for the user, or it is left to you |
+
+A page comes back for a reason that was accepted before when its crop has changed since.
 
 ## What you may decide
 
 - Make changes that can be undone, and say why each time. Everything you do goes into the book's
   journal, which the user reads.
-- Leave a page in Review when you are not sure. The user settles it in the web app, and the export
-  has to wait for that. Accepting a page to get the export through is worse than not exporting.
+- Where you are not sure, or can't fix a fault, `raise_issue`. The user settles it in the web app,
+  and the export waits for that. Accepting a page to get the export through is worse than not
+  exporting. A page that has an issue stays in Review for its other reasons too: they go when the
+  user answers that the page is fine.
+- The user knows only what you write in the issue. Name the page, what is wrong and where, how you
+  know, and the one thing you would do.
 - Missing and duplicate scans are always for the user.
-- A fault you can't fix and that is not in Review: don't export. Tell the user the page and what
-  is wrong with it.
+- What the user has settled stays settled. Don't correct such a line or raise it again unless
+  something new speaks for it.
 - Keep what the user has set by hand on a page, unless they asked you to go over it.
 - Never change or delete the scans.
+
+## Proofreading
+
+The text comes from character recognition, which misreads letters. You correct it to what is
+printed, so the print decides, never your sense of what the author should have written: old
+spelling, odd grammar and the printer's own errors stay.
+
+1. `read_text` with `lines` gives every printed line with its number and its place.
+2. Where a line looks wrong, `look` at the page with that place as `region`, a little larger.
+3. `correct_text` with the misread words. A letter or two in a word, or a space, is changed at once.
+   A larger change becomes an issue with your correction as the recommendation. Use `ask` for a
+   small one that you can't make out for sure, above all in names, numbers and foreign words.
+4. Where you can't tell what a line says, `raise_issue` with kind "text" and the `line`.
+
+Corrections are kept apart from the recognised text and outlive processing the page again. Where one
+no longer clearly fits, unshelve asks the user itself.
 
 ## Setting a crop by hand
 

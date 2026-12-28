@@ -149,7 +149,7 @@ def _line_text(line: list[dict], sep: str) -> str:
     return sep.join(w["text"] for w in line)
 
 
-def _join_lines(lines: list[list[dict]], sep: str) -> str:
+def join_lines(lines: list[list[dict]], sep: str) -> str:
     """One paragraph's text, with words split at a line end rejoined."""
     text = ""
     for line in lines:
@@ -170,7 +170,7 @@ def _box(words: list[dict]) -> tuple[int, int, int, int]:
 def make_block(lines: list[list[dict]], order: int, sep: str = " ") -> TextBlock:
     """One paragraph from its lines of words."""
     return TextBlock(bbox=_box([w for line in lines for w in line]),
-                     text=_join_lines(lines, sep), block_type="paragraph",
+                     text=join_lines(lines, sep), block_type="paragraph",
                      reading_order=order)
 
 

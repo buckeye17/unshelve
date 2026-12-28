@@ -51,6 +51,7 @@ def make_page_card(
     is_processing: bool = False,
     page_number_label: str | None = None,
     blank_label: str | None = None,
+    left_out: bool = False,
     review_reasons: list[str] | None = None,
 ) -> html.Div:
     """Build a single page thumbnail card.
@@ -64,11 +65,14 @@ def make_page_card(
     *page_number_label* is the detected printed page number, e.g. "#214",
     "#xii", or "(215)" for an inferred one.
     *blank_label* marks blank pages: "blank" (user-confirmed) or "blank?"
-    (detected, awaiting review).
+    (detected, awaiting review). *left_out*: the page is not in the book.
     *review_reasons* says why the page needs a human look; shown as a
     small line under the footer.
     """
     sel_class    = " selected" if selected else ""
+    if left_out:
+        sel_class += " left-out"
+        blank_label = "left out"
     status_class = f"page-card-status {status}"
 
     thumb = html.Img(

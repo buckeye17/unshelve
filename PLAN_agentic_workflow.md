@@ -1,7 +1,7 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** steps 1 and 2 of the order of work are built.
+**Status:** steps 1 to 3 of the order of work are built.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -78,16 +78,6 @@ the output, as they do now.
 | `callbacks/watch_callbacks.py` | The web app shows what others change in the open book, and says when it needs a restart to use new code |
 | `AGENTS.md` | Instructions for coding agents, with the checks before a commit to unshelve |
 
-What holds until step 3 adds issues:
-
-- **Review is the list of issues.** An agent's export is refused while a page waits there. What
-  the agent can't settle, you accept or fix in the web app. The web app's own export isn't
-  restricted.
-- An agent can't accept a page that was scanned twice. For a missing scan, the guide says to leave
-  the page to you.
-- A fault that nothing flagged and the agent can't fix has no place in the web app yet. The agent
-  tells you in its report.
-
 **The test:** on 2026-12-27 a coding agent that knew only `AGENTS.md` and the guide took the first
 16 scans of *Elect in the Son* to a searchable PDF. What it stumbled over in the tools and the
 guide is fixed. It also found three defects in the processing, fixed since:
@@ -102,6 +92,41 @@ guide is fixed. It also found three defects in the processing, fixed since:
   count, followed back, makes the first scan page 1; otherwise they stay "order unconfirmed".
 
 Still open: print that lies wholly outside the crop isn't flagged.
+
+### Built in step 3
+
+| Module | What it does |
+|---|---|
+| `store/issues.py` | Raises issues, carries out your answers, takes them back, and checks the corrections when text is read again |
+| `pipeline/book/corrections.py` | Lays the corrections over the recognised text, line by line. The recognised text itself is never changed |
+| `components/issues_panel.py`, `callbacks/issue_callbacks.py` | The Issues list next to the pipeline settings, and the panel over the page where you answer |
+| `agent/commands.py` | New tools: `correct_text`, `raise_issue`, `issues`, `close_issue`, and `read_text` with line numbers |
+
+How it works:
+
+- **Four kinds of issue:** text, page, missing scan, duplicate scan. A page issue can also be left
+  to the agent with a note, which it carries out when it goes on with the book.
+- **Exports wait for issues, in the web app too.** Pages in Review hold back only an agent's export,
+  as before.
+- **An agent corrects up to two letters in a word itself.** Anything larger becomes an issue with
+  the correction as its recommendation. A line you have settled is closed to agents, unless they
+  say what new thing speaks for asking again.
+- **A page can be left out of the book.** It is skipped in processing and in exports, and its scan
+  stays where it is.
+- **New scans are picked up** when you answer that you have added a missing one. They go in by
+  name.
+- **After reprocessing,** a correction is laid over the new reading. Where the line reads right by
+  now, it has nothing left to do. Where it no longer clearly fits, you are asked. A page whose crop you accepted
+  comes back only if it is turned by more than half a degree or a crop edge moved by more than 1%
+  of the page.
+
+**The test:** `tests/check_corrections.py` corrects every misread line of the 22 transcribed pages
+(155 lines) and reads the pages again from slightly changed images. No line got worse. Of your
+corrections, 153 and 154 came out right in the two variants, and you would be asked about 2 and 1.
+Of an agent's, 5 would be asked about in each.
+
+Limits: corrections need text with a place for each line, so they don't work with the OCR tool
+Docling; the export says so. A line that the OCR missed entirely can't be added.
 
 Copying a book from the library and the finished files back is up to the agent for now; the queue
 of step 7 will do it.
@@ -217,7 +242,7 @@ report, and set limits there.
 |---|---|---|
 | 1 (built) | Shared state on disk, versions, logic out of the callbacks | The web app works as before, and nothing is lost if the browser closes before Save |
 | 2 (built) | CLI and MCP server | A coding agent takes a sample book from scans to PDF without the web app |
-| 3 | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
+| 3 (built) | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure | A sample book has its real chapters and working footnotes |
 | 5 | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
 | 6 | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |

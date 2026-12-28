@@ -121,6 +121,10 @@ app.layout = dmc.MantineProvider(
         dcc.Store(id="store-loading",         data=False,                   storage_type="memory"),
         dcc.Store(id="store-accordion",       data={"expanded": None}, storage_type="memory"),
 
+        # Which issue the panel over the page shows, and in which state: it is
+        # drawn anew only when that changes, or text being typed would be lost
+        dcc.Store(id="store-issue-shown", data=None, storage_type="memory"),
+
         # [book folder, how often others changed it, announce it], as last shown
         dcc.Store(id="store-outside-changes", data=None, storage_type="memory"),
 
@@ -171,6 +175,7 @@ app.layout = dmc.MantineProvider(
 import callbacks.project_callbacks     # noqa: E402, F401
 import callbacks.page_callbacks        # noqa: E402, F401
 import callbacks.blank_callbacks       # noqa: E402, F401
+import callbacks.issue_callbacks       # noqa: E402, F401
 import callbacks.page_strip_callbacks  # noqa: E402, F401
 import callbacks.editor_callbacks      # noqa: E402, F401
 import callbacks.pipeline_callbacks    # noqa: E402, F401

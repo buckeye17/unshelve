@@ -29,6 +29,16 @@ _SIZE_TOLERANCE = 0.03
 _MIN_PAGES = 6
 
 
+# Reasons that are about the crop. Accepting one means that this crop is fine,
+# not whatever the page is cropped to later.
+_ABOUT_THE_CROP = {"check crop", "unusual size", "ink on the crop edge",
+                   "check your crop"}
+# A page has changed enough to ask again when it is turned by this many degrees
+# more or less, or an edge of the crop has moved by this part of the page
+_TURNED = 0.5
+_MOVED = 0.01
+
+
 def is_cover(page: dict) -> bool:
     crop = (page.get("transforms") or {}).get("crop") or {}
     return crop.get("enabled", True) \
@@ -52,18 +62,52 @@ def _final_size(page: dict) -> tuple[int, int] | None:
     return (int(w), int(h)) if w and h else None
 
 
-def book_facts(pages: list[dict]) -> dict:
+def shape(page: dict) -> dict:
+    """How the page is turned and cropped (store.project.Shape)."""
+    def params(stage: str) -> dict:
+        entry = (page.get("transforms") or {}).get(stage) or {}
+        return (entry.get("params") or {}) if entry.get("enabled", True) else {}
+    return {"turned": float(params("orientation").get("rotation_degrees") or 0)
+            + float(params("deskew").get("skew_angle_degrees") or 0),
+            "crop_box": params("crop").get("crop_box")}
+
+
+def _turned(then: dict, now: dict) -> bool:
+    return abs(then["turned"] - now["turned"]) > _TURNED
+
+
+def _has_changed(then: dict | None, page: dict) -> bool:
+    """Whether the page came out differently since the user looked at it as
+    *then*, so that what was decided is in doubt. Not known: no."""
+    if not then:
+        return False
+    now = shape(page)
+    before, box = then.get("crop_box"), now["crop_box"]
+    if _turned(then, now) or bool(before) != bool(box):
+        return True
+    return bool(box) and any(abs(a - b) > _MOVED * max(box)
+                             for a, b in zip(before, box))
+
+
+def book_facts(pages: list[dict], issues: list[dict] | None = None) -> dict:
     """What review_reasons needs to know about the rest of the book: the
-    usual finished size (None in a very short book), each page's place, and
-    whether the book has been processed (most of its pages have)."""
-    sizes = [size for page in pages
+    usual finished size (None in a very short book), each page's place,
+    whether the book has been processed (most of its pages have), and which
+    pages have raised *issues* that are not settled."""
+    raised: dict[str, list[str]] = {}
+    for issue in issues or []:
+        if issue["state"] != "settled":
+            raised.setdefault(issue["page"], []).append(issue["kind"])
+    pages_in = [page for page in pages if not page.get("left_out")]
+    sizes = [size for page in pages_in
              if not page.get("is_blank") and not is_cover(page)
              and (size := _final_size(page))]
     usual = None
     if len(sizes) >= _MIN_PAGES:
         usual = tuple(statistics.median(s[k] for s in sizes) for k in (0, 1))
-    processed = sum(map(is_processed, pages))
-    return {"size": usual, "processed": processed > 0.5 * len(pages),
+    processed = sum(map(is_processed, pages_in))
+    return {"size": usual, "processed": processed > 0.5 * len(pages_in),
+            "raised": raised,
             "place": {page.get("index"): i for i, page in enumerate(pages)}}
 
 
@@ -76,7 +120,8 @@ def all_reasons(page: dict, facts: dict | None = None) -> list[str]:
 
     Crop: the crop stage was not confident, or the page came out at another
     size than the rest of the book, and nobody set the crop by hand. Or its
-    edge runs through ink, which may be letters cut off.
+    edge runs through ink, which may be letters cut off. A crop set by hand
+    is in doubt when the page has been turned differently since.
 
     Blankness: a blank suggestion awaiting acceptance, or an uncertain
     blank verdict.
@@ -89,7 +134,11 @@ def all_reasons(page: dict, facts: dict | None = None) -> list[str]:
     mean unconfirmed order. "verified" and "inferred" both prove it.
     A page scanned twice names its other copy, on both of them.
     No entry at all means the book pass has not run, which flags
-    nothing."""
+    nothing.
+
+    A page that is left out of the book needs none of this."""
+    if page.get("left_out"):
+        return []
     facts = facts or {}
     reasons = []
     is_blank = page.get("is_blank", False)
@@ -113,6 +162,10 @@ def all_reasons(page: dict, facts: dict | None = None) -> list[str]:
             reasons.append("unusual size")
         if ((crop.get("params") or {}).get("cut_ink") or 0) >= _CUT_INK_PX:
             reasons.append("ink on the crop edge")
+    elif not is_blank and crop.get("manual_override") \
+            and not crop.get("from_settings") and page.get("cropped_as") \
+            and _turned(page["cropped_as"], shape(page)):
+        reasons.append("check your crop")
     if not is_blank:
         conf = page.get("blank_confidence")
         if page.get("detected_blank"):
@@ -133,9 +186,18 @@ def all_reasons(page: dict, facts: dict | None = None) -> list[str]:
     return reasons
 
 
-def review_reasons(page: dict, facts: dict | None = None) -> list[str]:
-    """Why this page still wants a human look (empty = it doesn't): every
-    reason the user has not marked as reviewed. These put the warning dot on
-    the card, which shows them verbatim."""
-    accepted = page.get("reviewed") or []
+def open_reasons(page: dict, facts: dict | None = None) -> list[str]:
+    """The reasons to look at this page that the user has not marked as
+    reviewed, or not for the page as it is now."""
+    accepted = set(page.get("reviewed") or [])
+    if accepted & _ABOUT_THE_CROP and _has_changed(page.get("reviewed_as"), page):
+        accepted -= _ABOUT_THE_CROP
     return [r for r in all_reasons(page, facts) if r not in accepted]
+
+
+def review_reasons(page: dict, facts: dict | None = None) -> list[str]:
+    """Why this page still wants a human look (empty = it doesn't): the open
+    reasons, and the issues somebody raised about it. These put the warning
+    dot on the card, which shows them verbatim."""
+    raised = ((facts or {}).get("raised") or {}).get(page.get("filename"), [])
+    return [f"issue: {kind}" for kind in raised] + open_reasons(page, facts)

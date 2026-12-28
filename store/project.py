@@ -86,6 +86,27 @@ class PageNumberEntry(BaseModel):
     duplicate_of: Optional[int] = None
 
 
+class Correction(BaseModel):
+    """What one printed line says, where the text recognition misread it (see
+    pipeline.book.corrections). With *text* equal to *read*, that the reading
+    is right."""
+    read: str
+    text: str
+    # Which of the page's printed lines, from 0, when the correction was made
+    line: int = 0
+    by: str = ""
+    # Settled by the user, which no agent may change
+    by_user: bool = False
+    issue: Optional[int] = None         # the issue it is the answer to
+
+
+class Shape(BaseModel):
+    """How a page was turned and cropped when the user decided something about
+    it, to tell whether that still holds for the page as it is now."""
+    turned: float = 0.0                 # degrees, orientation and deskew
+    crop_box: Optional[list[float]] = None
+
+
 class Page(BaseModel):
     index: int
     filename: str
@@ -100,9 +121,40 @@ class Page(BaseModel):
     # Reasons for review that the user has looked at and accepted. Another
     # reason turning up later still sends the page to Review.
     reviewed: list[str] = Field(default_factory=list)
+    reviewed_as: Optional[Shape] = None
+    # The page as the crop was set on it by hand
+    cropped_as: Optional[Shape] = None
+    # Not part of the book: the second copy of a page, for example
+    left_out: bool = False
+    corrections: list[Correction] = Field(default_factory=list)
     # The code that last processed the page from its scan (see version.py);
     # edits made to the page since then don't change it.
     commit: Optional[str] = None
+
+
+class Issue(BaseModel):
+    """Something the user has to settle before the book is exported (see
+    store.issues)."""
+    id: int
+    page: str                           # its file name
+    kind: str                           # one of store.issues.KINDS
+    saw: str                            # what is wrong, in the finder's words
+    recommends: str = ""
+    by: str = ""
+    at: str = ""
+    # open: waits for the user; agent: the user has left it to the agent, with
+    # a note; settled
+    state: str = "open"
+    answer: str = ""                    # what was decided, as a sentence
+    note: str = ""                      # what the user wrote about it
+    settled_at: Optional[str] = None
+    # Kind "text": the printed line as the engine read it, which one it was,
+    # and what it should say, if the finder can tell
+    read: Optional[str] = None
+    line: Optional[int] = None
+    text: Optional[str] = None
+    # Kind "missing scan": how many scans there were
+    scans: Optional[int] = None
 
 
 class StageConfig(BaseModel):
@@ -168,6 +220,7 @@ class Project(BaseModel):
     stage_configs: list[StageConfig] = Field(default_factory=list)
     export_settings: ExportSettings = Field(default_factory=ExportSettings)
     processed: Optional[RunRecord] = None
+    issues: list[Issue] = Field(default_factory=list)
 
     # ── Persistence ────────────────────────────────────────────────────────────
 

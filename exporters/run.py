@@ -4,10 +4,15 @@ from __future__ import annotations
 from pathlib import Path
 
 from exporters.types import ExportResult
-from store.book import open_book
+from store.book import kept_pages, open_book
+from store.issues import held_back
 from store.lock import book_lock
 
 FORMATS = ("pdf", "text", "epub")
+
+
+class NotSettled(Exception):
+    """The book has issues that the user has to settle first."""
 
 
 def export_book(input_dir, fmt: str, settings: dict | None = None,
@@ -15,13 +20,15 @@ def export_book(input_dir, fmt: str, settings: dict | None = None,
     """Write the book as *fmt* (one of FORMATS). Settings that are missing or
     empty get their usual value; the file goes into the book's folder unless
     they say otherwise. *progress* is called with a line of text for the
-    user."""
+    user. Raises NotSettled while an issue is open."""
     input_dir = Path(input_dir)
     settings = with_defaults(input_dir, fmt, settings)
     with book_lock(input_dir, "exporting the book"):
-        project = open_book(input_dir)
+        project = _settled(input_dir)
 
         def export():
+            # Reading the text can put an earlier correction in doubt
+            project = _settled(input_dir)
             if fmt == "pdf":
                 from exporters.pdf_exporter import export_pdf
                 return export_pdf(project, settings,
@@ -37,6 +44,15 @@ def export_book(input_dir, fmt: str, settings: dict | None = None,
         if fmt == "pdf" and not settings["include_ocr_layer"]:
             return export()
         return with_text(project, export, progress)
+
+
+def _settled(input_dir: Path) -> dict:
+    """The book as it goes into the file, without the pages left out."""
+    project = open_book(input_dir)
+    problem = held_back(project)
+    if problem:
+        raise NotSettled(problem)
+    return {**project, "pages": kept_pages(project)}
 
 
 def with_defaults(input_dir: Path, fmt: str, settings: dict | None) -> dict:

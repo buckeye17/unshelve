@@ -244,6 +244,7 @@ def edited_page(edited: dict, project: dict, sel: int) -> Patch:
             continue
         if i == sel:
             p["pages"][i]["transforms"] = new["transforms"]
+            p["pages"][i]["cropped_as"] = new["cropped_as"]
         if new["page_number"] != page.get("page_number"):
             p["pages"][i]["page_number"] = new["page_number"]
     return p

@@ -26,7 +26,7 @@ for every book, not the one page.
 - Before committing: all tests pass, and a before/after comparison on the sample books
   (`tests/test_images/`, and books processed earlier) shows no page getting worse.
   `tests/compare_crops.py`, `tests/check_*.py` and `tests/compare_ocr.py` do that for the parts
-  they name.
+  they name. `tests/compare_books.py` compares whole books that two versions processed.
 - Commit to `main` and push. The message says what changes in the output: `unshelve changes <book>`
   shows it to the user to decide which books to process again.
 - Commit before processing a book for real. Pages made by code with uncommitted changes are

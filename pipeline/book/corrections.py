@@ -1,0 +1,316 @@
+"""Corrections to the recognised text, kept apart from it.
+
+What the engine read stays in the page's ``*_ocr.json`` as it was. A
+correction says how one printed line reads: ``read`` is the engine's reading
+when the correction was made, ``text`` what the line says. Whoever wants the
+page's text gets the corrections laid over it here, so they outlive processing
+the page again: the new reading of the same line is corrected in the same
+place, and where that can't be done with certainty the correction is reported
+as doubtful instead (store.issues then asks the user).
+"""
+from __future__ import annotations
+
+import re
+from difflib import SequenceMatcher
+from typing import NamedTuple
+
+# How alike two readings of one printed line are at least, from 0 to 1, and
+# how much less alike the next best line must be
+_SAME_LINE = 0.7
+_CLEARLY = 0.1
+# A line the user has settled is taken for the same in a new reading that
+# differs from it by no more than this
+_SAME_TEXT = 0.9
+
+# Most letters that a character-level fix changes in one place
+_SMALL_FIX = 2
+
+
+class PageText(NamedTuple):
+    """A page's text with its corrections."""
+    ocr: dict                   # as the exporters want it, corrected
+    raw: list[str]              # the printed lines as the engine read them
+    lines: list[str]            # the same lines, corrected
+    boxes: list[tuple]          # left, top, right, bottom of each
+    used: dict[int, dict]       # line -> the correction that applies to it
+    doubtful: list[tuple[dict, int | None]]     # (correction, its line if known)
+
+
+def page_text(ocr: dict, corrections: list[dict] | None) -> PageText | None:
+    """None when the engine gives no printed lines (Docling): nothing can be
+    corrected there."""
+    if ocr.get("words") is None:
+        return None
+    printed = _printed_lines(ocr["words"])
+    sep = _separator(ocr, printed)
+    raw = [sep.join(w["text"] for w in line) for line in printed]
+    boxes = [_box(line) for line in printed]
+    used, doubtful = _place_all(raw, corrections or [])
+    lines = [used[i][1] if i in used else text for i, text in enumerate(raw)]
+    if lines != raw:
+        ocr = _with_lines(ocr, printed, lines, sep)
+    return PageText(ocr, raw, lines, boxes,
+                    {i: correction for i, (correction, _) in used.items()},
+                    doubtful)
+
+
+def corrected(ocr: dict | None, corrections: list[dict] | None) -> dict | None:
+    """*ocr* with the corrections that can be placed."""
+    if not ocr or not corrections:
+        return ocr
+    page = page_text(ocr, corrections)
+    return page.ocr if page else ocr
+
+
+def is_small_fix(before: str, after: str) -> bool:
+    """Whether only characters change, a letter or two at a place, or the
+    spaces between words. Words that come or go are more than that."""
+    old, new = before.split(), after.split()
+    pairs: list[tuple[str, str]] = []
+    for _, i1, i2, j1, j2 in _changes(old, new):
+        # Word by word, or together where words were joined or split
+        pairs += zip(old[i1:i2], new[j1:j2]) if i2 - i1 == j2 - j1 \
+            else [("".join(old[i1:i2]), "".join(new[j1:j2]))]
+    return all(_distance(was, becomes) <= _SMALL_FIX
+               and bool(re.search(r"\w", was)) == bool(re.search(r"\w", becomes))
+               for was, becomes in pairs)
+
+
+def find_line(raw: list[str], read: str, text: str | None,
+              line: int | None) -> int | None:
+    """Which of the lines *raw* is the one that was read as *read* and says
+    *text*; None when it isn't clear. *line* is where it was before."""
+    texts = {read, text} if text is not None else {read}
+    exact = [i for i, r in enumerate(raw) if r == read] \
+        or [i for i, r in enumerate(raw) if r in texts]
+    if exact:
+        return min(exact, key=lambda i: abs(i - (line or 0)))
+    likeness = sorted(((max(_ratio(r, t) for t in texts), i)
+                       for i, r in enumerate(raw)), reverse=True)
+    if not likeness or likeness[0][0] < _SAME_LINE or (
+            len(likeness) > 1
+            and likeness[0][0] - likeness[1][0] < _CLEARLY):
+        return None
+    return likeness[0][1]
+
+
+# ── Placing ───────────────────────────────────────────────────────────────────
+
+def _place_all(raw: list[str], corrections: list[dict]):
+    """({line: (correction, corrected text)}, doubtful). Readings that did not
+    change find their line first, so that a similar one can't take it."""
+    used: dict[int, tuple[dict, str]] = {}
+    doubtful = []
+    exact = {c["read"] for c in corrections} & set(raw)
+    for correction in sorted(corrections, key=lambda c: c["read"] not in exact):
+        free = [i for i in range(len(raw)) if i not in used]
+        found = find_line([raw[i] for i in free], correction["read"],
+                          correction["text"],
+                          sum(i < (correction.get("line") or 0) for i in free))
+        place = None if found is None else free[found]
+        text = None if place is None else _reading(raw[place], correction)
+        if text is None:
+            doubtful.append((correction, place))
+        else:
+            used[place] = (correction, text)
+    return used, doubtful
+
+
+def _reading(now: str, correction: dict) -> str | None:
+    """What the line says that is now read as *now*; None when in doubt."""
+    read, text = correction["read"], correction["text"]
+    if now == read or now == text:
+        return text
+    if correction.get("by_user"):
+        # The user has settled the whole line, so whatever else differs is a
+        # slip of the engine, unless there is more or less of it now
+        same = max(_ratio(now, read), _ratio(now, text)) >= _SAME_TEXT \
+            and len(now.split()) in (len(read.split()), len(text.split()))
+        return text if same else None
+    return _merge(read.split(), text.split(), now.split())
+
+
+def _merge(read: list[str], text: list[str], now: list[str]) -> str | None:
+    """The changes from *read* to *text*, made in *now*, another reading of
+    the same line. None when something else stands there than the words to
+    change, more than a letter or two from what they should be."""
+    kept: dict[int, int] = {}       # word of read -> the same word of now
+    for op, i1, i2, j1, _ in _matcher(read, now).get_opcodes():
+        if op == "equal":
+            kept.update((i1 + k, j1 + k) for k in range(i2 - i1))
+    settled = {j for op, _, _, j1, j2 in _matcher(now, text).get_opcodes()
+               if op == "equal" for j in range(j1, j2)}
+    out = list(now)
+    for op, i1, i2, j1, j2 in reversed(_changes(read, text)):
+        if j2 > j1 and all(j in settled for j in range(j1, j2)):
+            continue    # read correctly by now
+        before = -1 if i1 == 0 else kept.get(i1 - 1)
+        after = len(now) if i2 == len(read) else kept.get(i2)
+        together = None not in (before, after) and after == before + 1
+        if i1 == i2:    # words to put in, between two that are still there
+            if not together:
+                return None
+            out[after:after] = text[j1:j2]
+            continue
+        if j1 == j2 and together:
+            continue    # the words to take out are gone by now
+        places = [kept.get(i) for i in range(i1, i2)]
+        if None not in places and places[-1] - places[0] == i2 - i1 - 1:
+            start, end = places[0], places[-1] + 1
+        elif None not in (before, after) and is_small_fix(
+                " ".join(now[before + 1:after]), " ".join(text[j1:j2])):
+            start, end = before + 1, after      # misread in yet another way
+        else:
+            return None
+        out[start:end] = text[j1:j2]
+    return " ".join(out)
+
+
+# ── The corrected page ────────────────────────────────────────────────────────
+
+def _printed_lines(words: list[dict]) -> list[list[dict]]:
+    lines: dict[int, list[dict]] = {}
+    for word in words:
+        lines.setdefault(word["line"], []).append(word)
+    return list(lines.values())
+
+
+def _separator(ocr: dict, printed: list[list[dict]]) -> str:
+    """What the engine's text has between two words: nothing for scripts
+    written without spaces."""
+    return next((sep for sep in (" ", "")
+                 if _lines_per_block(ocr, printed, sep) is not None), " ")
+
+
+def _lines_per_block(ocr: dict, printed: list[list[dict]],
+                     sep: str) -> list[int] | None:
+    """How many printed lines each paragraph takes up, told from its text.
+    None when the paragraphs were not made from these lines."""
+    from pipeline.stages.ocr.text_layout import join_lines
+    counts, start = [], 0
+    for block in ocr.get("blocks") or []:
+        end = start + 1
+        while end <= len(printed) \
+                and join_lines(printed[start:end], sep) != block["text"]:
+            end += 1
+        if end > len(printed):
+            return None
+        counts.append(end - start)
+        start = end
+    return counts if start == len(printed) else None
+
+
+def _with_lines(ocr: dict, printed: list[list[dict]], lines: list[str],
+                sep: str) -> dict:
+    """*ocr* with its printed lines saying *lines*: words, paragraphs and the
+    whole text."""
+    from pipeline.stages.ocr.text_layout import layout_text, make_block
+    new = [_reword(words, text, sep) for words, text in zip(printed, lines)]
+    counts = _lines_per_block(ocr, printed, sep)
+    words = [word for line in new for word in line]
+    if counts is None:
+        full_text, blocks, words = layout_text(
+            words, bool((ocr.get("params") or {}).get("paragraph", True)), sep)
+        return {**ocr, "full_text": full_text, "blocks": blocks, "words": words}
+    blocks, start = [], 0
+    for old, count in zip(ocr["blocks"], counts):
+        group = [line for line in new[start:start + count] if line]
+        start += count
+        if group:
+            blocks.append({**make_block(group, len(blocks), sep),
+                           "block_type": old.get("block_type", "paragraph")})
+    old_texts = [block["text"] for block in ocr["blocks"]]
+    joiner = "\n" if len(old_texts) > 1 \
+        and "\n".join(old_texts) == ocr["full_text"] else "\n\n"
+    return {**ocr, "words": words, "blocks": blocks,
+            "full_text": joiner.join(b["text"] for b in blocks)}
+
+
+def _reword(words: list[dict], text: str, sep: str) -> list[dict]:
+    """The line's words so that they say *text*. Words that stay keep their
+    boxes; new ones share the place of those they replace."""
+    old = [w["text"] for w in words]
+    if sep.join(old) == text:
+        return words
+    new, line = text.split(), words[0]["line"]
+    out: list[dict] = []
+    for op, i1, i2, j1, j2 in _matcher(old, new).get_opcodes():
+        if op == "equal":
+            out += words[i1:i2]
+        elif op == "replace" and i2 - i1 == j2 - j1:
+            out += [{**w, "text": t} for w, t in zip(words[i1:i2], new[j1:j2])]
+        elif op == "replace":
+            out += _spread(new[j1:j2], _box(words[i1:i2]), line)
+        elif op == "insert":
+            # In the room between its neighbours, which there may be none of:
+            # then together with the word before (or after)
+            if out:
+                last = out.pop()
+                left, top, right, bottom = last["bbox"]
+                if i1 < len(words):
+                    right = max(right, words[i1]["bbox"][0])
+                out += _spread([last["text"], *new[j1:j2]],
+                               (left, top, right, bottom), line)
+            else:
+                first = words[0]
+                parts = _spread([*new[j1:j2], first["text"]], first["bbox"],
+                                line)
+                out += parts[:-1]
+                words = [parts[-1], *words[1:]]
+    return out
+
+
+def _spread(texts: list[str], box, line: int) -> list[dict]:
+    """*texts* side by side in *box*, each as wide as it is long."""
+    left, top, right, bottom = box
+    total = sum(len(t) + 1 for t in texts) - 1
+    out, at = [], 0
+    for text in texts:
+        x0 = left + (right - left) * at / total
+        x1 = left + (right - left) * (at + len(text)) / total
+        out.append({"bbox": (round(x0), top, round(x1), bottom), "text": text,
+                    "line": line})
+        at += len(text) + 1
+    return out
+
+
+def _box(words: list[dict]) -> tuple:
+    boxes = [w["bbox"] for w in words]
+    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
+            max(b[2] for b in boxes), max(b[3] for b in boxes))
+
+
+# ── Comparing ─────────────────────────────────────────────────────────────────
+
+def _matcher(a, b) -> SequenceMatcher:
+    return SequenceMatcher(None, a, b, autojunk=False)
+
+
+def _changes(a: list[str], b: list[str]) -> list[tuple]:
+    return [op for op in _matcher(a, b).get_opcodes() if op[0] != "equal"]
+
+
+def word_changes(before: str, after: str) -> tuple[list, list]:
+    """Both lines as [(words, whether they differ from the other line), ...],
+    to show what a correction changes."""
+    old, new = before.split(), after.split()
+    ops = _matcher(old, new).get_opcodes()
+    return ([(" ".join(old[i1:i2]), op != "equal")
+             for op, i1, i2, _, _ in ops if i2 > i1],
+            [(" ".join(new[j1:j2]), op != "equal")
+             for op, _, _, j1, j2 in ops if j2 > j1])
+
+
+def _ratio(a: str, b: str) -> float:
+    return _matcher(a, b).ratio()
+
+
+def _distance(a: str, b: str) -> int:
+    """Fewest letters to replace, add or drop to get from *a* to *b*."""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        previous, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            previous, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1,
+                                           previous + (x != y))
+    return row[-1]

@@ -42,6 +42,7 @@ def cb_poll_pipeline(n_intervals, status):
     if not (status or {}).get("running", False):
         raise PreventUpdate
 
+    from callbacks.issue_callbacks import patch_issues
     from callbacks.project_callbacks import _toast
     from pipeline.book.page_numbers import store_page_number
     from runtime import poll_pipeline, run_layout
@@ -122,6 +123,12 @@ def cb_poll_pipeline(n_intervals, status):
             toast = _toast(
                 f"Page order confirmed: all {confirmed} page(s) are in "
                 f"sequence with no gaps or duplicates.", "success")
+
+    if not snapshot["running"] and layout["input_dir"]:
+        # Pages whose text was read again can have put corrections in doubt
+        raised = patch_issues(proj_patch, layout["input_dir"])
+        if raised:
+            toast = _toast(raised, "warning")
 
     if snapshot["cancelled"] and not snapshot["running"]:
         if snapshot["done"] < snapshot["total"]:

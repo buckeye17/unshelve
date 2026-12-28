@@ -316,7 +316,7 @@ def test_the_guide_names_only_what_exists():
     text = commands.guide()
     names = {f.__name__ for f in commands.TOOLS + commands.JOB_TOOLS}
     known = names | {"before_crop", "crop_box", "pad_px", "jpgs", "ocr",
-                     "region", "project.unshelve.json",
+                     "region", "project.unshelve.json", "lines", "line", "ask",
                      "unshelve <command> --help"}
     for line in re.findall(r"^    unshelve (.+)$", text, re.M):
         cli.build_parser().parse_args(shlex.split(line.replace("\\", "/")))
