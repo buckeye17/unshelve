@@ -1,6 +1,6 @@
 """What a conversation with a model is to unshelve, whoever the provider is.
 
-Each provider has a thin adapter built on its own SDK (agent.claude). It
+Each provider has a thin adapter (agent.claude, agent.openai_style). It
 translates instructions, pictures, tools and token counts, and nothing else:
 what is asked, what it may cost and what the answer means is decided outside.
 """
@@ -70,7 +70,8 @@ class Chat(Protocol):
     is only ever added to."""
 
     def count(self) -> int:
-        """The input tokens of the next send()."""
+        """The input tokens of the next send(). Where the host can't count
+        them in advance, a guess that is rather too high."""
 
     def send(self, most_output: int) -> Reply:
         """The model's next step, with at most that many output tokens."""
@@ -87,4 +88,8 @@ def open_chat(provider: str, model: str, effort: str, instructions: str,
     if provider == "claude":
         from agent.claude import ClaudeChat
         return ClaudeChat(model, effort, instructions, tools, parts)
+    if provider in ("fireworks", "together"):
+        from agent.openai_style import OpenAIStyleChat
+        return OpenAIStyleChat(provider, model, effort, instructions, tools,
+                               parts)
     raise ModelError(f"There is no adapter for {provider}.")

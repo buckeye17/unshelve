@@ -331,6 +331,41 @@ So the mix holds for the EPUB as well as for a PDF or a text file.
 
 The runs are kept in the folder `.unshelve\kept runs`, and `tests/compare_models.py` compares them.
 
+### Open-weight models (step 6, begun)
+
+`agent/openai_style.py` is the adapter for American hosts with an OpenAI-style API: Fireworks AI and
+Together AI. It has passed tests against a mock server only. No model has been measured yet.
+
+Decided on 2026-12-28:
+
+- **Hosts:** an American company is enough. The servers need not be in the US.
+- **Makers:** any, also Chinese ones, as the pages only go to the American host.
+- **Quality:** slightly worse than the mix of Claude models is fine for a large saving, such as a few
+  more misreadings missed. A model must never introduce wrong letters.
+- **Budget:** $25 for the whole test: about five models with two runs each, then one whole book with
+  the best.
+
+The candidates, with what an average book would cost if they used as many tokens as Sonnet at medium.
+They will not, as each counts pictures and thinks in its own way. For comparison: Haiku $0.55, the mix
+of Claude models $11.20.
+
+| Model | Host | Input / cached / output, per million tokens | Average book, rough guess |
+|---|---|---|---|
+| Nemotron 3.5 Super VL | Together | $0.15 / $0.02 / $0.50 | $0.60 |
+| GLM-5.3 Flash | Fireworks | $0.15 / $0.03 / $0.50 | $0.70 |
+| Inkling 2 Small | Fireworks | $0.30 / $0.03 / $1.00 | $1.20 |
+| Step 5 | Together | $1.00 / $0.10 / $2.70 | $3.75 |
+| Muse Spark Open | Fireworks | $1.25 / $0.15 / $4.25 | $5 |
+| GLM-5.4 | Fireworks | $1.40 / $0.26 / $4.40 | $6 |
+
+Left out: Kimi K3.1 Pro (about $9, little saving) and Qwen4 Max (its weights are not open).
+
+- **Keys:** `UNSHELVE_FIREWORKS_API_KEY` and `UNSHELVE_TOGETHER_API_KEY`.
+- **Data:** Fireworks says it does not store prompts to open models. Together starts new organizations
+  with zero data retention, and with training on their data off.
+- **To check with the first real calls:** whether Fireworks reports cached tokens (if not, unshelve
+  counts too much, never too little), and whether every model accepts the setting for effort.
+
 ## How the built-in agent works
 
 - The pipeline runs first, without a model. The agent only does what needs judgement.
@@ -445,7 +480,7 @@ report, and set limits there.
 | 3 (built) | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure (built) | A sample book has its real chapters and working footnotes |
 | 5 (built) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
-| 6 | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
+| 6 (begun) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 
 You can already try the workflow with a coding agent: start it in this repository and give it the

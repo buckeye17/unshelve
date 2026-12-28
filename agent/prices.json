@@ -1,6 +1,10 @@
 {
   "checked": "2026-12-27",
-  "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+  "source": {
+    "claude": "https://platform.claude.com/docs/en/about-claude/pricing",
+    "fireworks": "https://docs.fireworks.ai/serverless/pricing (checked 2026-12-28)",
+    "together": "https://docs.together.ai/docs/serverless/models (checked 2026-12-28)"
+  },
   "unit": "US dollars per million tokens. input: at the full price; written: also put into the cache for 5 minutes; read: from the cache; output: with thinking. long: the prices of a request with more input than long_from.",
   "models": {
     "claude-opus-5-6": {"provider": "claude", "input": 4.0, "written": 5.0, "read": 0.2, "output": 20.0},
@@ -8,6 +12,12 @@
     "claude-sonnet-5-6": {"provider": "claude", "input": 2.0, "written": 2.5, "read": 0.1, "output": 10.0},
     "claude-fable-5-2": {"provider": "claude", "input": 8.0, "written": 10.0, "read": 0.2, "output": 40.0},
     "claude-haiku-5-5": {"provider": "claude", "input": 0.1, "written": 0.125, "read": 0.01, "output": 0.5,
-      "long_from": 100000, "long": {"input": 0.5, "written": 0.625, "read": 0.05, "output": 2.5}}
+      "long_from": 100000, "long": {"input": 0.5, "written": 0.625, "read": 0.05, "output": 2.5}},
+    "accounts/fireworks/models/glm-5p3-flash": {"provider": "fireworks", "input": 0.15, "written": 0.15, "read": 0.03, "output": 0.5},
+    "accounts/fireworks/models/inkling-2-small": {"provider": "fireworks", "input": 0.3, "written": 0.3, "read": 0.03, "output": 1.0},
+    "accounts/fireworks/models/muse-spark-open": {"provider": "fireworks", "input": 1.25, "written": 1.25, "read": 0.15, "output": 4.25},
+    "accounts/fireworks/models/glm-5p4": {"provider": "fireworks", "input": 1.4, "written": 1.4, "read": 0.26, "output": 4.4},
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": {"provider": "together", "input": 0.15, "written": 0.15, "read": 0.02, "output": 0.5},
+    "stepfun-ai/Step-5": {"provider": "together", "input": 1.0, "written": 1.0, "read": 0.1, "output": 2.7}
   }
 }
