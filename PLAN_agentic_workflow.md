@@ -1,8 +1,8 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** steps 1 to 5 of the order of work are done. Claude Opus 5.6 is measured, and a whole
-book cost 19% less than its estimate.
+**Status:** steps 1 to 5 of the order of work are done. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
+measured. A whole book with Opus cost 19% less than its estimate.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -236,44 +236,63 @@ cost $13.75, and its estimate was $16.93.
 
 ### Which model for which work
 
-Round 1, on 2026-12-28, all at effort medium on the same page images: Haiku 5.5 three times, Sonnet
-5.6 twice, Opus 5.6 once. Together they cost $5.96. Where a figure differs between runs, all are given.
+Measured on 2026-12-28 on the same page images. Ten runs cost $9.66. Every page that the runs left in
+different states was compared with its scan. "/" separates the runs.
 
-| | Opus 5.6 | Sonnet 5.6 | Haiku 5.5 |
-|---|---|---|---|
-| Verdicts right, of 55 | 54 | 51, 52 | 48, 49, 47 |
-| The same, corrected against the scans | 54 | 53, 53 | 50, 51, 50 |
-| Cost of a page in Review | $0.043 | $0.015 to $0.020 | $0.001 |
-| Cost of a page looked over | $0.020 | $0.010 | $0.0008 |
-| Cost of a page proofread | $0.046 | $0.025 | $0.0013 |
-| Title and chapters, per book | $0.054 | $0.028, $0.037 | $0.003 |
-| Letters introduced | 0 | 0 | 0 |
-| Latin script: corrected, of 54 misread | 30 | 23, 26 | 12, 15, 13 |
-| Latin script: still wrong when all that was raised is accepted | 6 | 13, 9 | 33, 20, 25 |
-| Lines raised wrongly | 0 | 0 | 0 |
-| Unfinished jobs | 0 | 0 | 0 |
-| An average book, proofread | $17.64 | $9.58, $9.21 | $0.57, $0.53, $0.54 |
+| | Opus 5.6 medium | Sonnet 5.6 medium | Sonnet 5.6 high | Haiku 5.5 medium | Haiku 5.5 high |
+|---|---|---|---|---|---|
+| Runs | 1 | 2 | 2 | 3 | 2 |
+| Verdicts right, of 55 | 54 | 51 / 52 | 50 / 51 | 48 / 49 / 47 | 49 / 50 |
+| The same, corrected against the scans | 54 | 53 / 53 | 52 / 53 | 50 / 51 / 50 | 50 / 51 |
+| Letters introduced | 0 | 0 | 0 | 0 | 0 |
+| Latin script: corrected, of 54 misread | 30 | 23 / 26 | 25 / 30 | 12 / 15 / 13 | 17 / 17 |
+| Latin script: still wrong when all that was raised is accepted | 6 | 13 / 9 | 10 / 6 | 33 / 20 / 25 | 21 / 26 |
+| Greek and Hebrew: corrected, of 77 | 14 | 34 / 14 | 14 / 14 | 2 / 4 / 4 | 10 / 31 |
+| Lines raised wrongly | 0 | 0 | 0 | 0 | 0 |
+| Unfinished jobs | 0 | 0 | 0 | 0 | 0 |
+| Cost of a page in Review | $0.043 | $0.017 | $0.022 | $0.001 | $0.002 |
+| Cost of a page looked over | $0.020 | $0.011 | $0.012 | $0.001 | $0.001 |
+| Cost of a page proofread | $0.046 | $0.025 | $0.030 | $0.001 | $0.002 |
+| Title and chapters, per book | $0.054 | $0.032 | $0.033 | $0.003 | $0.004 |
+| An average book, proofread | $17.64 | $9.40 | $11.19 | $0.55 | $0.69 |
 
-Every page where the runs differ was compared with its scan:
+Recommended, but the default model is unchanged:
 
-- **The blurred scan** (The Book of Why, p.149) is the only real fault that Sonnet missed, all 4 times.
-  Haiku missed it all 6 times. Opus raised it once and accepted it once; in its first run it raised
-  it both times.
-- **The page scanned twice** (p.255 and p.257): Haiku advised keeping the damaged copy in 4 of 6
-  answers, and the test counts that as right. Sonnet and Opus never did.
-- **Planted faults:** Sonnet and Opus repaired all four. Haiku never saw the tilted page, and in 2 of
-  3 runs it missed the running header that was cut off.
-- **Structure:** Haiku marked almost no headings or quotations on the transcribed pages. In one run
-  it made the end of a footnote part of the text.
-- **A blank page** (The Book of Why, p.6) stayed in the book as a page full of specks in 2 of Haiku's 6
-  answers. Once it also dropped "Contents" from the list of chapters.
-- **Too strict:** the test counts four good crops as missed for being a little wide (one of Sonnet,
-  three of Haiku), a harmless one of Haiku as a false alarm, and blank pages that come out clean
-  white without being marked as missed (two of Sonnet, three of Haiku). The corrected row counts
-  these as right.
+| Kind of work | Model | Why |
+|---|---|---|
+| Pages in Review | Opus, medium | Sonnet never raised the blurred scan, in 8 looks. Opus did in 3 of 4, counting its first run. There are few such pages, so it costs about $0.43 more per book than Sonnet |
+| Pages looked over | Sonnet, medium | Nothing was left wrong in either run, at half the price. High was no better |
+| Proofreading | Sonnet, high | Nearly as good as Opus, and introduced nothing. Opus still finds a few more commas and quotation marks, for about $4 more per book |
+| Title and chapters | Sonnet, medium | The same title, author, ISBN and chapters as Opus |
 
-The blur and the tilt are one page each, and the title was tested on one book. The runs are kept in
-the folder `.unshelve\kept runs`, and `tests/compare_models.py` compares them.
+An average book would cost about $11.20 that way. `run` takes one model for all kinds of work, so this
+needs a change first.
+
+The pages where they differ:
+
+- **The blurred scan** (The Book of Why, p.149) is the only fault that Sonnet missed at medium. It noted
+  the faint print in some looks, but accepted the page. Haiku missed it in all 10 looks.
+- **The page scanned twice** (p.255 and p.257): Haiku advised keeping the damaged copy in 5 of 10
+  answers. The test counts that as right. Sonnet and Opus never did.
+- **Planted faults:** Opus and Sonnet at medium repaired all four. Sonnet at high left the tilted page
+  turned by about half a degree in one run. Haiku never saw the tilt in 5 runs, and missed the
+  running header that was cut off in 4 of 5.
+- **Structure:** Haiku marked almost no headings or quotations on the transcribed pages. Once it made
+  the end of a footnote part of the text, once it took "Contents" off the list of chapters, and
+  once it entered the ISBN of the publisher's EPUB instead of the printed book's.
+- **Greek:** Haiku at high typed Greek with a wrong accent or breathing in both runs, without asking. The
+  letters it replaced were unreadable before, so the test does not count it as introduced.
+- **A blank page** (The Book of Why, p.6) stayed in the book as a page full of specks in 3 of Haiku's
+  5 runs.
+- **Too strict:** the test counts good crops as missed for being a little wide, and blank pages that
+  come out clean white as missed for not being marked. The corrected row counts these as right.
+
+How sure this is: that Haiku is weaker showed in every run. That Opus is better in Review rests on one
+blurred page. Between Sonnet at medium and high, and Opus, the proofreading differs by a few letters
+on 20 pages, about as much as two runs of Sonnet differ. Title and chapters were tested on one book.
+No whole book has been done with Sonnet.
+
+The runs are kept in the folder `.unshelve\kept runs`, and `tests/compare_models.py` compares them.
 
 ## How the built-in agent works
 
