@@ -16,7 +16,8 @@ _PACKAGES = ("agent", "callbacks", "components", "exporters", "pipeline",
 # is worked out anew from these whenever a book is opened or exported
 _PAGE_CODE = ("config.py", "pipeline", *(
     f":(exclude)pipeline/book/{name}.py" for name in (
-        "blocks", "corrections", "layout", "outline", "page_marks", "review")))
+        "blocks", "corrections", "layout", "notation", "outline", "page_marks",
+        "review")))
 
 
 def current_commit() -> str | None:

@@ -30,6 +30,9 @@ from tests.test_own_agent import (OPUS, SONNET, _measure, _run,  # noqa: F401
     ("PAP_All. Since", "PAP_{All}. Since"),
     ("(PAP_(All))", "(PAP_{(All)})"),
     ("R1, R3, . . . , and Rn", "R₁, R₃, ... , and R_{n}"),
+    ("Rₙ, and Sₘ", "R_{n}, and S_{m}"),
+    ("¬PAP_IF ∨¬PAP_All", "¬ PAP_{If} ∨ ¬PAP_{All}"),
+    ("(PAPALL) it", "(PAP_{All}) it"),
     ("mercy . . . and", "mercy … and"),
     ("——. Eternal God", "———. Eternal God"),
     ("(R1 ∨ R2)", "(R₁ V R₂)"),
@@ -42,7 +45,8 @@ def test_what_is_only_written_differently_is_the_same(one, other):
 
 @pytest.mark.parametrize("one, other", [
     ("ἆρα", "ἄρα"), ("μὴ", "μή"), ("ποιεῖν", "ποίειν"), ("צדקה", "צְדָקָה"),
-    ("PAPALL", "PAP_{All}"), ("PAP_IR", "PAP_{If}"), ("of me whether", "whether"),
+    ("PAPAII", "PAP_{All}"), ("PAPALL", "PAPAll"), ("the pap if", "the PAP_{If}"),
+    ("PAP_IR", "PAP_{If}"), ("of me whether", "whether"),
     ("Godsets his", "God sets his"), ("2ooo", "2000"), ("the end.", "the end"),
     ("I, 165", "II, 165"),
 ])
@@ -59,14 +63,16 @@ def test_the_lowered_letters_come_from_the_one_who_wrote_them():
     assert together("grace.54 PAPAll is", "grace.⁵⁴ PAP_{All} is") \
         == "grace.54 PAP_{All} is"
     assert together("R1 , R2", "R₁, R₂") == "R₁, R₂"
+    assert together("S₂ V Sₘ, so", "S₂ ∨ S_{m}, so") == "S₂ ∨ S_{m}, so"
     assert together('the "end"', "the “end”") == 'the "end"'
 
 
 def test_lowered_letters_in_the_exports():
     assert plain("the PAP_{All}, S₅") == "the PAPAll, S₅"
     assert searchable("W⁵ PAP_{All} S₁₂") == "W5 PAPAll S12"
-    assert as_html("PAP_{All} S₁₂ a_b") \
-        == "PAP<sub>All</sub> S<sub>12</sub> a_b"
+    assert searchable("Rₙ") == "Rn"
+    assert as_html("PAP_{All} S₁₂ Rₙ a_b") \
+        == "PAP<sub>All</sub> S<sub>12</sub> R<sub>n</sub> a_b"
 
 
 # ── The picture of a line ─────────────────────────────────────────────────────
