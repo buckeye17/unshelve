@@ -1062,20 +1062,23 @@ def _is_note_number(project: dict, position: int, at: int, before: str,
 
 
 def _refuse_doubling(line: str, wrong: str, right: str) -> None:
-    """*right* sometimes goes on into the words beside *wrong*, which would
-    then be in the line twice."""
+    """*right* sometimes goes on into the words beside *wrong*, up to the whole
+    line, which would then be in the line twice."""
     before, after = line.split(wrong, 1)
     old, new = wrong.split(), right.split()
-    if not new:
-        return
-    beside = []
+    runs = []
     if after[:1].isspace() or wrong[-1:].isspace():
-        beside.append((after.split()[:1], old[-1:], new[-1:]))
+        words = after.split()
+        runs += [(words[:n], old[-n:], new[-n:])
+                 for n in range(len(words), 0, -1)]
     if before[-1:].isspace() or wrong[:1].isspace():
-        beside.append((before.split()[-1:], old[:1], new[:1]))
-    for word, was, becomes in beside:
-        if word == becomes != was and any(map(str.isalnum, word[0])):
-            raise Refused(f"The line would then have \u201c{word[0]}\u201d "
+        words = before.split()
+        runs += [(words[-n:], old[:n], new[:n])
+                 for n in range(len(words), 0, -1)]
+    for words, was, becomes in runs:
+        twice = " ".join(words)
+        if words == becomes != was and any(map(str.isalnum, twice)):
+            raise Refused(f"The line would then have \u201c{twice}\u201d "
                           f"twice, as it stands beside \u201c{wrong}\u201d "
                           f"already. Leave it out of what is right, or if the "
                           f"print has it twice, put it into what is wrong too.")

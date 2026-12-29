@@ -129,6 +129,9 @@ def test_the_place_must_be_clear(book, wrong, line, says):
     ("tbe", "of the"),                  # begins with the word before
     ("tbe ", "the elect"),
     (" tbe", "of the"),
+    ("tbe", "The doctrine of the"),     # the whole line up to there
+    ("tbe", "the elect has been"),      # and from there on
+    ("tbe", "The doctrine of the elect has been"),
 ])
 def test_words_beside_the_wrong_ones_are_not_doubled(book, wrong, right):
     with pytest.raises(commands.Refused, match="twice"):
