@@ -42,6 +42,7 @@ class Page:
     def __init__(self, number=None, header="THE BOOK"):
         self.lines, self.rules, self.pictures = [], [], []
         self.number, self.y = number, 160
+        self.in_order = False       # the lines are read in the order given
         if number is not None and header:
             self.lines.append((f"{header} {number}", 560, 60, 340))
 
@@ -88,7 +89,8 @@ def make_book(folder, pages, titles=("My Book",)):
         Image.new("L", (10, 10), 255).save(folder / "jpgs" / name)
         image = np.full((H, W), 255, np.uint8)
         words = []
-        page.lines.sort(key=lambda line: line[2])
+        if not page.in_order:
+            page.lines.sort(key=lambda line: line[2])
         for n, (text, x, y, width) in enumerate(page.lines):
             step, at = width / len(text), 0
             for word in text.split(" "):
@@ -373,6 +375,29 @@ def test_the_mark_of_a_chapter():
 
 
 # ── Text ──────────────────────────────────────────────────────────────────────
+
+def test_an_index_in_columns_has_its_entries_apart(tmp_path):
+    index = Page(None)
+    index.number, index.in_order = 3, True
+    index.centre("Index").space(2)
+    top = index.y
+    for x, name in ((LEFT, "Adam"), (LEFT + 330, "Ezra"), (LEFT + 660, "Paul")):
+        index.y = top
+        for k in range(4):
+            index.put(f"{name}, the {k} man of 1{k},", x)
+            index.put(f"2{k}, 3{k}-", x + 12)
+            index.put(f"4{k}", x + 12)
+        index.put(f"{name} in the city of old", x)
+        index.put("Rome, 77. See", x + 12)
+        index.put("also travels", x + 12)
+    layout, outline, project = read(make_book(tmp_path / "B", [
+        opening(1, "1", "THE START"), text_page(2), index]))
+    blocks = book_text(project, layout, outline).sections[-1].blocks
+    entries = [block.text for block in blocks if block.kind == "entry"]
+    assert entries == [entry for name in ("Adam", "Ezra", "Paul") for entry in (
+        *(f"{name}, the {k} man of 1{k}, 2{k}, 3{k}-4{k}" for k in range(4)),
+        f"{name} in the city of old Rome, 77. See also travels")]
+
 
 def test_split_words_are_whole_again():
     from collections import Counter

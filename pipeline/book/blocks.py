@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 import statistics
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from pipeline.book.layout import (FLAT, HEADER, HEADING, NOTE, QUOTE, SKIP,
                                   TEXT, Layout, Line, Note, Sheet, _ends,
@@ -27,6 +27,7 @@ SIGNS = re.compile("\ue000(\\d+)\ue001|\ue002(\\d+)\ue003|(\ue004)")
 
 _SMALL = 0.93               # type below this part of the text's is a quotation
 _INDENT = 0.015             # of the text's width: what counts as indented
+_IN_COLUMNS = 16            # so many lines with another beside them: columns
 _LISTS = re.compile(r"\b(index|bibliography|references|works cited|glossary|"
                     r"abbreviations)\b", re.I)
 _ITEM = re.compile(r"([•●▪■◦*]\s*|\(?\d{1,2}[.)]\s|\(?[a-zA-Z]\)\s)")
@@ -610,14 +611,28 @@ def _join_initial(book: _Book, texts: list[Block]) -> None:
 def _as_list(book: _Book, blocks: list[Block]) -> list[Block]:
     """An index or a bibliography: one entry for each that is printed."""
     out: list[Block] = []
+    beside: dict[int, set[int]] = {}
+    above: Block | None = None          # the one before, as it was printed
     for block in blocks:
+        if block.sheet not in beside:
+            beside[block.sheet] = _in_columns(book.layout.sheets[block.sheet])
+    for block in (part for block in blocks
+                  for part in _by_line(book, block, beside[block.sheet])):
         if block.kind not in ("para", "quote", "item", "heading"):
             out.append(block)
             continue
         plain = SIGNS.sub("", block.text)
         goes_on = out and out[-1].kind == "entry" and (
-            _HYPHEN.search(out[-1].text) or re.search(r"[,;–]$", out[-1].text)
-            and re.match(r"[a-z\d]", plain))
+            _HYPHEN.search(out[-1].text) or re.search(r"[,;–]$|\d-$", out[-1].text)
+            and re.match(r"[a-z\d]", plain)
+            or re.search(r"\bSee( also)?$", out[-1].text)
+            or re.match(r"nn?\.\s?\d", plain)
+            # "See" and the name of another entry are the end of this one
+            or not re.search(r"\bSee( also)? \S[^.]*$", out[-1].text)
+            and above and above.lines and beside[above.sheet].issuperset(
+                above.lines) and _runs_on(book.layout.sheets[above.sheet],
+                                          above))
+        above = block
         if goes_on:
             sign = SIGNS.match(block.text)
             sign = sign[0] if sign and sign[2] else ""
@@ -627,6 +642,46 @@ def _as_list(book: _Book, blocks: list[Block]) -> list[Block]:
             block.kind = "entry"
             out.append(block)
     return out
+
+
+def _in_columns(sheet: Sheet) -> set[int]:
+    """The lines of a page that is set in columns, or none."""
+    lines = [line for line in sheet.lines if line.role in (TEXT, HEADING, QUOTE)]
+    beside = {line.n for line in lines if any(
+        abs(other.middle - line.middle) < 0.5 * (line.box[3] - line.box[1])
+        and (other.box[0] >= line.box[2] or other.box[2] <= line.box[0])
+        for other in lines)}
+    return {line.n for line in lines} if len(beside) >= _IN_COLUMNS else set()
+
+
+def _by_line(book: _Book, block: Block, in_columns: set[int]) -> list[Block]:
+    """A block of a list in columns as its printed lines. Where a line of a
+    column ends short can't be told from the edges of the page, so that the
+    entries of the last column would run into one another."""
+    if len(block.lines) < 2 or not in_columns.issuperset(block.lines):
+        return [block]
+    sheet = book.layout.sheets[block.sheet]
+    by_number = {line.n: line for line in sheet.lines}
+    lines = [by_number[n] for n in block.lines]
+    joined = _joined(book, block.sheet, sheet, lines)
+    if not block.text.endswith(joined):     # goes on from or to another page
+        return [block]
+    sign = block.text[:len(block.text) - len(joined)]
+    return [replace(block, lines=[line.n], text=(sign if k == 0 else "")
+                    + _line_text(book, block.sheet, sheet, line))
+            for k, line in enumerate(lines)]
+
+
+def _runs_on(sheet: Sheet, block: Block) -> bool:
+    """Whether the last line of the block, in a column, ends with a word and
+    about where the longer lines of its column do."""
+    line = next(line for line in sheet.lines if line.n == block.lines[-1])
+    if not re.search(r"[^\W\d_]$", line.text):
+        return False
+    ends = sorted(other.box[2] for other in sheet.lines
+                  if other.box[0] < line.box[2] and other.box[2] > line.box[0]
+                  and other.width < 1.5 * line.width)
+    return line.box[2] > ends[int(0.8 * (len(ends) - 1))] - 0.12 * line.width
 
 
 def _note_text(book: _Book, note: Note) -> list[str]:
