@@ -1,4 +1,4 @@
-"""PDF page sizes and margins do what the Export window says."""
+"""PDF page sizes and margins do what the settings say."""
 from __future__ import annotations
 
 import numpy as np
@@ -64,19 +64,23 @@ def test_impossible_sizes_are_refused(book, tmp_path, settings):
         _export(book, tmp_path, **settings)
 
 
-def test_margin_of_zero_reaches_the_exporter(book, tmp_path, monkeypatch):
-    """0 used to become 10 on the way from the Export window."""
+def test_the_users_settings_reach_the_exporter(book, tmp_path, monkeypatch):
+    """0 is a margin too."""
     import exporters.pdf_exporter as exporter
-    import runtime
-    from callbacks.export_callbacks import cb_start_export_pdf
+    from agent import preferences
+    from exporters.run import export_book
     seen = {}
-    monkeypatch.setattr(runtime, "submit_export", lambda fn: fn())
+    monkeypatch.setenv("UNSHELVE_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(exporter, "export_pdf",
                         lambda project, settings, path: seen.update(settings))
     for page in book["pages"]:      # the export opens the book from disk
         (tmp_path / page["filename"]).write_bytes(b"")
-    cb_start_export_pdf(1, book, None, "Custom", 120, 180, 0, None, 3, 0,
-                        "Colour", 85, False)
+    for name, value in {"page_size": "Custom", "custom_width_mm": 120,
+                        "custom_height_mm": 180, "margin_top": 0,
+                        "margin_bottom": None, "margin_left": 3,
+                        "include_ocr_layer": False}.items():
+        preferences.set_file("pdf", name, value)
+    export_book(tmp_path, "pdf", preferences.files("pdf"))
     assert [seen[f"margin_{s}"] for s in ("top", "bottom", "left", "right")] \
         == [0, 0, 3, 0]
     assert seen["include_ocr_layer"] is False

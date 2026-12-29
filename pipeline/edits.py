@@ -21,10 +21,14 @@ class EditRefused(Exception):
     """The page or its book doesn't allow this change."""
 
 
-def change_tool(input_dir, filename: str, stage: str, tool_name: str) -> dict:
-    """Use another tool for one stage of this page only. Manual Crop starts
-    from the box the page already has. Returns the project."""
+def change_tool(input_dir, filename: str, stage: str, tool_name: str,
+                values: dict | None = None) -> dict:
+    """Use another tool for one stage of this page only, with *values* or
+    those it finds itself. Manual Crop starts from the box the page already
+    has. Returns the project."""
     def params(entry: dict) -> dict | None:
+        if values:
+            return values
         box = (entry.get("params") or {}).get("crop_box")
         if tool_name == "manual_crop" and box:
             return {"crop_box": list(box)}

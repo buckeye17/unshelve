@@ -44,7 +44,9 @@ for every book, not the one page.
 - Test scripts belong in `tests/`. Never commit page scans.
 - New controls in the web app use Dash Mantine Components.
 
-    uv run python -m pytest tests -q
+    uv run python -m tests.run_all
+
+runs all tests in groups at the same time; `uv run python -m pytest tests/test_<name>.py -q` runs one file.
 
 `PLAN_agentic_workflow.md` has the plan for agent-run books and what is built so far; `PRD.MD`
 describes the app.

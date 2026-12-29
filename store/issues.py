@@ -70,7 +70,7 @@ def held_back(project: dict) -> str | None:
     listed = ", ".join(pages[:10]) + (
         f" and {len(pages) - 10} more" if len(pages) > 10 else "")
     return (f"{len(waiting)} raised issue(s) are not settled yet: {listed}. "
-            f"They are listed under Issues in the web app.")
+            f"The web app asks about them one by one.")
 
 
 def text_of(project: dict, filename: str) -> PageText | None:
@@ -142,12 +142,13 @@ def answer(input_dir, number: int, choice: str, text: str = "") -> dict:
             _settle(issue, "Put right")
         elif choice == LEAVE_OUT:
             _leave_out(project, issue["page"], True)
-            _settle(issue, "The page is left out")
+            _settle(issue, LEFT_OUT)
         else:
             raise IssueError(f"{choice!r} is no answer to this issue.")
     return project
 
 
+LEFT_OUT = "The page is left out"
 _FINE = {"page": "Fine as it is", "missing scan": "Going on without it",
          "duplicate scan": "This page stays"}
 

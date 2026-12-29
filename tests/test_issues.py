@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from dash import no_update
 from PIL import Image
 
 from agent import commands
-from callbacks import issue_callbacks as app
 from exporters.run import NotSettled, export_book
 from store import book as books
 from store import issues, journal
@@ -385,96 +383,6 @@ def test_a_decision_about_the_page_settles_its_issues(book):
         == ["settled", "open"]
     books.set_left_out(book, "s0.png", True)
     assert not issues.unsettled(books.read_book(book))
-
-
-# ── In the web app ────────────────────────────────────────────────────────────
-
-def _find(component, wanted):
-    """Every component with an id that has *wanted* among its keys."""
-    found = []
-    for item in component if isinstance(component, (list, tuple)) else [component]:
-        key = getattr(item, "id", None)
-        if isinstance(key, dict) and wanted.items() <= key.items():
-            found.append(item)
-        children = getattr(item, "children", None)
-        if children is not None and not isinstance(children, str):
-            found += _find(children, wanted)
-    return found
-
-
-def _click(monkeypatch, book, choice, number, field=""):
-    monkeypatch.setattr(app, "ctx", type("Click", (), {"triggered_id": {
-        "type": "issue-answer", "choice": choice, "issue": number}}))
-    return app.cb_answer_issue([1], [field], books.read_book(book))
-
-
-def test_settling_one_issue_leads_to_the_next(book, monkeypatch):
-    _raise_text(book)
-    commands.raise_issue(str(book), "3", "page", saw="A finger",
-                         recommends="Crop it")
-    project = books.read_book(book)
-    rows, tabs = app.cb_render_issue_list(project, {"selected_page_index": 0}, {})
-    assert len(_find(rows, {"type": "issue-row"})) == 2
-    assert tabs[1]["label"] == "Issues (2)"
-
-    ui = {"selected_page_index": 0, "issue": None}
-    panel, shown = app.cb_render_issue(project, ui, {}, None)
-    assert [b.id["choice"] for b in _find(panel, {"type": "issue-answer"})] \
-        == ["recommended", "own", "as read"]
-    assert _find(panel, {"type": "issue-field"})[0].value \
-        == "The doctrine of the holy elect has been"
-    assert "data:image" in str(panel)       # the printed line
-    with pytest.raises(app.PreventUpdate):  # what is being typed stays
-        app.cb_render_issue(project, ui, {}, shown)
-
-    after, patch, toast, _ = _click(monkeypatch, book, "own", 1, "My own line")
-    assert after["pages"][0]["corrections"][0]["text"] == "My own line"
-    steps = {op["location"][0]: op["params"]["value"]
-             for op in patch.to_plotly_json()["operations"]}
-    assert steps == {"issue": 2, "selected_page_index": 2}
-    panel, _ = app.cb_render_issue(after, {"selected_page_index": 2, "issue": 2},
-                                   {}, shown)
-    assert [b.id["choice"] for b in _find(panel, {"type": "issue-answer"})] \
-        == ["fine", "fixed", "agent"]
-
-
-def test_a_missing_scan_is_added_and_processed(book, monkeypatch):
-    import runtime
-    started = []
-    monkeypatch.setattr(runtime, "submit_pipeline",
-                        lambda folder, only_new: started.append(only_new) or
-                        {"running": True})
-    commands.raise_issue(str(book), "2", "missing scan", saw="a", recommends="b")
-    after, _, toast, status = _click(monkeypatch, book, "fixed", 1)
-    assert after is no_update and "no new scan" in toast[0].children
-    assert not started and _issue(book)["state"] == "open"
-    Image.fromarray(np.zeros((60, 42, 3), np.uint8)).save(book / "s3.png")
-    after, _, _, status = _click(monkeypatch, book, "fixed", 1)
-    assert after["pages"][2]["filename"] == "s3.png"
-    assert status == {"running": True} and started == [True]
-    assert _issue(book)["state"] == "settled"
-
-
-def test_a_correction_can_be_undone_in_the_app(book, monkeypatch):
-    commands.correct_text(str(book), "1", "tbe", "the", why="It is an h")
-    project, ui = books.read_book(book), {"selected_page_index": 0}
-    rows, _ = app.cb_render_issue_list(project, ui, {})
-    button, = _find(rows, {"type": "undo-correction"})
-    monkeypatch.setattr(app, "ctx", type("Click", (), {"triggered_id": button.id}))
-    after, _ = app.cb_undo_correction([1], ui, project)
-    assert after["pages"][0]["corrections"] == []
-
-
-def test_the_browser_hears_of_doubts_after_a_run(book, monkeypatch):
-    import runtime
-    from callbacks.poll_callbacks import cb_poll_pipeline
-    commands.correct_text(str(book), "1", "tbe", "the", why="It is an h")
-    _again(book, "s0.png", LINES[1:])
-    monkeypatch.setattr(runtime, "_pipeline_state", runtime._fresh_state(
-        running=False, input_dir=str(book), positions={0: 0}))
-    patch, _, toast = cb_poll_pipeline(1, {"running": True})
-    changed = {op["location"][0] for op in patch.to_plotly_json()["operations"]}
-    assert "issues" in changed and "1 earlier correction" in toast[0].children
 
 
 def test_an_older_project_file_opens(book):

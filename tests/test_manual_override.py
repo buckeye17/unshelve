@@ -11,21 +11,6 @@ import pytest
 from PIL import Image
 
 
-def _find_components(node, cls):
-    """Collect all components of *cls* in a Dash component tree."""
-    found, stack = [], [node]
-    while stack:
-        n = stack.pop()
-        if isinstance(n, cls):
-            found.append(n)
-        children = getattr(n, "children", None)
-        if isinstance(children, (list, tuple)):
-            stack.extend(children)
-        elif children is not None:
-            stack.append(children)
-    return found
-
-
 @pytest.fixture(scope="module")
 def _processed_once(tmp_path_factory):
     """The page behind processed_page, run through the pipeline once."""
@@ -135,37 +120,6 @@ def test_override_later_stage_replays_earlier_stages_unchanged(processed_page):
     assert new["deskew"]["params"] == transforms["deskew"]["params"]
 
 
-def test_no_run_buttons_in_accordion():
-    """Both per-stage run buttons are gone: the selected page re-runs
-    automatically on tool/value changes, and project-wide defaults are
-    applied from the Settings panel."""
-    from dash import html
-    from config import DEFAULT_STAGE_CONFIGS
-    from components.pipeline_panel import make_stage_accordion
-
-    sections = make_stage_accordion(
-        [dict(c) for c in DEFAULT_STAGE_CONFIGS],
-        {c["stage"]: [{"value": c["tool_name"], "label": c["tool_name"]}]
-         for c in DEFAULT_STAGE_CONFIGS},
-    )
-    buttons = [b for section in sections
-               for b in _find_components(section, html.Button)]
-    types = {b.id["type"] for b in buttons if isinstance(b.id, dict)}
-    assert "run-page-btn" not in types
-    assert "run-all-btn" not in types
-
-
-def test_mantine_dropdown_panels_render_black_text():
-    """Mantine portal panels (Select dropdowns, menus, popovers) are light;
-    a global stylesheet rule must stop them inheriting the app's cream body
-    color, which made dropdown options barely visible."""
-    css = (Path(__file__).parent.parent / "assets" / "app.css").read_text(encoding="utf-8")
-    rule_start = css.find('[class*="mantine-"][class*="-dropdown"]')
-    assert rule_start != -1, "global Mantine dropdown color rule missing"
-    rule_block = css[rule_start:css.find("}", rule_start)]
-    assert "color: #000" in rule_block
-
-
 def test_reset_returns_stage_to_automatic_value(processed_page):
     """The reset path (override_params=None) recomputes the stage and clears
     its manual flag, while preserving other stages' manual overrides."""
@@ -188,52 +142,6 @@ def test_reset_returns_stage_to_automatic_value(processed_page):
     assert reset["orientation"]["params"]["rotation_degrees"] == auto_rotation
 
 
-def test_opening_a_section_leaves_the_project_alone():
-    """Opening a section only changes the accordion's own state; the stage
-    on/off flags that "Apply all", Save and export use stay the user's."""
-    from callbacks.pipeline_callbacks import _expansion_update
-
-    state = _expansion_update(1, {"expanded": None})
-    assert state == {"expanded": 1}
-    state = _expansion_update(3, state)
-    assert state == {"expanded": 3}
-    assert _expansion_update(3, state) == {"expanded": None}
-
-
-def test_open_section_limits_the_preview_only(processed_page):
-    """With a section open the preview shows that stage's output, recreated
-    from the stored values when a batch run did not keep the image."""
-    from store.cache import ImageCache, path_to_b64
-    from callbacks.editor_callbacks import (_effective_processed_path,
-                                            _get_image_src)
-
-    input_dir, filename, stage_configs, transforms = processed_page
-    cache = ImageCache(input_dir / ".unshelve")
-    page = {"filename": filename, "is_blank": False, "transforms": transforms}
-    project = {"input_dir": str(input_dir), "stage_configs": stage_configs,
-               "pages": [page]}
-    stages = [c["stage"] for c in stage_configs]
-    final = cache.processed_path(filename)
-
-    assert _effective_processed_path(project, cache, page) == final
-    assert _effective_processed_path(
-        project, cache, page, stages.index("binarize")) == final
-
-    expected = cache.load_image(cache.stage_path(filename, "crop"))
-    cache.stage_path(filename, "crop").unlink()
-    path = _effective_processed_path(project, cache, page, stages.index("crop"))
-    assert path == cache.stage_path(filename, "crop")
-    assert np.array_equal(cache.load_image(path), expected)
-    assert _get_image_src(project, page, "processed", stages.index("crop")) \
-        == path_to_b64(path)
-
-    # No image stages on at all -> raw fallback
-    for c in stage_configs:
-        c["enabled"] = False
-    src = _get_image_src(project, page, "processed")
-    assert src is not None and src != path_to_b64(final)
-
-
 def _batch(input_dir, filename, stage_configs, transforms):
     """Process one page the way "Apply all" does; returns store format."""
     from pipeline.runner import _worker
@@ -254,9 +162,8 @@ def test_manual_crop_starts_from_the_current_box_and_survives(processed_page):
     """Manual Crop on one page: starts from the box the page has, gets every
     later stage, survives "Apply all", save and reopen, and Reset page
     returns to the automatic result."""
-    from callbacks.project_callbacks import cb_load_project
     from pipeline.runner import reapply_page_with_override, reset_page
-    from store.project import Project
+    from store.book import open_book
 
     input_dir, filename, configs, auto = processed_page
     book_tools = [c["tool_name"] for c in configs]
@@ -281,9 +188,8 @@ def test_manual_crop_starts_from_the_current_box_and_survives(processed_page):
     assert again["crop"] == edited["crop"]
     assert np.array_equal(_final(input_dir, filename), edited_image)
 
-    project = cb_load_project(1, None, str(input_dir))[0]
-    Project.from_dict(project).save(input_dir / "project.unshelve.json")
-    reopened = cb_load_project(1, None, str(input_dir))[0]["pages"][0]["transforms"]
+    open_book(input_dir)
+    reopened = open_book(input_dir)["pages"][0]["transforms"]
     assert reopened["crop"] == edited["crop"]
 
     reset = reset_page(input_dir, filename, configs)
@@ -291,6 +197,19 @@ def test_manual_crop_starts_from_the_current_box_and_survives(processed_page):
     assert not any(e["manual_override"] or e["tool_override"]
                    for e in reset.values())
     assert np.array_equal(_final(input_dir, filename), auto_image)
+
+
+def test_a_stage_image_is_made_again_when_a_batch_run_dropped_it(processed_page):
+    from pipeline.runner import ensure_stage_image
+    from store.cache import ImageCache
+    input_dir, filename, configs, transforms = processed_page
+    cache = ImageCache(input_dir / ".unshelve")
+    crop = cache.stage_path(filename, "crop")
+    expected = cache.load_image(crop)
+    crop.unlink()
+    assert ensure_stage_image(input_dir, filename, configs, transforms,
+                              "crop") == crop
+    assert np.array_equal(cache.load_image(crop), expected)
 
 
 def test_page_choice_waits_while_its_stage_is_off(processed_page):
@@ -333,43 +252,12 @@ def test_batch_run_drops_outdated_stage_images(processed_page):
     assert cache.stage_path(filename, "crop").exists()
 
 
-def test_step_through_finishes_before_it_replaces_the_page(processed_page):
-    """Stopping partway leaves the finished page alone; the last step stores
-    it, thumbnail included, with the page's manual values respected."""
-    from dash import no_update
-    from callbacks.pipeline_callbacks import cb_step_through_advance, step_state
-    from store.cache import ImageCache
-
-    input_dir, filename, configs, transforms = processed_page
-    transforms["enhance"]["params"]["clip_limit"] = 7.0
-    transforms["enhance"]["manual_override"] = True
-    project = {"input_dir": str(input_dir), "stage_configs": configs,
-               "pages": [{"filename": filename, "transforms": transforms}]}
-    cache = ImageCache(input_dir / ".unshelve")
-    before = cache.processed_path(filename).read_bytes()
-    thumb = cache.thumb_path(filename)
-    thumb.write_bytes(b"old")
-
-    n = sum(c["enabled"] for c in configs)
-    state = None
-    for i in range(n):
-        assert cache.processed_path(filename).read_bytes() == before
-        state, patch = cb_step_through_advance(
-            1, state, project, {"selected_page_index": 0})
-        assert (patch is no_update) == (i < n - 1)
-    assert state["results"]["enhance"]["params"]["clip_limit"] == 7.0
-    assert thumb.read_bytes() != b"old"
-    # Another page starts from its own beginning
-    assert step_state(state, 1)["completed_stage_index"] == -1
-
-
 def test_reopen_without_project_file_hydrates_transforms(processed_page):
     """Opening a directory whose pages were processed (but whose project file
     was never saved) restores transforms — including manual overrides — from
     the per-page cache, so the pipeline panel shows the computed values."""
-    from dash import no_update
     from pipeline.runner import reapply_page_with_override
-    from callbacks.project_callbacks import cb_load_project
+    from store.book import open_book, unprocessed_pages
 
     input_dir, filename, stage_configs, transforms = processed_page
     reapply_page_with_override(
@@ -377,80 +265,14 @@ def test_reopen_without_project_file_hydrates_transforms(processed_page):
         "orientation", {"rotation_degrees": -90},
     )
 
-    out = cb_load_project(1, None, str(input_dir))
-    page = out[0]["pages"][0]
-    restored = page["transforms"]
+    project = open_book(input_dir)
+    restored = project["pages"][0]["transforms"]
 
     assert restored["orientation"]["params"]["rotation_degrees"] == -90
     assert restored["orientation"]["manual_override"] is True
     assert restored["deskew"]["params"], "auto stage transforms not hydrated"
     assert "ocr" not in restored
-    assert out[6] is no_update, "already-processed pages must not resubmit"
-
-
-def test_rotation_slider_range_and_legacy_value_wrapping():
-    """The rotation slider spans [-180, 180]; values stored before the signed
-    range (e.g. EXIF 270) fold into it for display and compare as equal."""
-    from pipeline.stages.orientation.exif_tool import RESULT_SCHEMA
-    from components.pipeline_panel import _build_result_control
-    from callbacks.pipeline_callbacks import _values_equal
-
-    spec = RESULT_SCHEMA[0]
-    assert (spec["min"], spec["max"]) == (-180, 180)
-
-    # Legacy 270° renders as -90 on the signed slider and its typed input
-    import dash_mantine_components as dmc
-    control = _build_result_control("orientation", spec, {"rotation_degrees": 270})
-    [slider] = _find_components(control, dmc.Slider)
-    assert slider.value == -90
-    [typed_input] = _find_components(control, dmc.NumberInput)
-    assert typed_input.value == -90
-
-    # Wrap-aware comparison: re-render echoes must not look like user edits
-    assert _values_equal(270, -90, wrap=360)
-    assert _values_equal(-180, 180, wrap=360)
-    assert not _values_equal(90, 180, wrap=360)
-    assert not _values_equal(90, 180)
-
-
-def test_every_slider_control_has_a_typed_input():
-    """Each slider-adjustable computed value also offers a numeric input
-    (with stepper arrows) so the user can type the exact value or nudge it
-    by one step, and both controls target the same param.  The slider must
-    not pop a value label on hover — the input shows the value instead."""
-    import dash_mantine_components as dmc
-    from pipeline.registry import REGISTRY
-    from components.pipeline_panel import _build_result_control
-
-    for stage, tools in REGISTRY.items():
-        for tool in tools:
-            for spec in tool.get("result_schema", []):
-                control = _build_result_control(stage, spec, {}, manual=True)
-                where = f"{stage}/{tool['name']}/{spec['name']}"
-
-                # Every adjustable control has a reset-to-auto button
-                resets = _find_components(control, dmc.ActionIcon)
-                assert len(resets) == 1, f"{where} lacks a reset button"
-                assert resets[0].id["type"] == "result-param-reset"
-                assert resets[0].disabled is False  # active when manual
-
-                if spec["type"] != "slider":
-                    continue
-                [slider] = _find_components(control, dmc.Slider)
-                inputs = _find_components(control, dmc.NumberInput)
-                assert len(inputs) == 1, f"{where} lacks a typed input"
-                assert slider.id["param"] == inputs[0].id["param"]
-                assert slider.id["control"] != inputs[0].id["control"]
-                # Stepper arrows shown; nudge by exactly one slider increment
-                assert getattr(inputs[0], "hideControls", None) is False
-                assert getattr(inputs[0], "step", None) == spec.get("step")
-                # No value bubble on the slider handle
-                assert getattr(slider, "showLabelOnHover", None) is False
-
-                # Reset is disabled while the stage value is automatic
-                auto_control = _build_result_control(stage, spec, {}, manual=False)
-                [auto_reset] = _find_components(auto_control, dmc.ActionIcon)
-                assert auto_reset.disabled is True
+    assert not unprocessed_pages(project)
 
 
 def test_rotation_adjustable_in_tenth_degree_increments():

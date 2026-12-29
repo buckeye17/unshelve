@@ -8,7 +8,7 @@ import multiprocessing
 import os
 import threading
 import time
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from typing import Optional
 
 # ── Pipeline background executor ──────────────────────────────────────────────
@@ -27,22 +27,23 @@ def get_pipeline_queue():
 
 # ── Export background thread pool ─────────────────────────────────────────────
 _export_executor = ThreadPoolExecutor(max_workers=1)
-# {"done": bool, "output_path", "error", "warning", "progress": str|None}
+# {"done": bool, "folder", "output_path", "error", "warning", "progress"}
 _export_result: dict = {}
 _export_lock = threading.Lock()
 
 
-def submit_export(fn, *args, **kwargs) -> None:
+def submit_export(fn, folder: str | None = None) -> None:
     """Submit an export function, returning an exporters.types.ExportResult,
-    to the background thread pool."""
+    to the background thread pool. *folder* is the book's."""
     global _export_result
     with _export_lock:
-        _export_result = {"done": False, "output_path": None, "error": None,
+        _export_result = {"done": False, "folder": folder,
+                          "output_path": None, "error": None,
                           "warning": None, "progress": None}
 
     def _run():
         try:
-            result = fn(*args, **kwargs)
+            result = fn()
             with _export_lock:
                 _export_result["done"] = True
                 if result.path is not None:
@@ -57,7 +58,7 @@ def submit_export(fn, *args, **kwargs) -> None:
 
 
 def report_export_progress(text: str) -> None:
-    """Show *text* in the Export window while the export is still running."""
+    """Show *text* while the export is still running."""
     with _export_lock:
         _export_result["progress"] = text
 
@@ -66,28 +67,6 @@ def poll_export() -> dict:
     """Non-blocking poll of export completion."""
     with _export_lock:
         return dict(_export_result)
-
-
-# ── The open book, kept for a page refresh ────────────────────────────────────
-# The book itself is on disk (store.book). Which one is open, and which page is
-# selected, the server remembers (this is a single-user local app).
-_open_book: dict = {"input_dir": None, "ui": None}
-_open_book_lock = threading.Lock()
-
-
-def remember_open_book(input_dir: str | None = None, ui: dict | None = None) -> None:
-    with _open_book_lock:
-        if input_dir:
-            _open_book["input_dir"] = str(input_dir)
-        if ui:
-            _open_book["ui"] = ui
-
-
-def recall_open_book() -> tuple[str | None, dict | None]:
-    """(book folder, ui) as last seen by the server; None before a book is
-    opened."""
-    with _open_book_lock:
-        return _open_book["input_dir"], copy.deepcopy(_open_book["ui"])
 
 
 # ── Pipeline batch submission and progress tracking ───────────────────────────

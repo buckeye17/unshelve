@@ -1,0 +1,175 @@
+"""What is put to the user, as they are asked: alike issues together, so that
+one answer settles them, and everything else one by one."""
+from __future__ import annotations
+
+import re
+from typing import NamedTuple
+
+from pipeline.book.corrections import word_changes
+from pipeline.book.review import all_reasons, book_facts, open_reasons
+from store import issues
+from store.issues import (AGENT, DROP, FINE, FIXED, LEAVE_OUT, OPEN, OWN,
+                          RECOMMENDED, UNSHELVE)
+
+# How the web app shows a question
+LINE, PAGE, GAP, TWICE = "line", "page", "gap", "twice"
+GONE, STRAY, SAME, UNFINISHED = "gone", "stray", "same", "unfinished"
+BLANK, LOOK = "blank", "look"
+TOGETHER = (GONE, STRAY, SAME, UNFINISHED, BLANK, LOOK)
+
+# In which order they are asked: first what may change the pages of the book
+_ORDER = (GAP, TWICE, PAGE, LINE, SAME, STRAY, GONE, UNFINISHED, BLANK, LOOK)
+
+_NOT_DONE = re.compile(r"unshelve's agent did not finish (.+?)(?: this page)?: ")
+_POSSIBLE_BLANK = "possible blank"
+
+
+class Question(NamedTuple):
+    key: str            # stays the same for as long as it is open
+    kind: str
+    issues: list[dict]  # for BLANK and LOOK {"page": file name, "reasons"}
+
+    @property
+    def together(self) -> bool:
+        return self.kind in TOGETHER
+
+    @property
+    def suggested(self) -> str:
+        """The answer that Enter gives."""
+        return {GAP: FINE, TWICE: LEAVE_OUT, PAGE: FINE, SAME: RECOMMENDED,
+                STRAY: RECOMMENDED, GONE: DROP, UNFINISHED: AGENT, BLANK: BLANK,
+                LOOK: FINE}.get(self.kind) or (
+                    OWN if self.issues[0]["text"] is None else RECOMMENDED)
+
+
+def open_questions(project: dict, apart=(), review: bool = False,
+                   ) -> list[Question]:
+    """The questions of a book in the order they are asked. The issues whose
+    numbers are in *apart*, and the pages whose names are, are asked one by
+    one. With *review* also the pages in Review, which is for books that no
+    agent looks after."""
+    apart = set(apart)
+    groups: dict[tuple, list[dict]] = {}
+    for issue in issues.unsettled(project):
+        if issue["state"] == OPEN:
+            kind, same = _kind(project, issue)
+            if issue["id"] in apart and kind in TOGETHER:
+                kind, same = PAGE if issue["kind"] == "page" else LINE, None
+            if kind not in TOGETHER:
+                same = issue["id"]
+            groups.setdefault((kind, same), []).append(issue)
+    # A change that only one line needs is a question about that line
+    for (kind, same), found in list(groups.items()):
+        if kind == SAME and len(found) == 1:
+            del groups[kind, same]
+            groups[LINE, found[0]["id"]] = found
+    if review:
+        for page in _in_review(project):
+            kind = BLANK if _POSSIBLE_BLANK in page["reasons"] else LOOK
+            same = page["page"] if page["page"] in apart else None
+            groups.setdefault((kind, same), []).append(page)
+    return sorted((Question(_key(kind, found), kind, found)
+                   for (kind, _), found in groups.items()),
+                  key=lambda q: _ORDER.index(q.kind))
+
+
+def _kind(project: dict, issue: dict) -> tuple[str, object]:
+    """Its kind, and what the issues of that kind that belong with it share."""
+    if issue["kind"] == "missing scan":
+        return GAP, None
+    if issue["kind"] == "duplicate scan":
+        return TWICE, None
+    if issue["kind"] == "page":
+        return (UNFINISHED if _NOT_DONE.match(issue["saw"]) else PAGE), None
+    if issue["by"] == UNSHELVE and is_gone(project, issue):
+        return GONE, None
+    if issue["text"] == "":
+        return STRAY, None
+    if issue["text"] is not None and issue["by"] != UNSHELVE:
+        before, after = word_changes(issue["read"], issue["text"])
+        changed = tuple(" ".join(words for words, differs in line if differs)
+                        for line in (before, after))
+        if all(changed):
+            return SAME, changed
+    return LINE, None
+
+
+def is_gone(project: dict, issue: dict) -> bool:
+    """Whether the line that the issue is about is not on the page any more."""
+    try:
+        text = issues.text_of(project, issue["page"])
+    except (OSError, KeyError, ValueError):
+        return False
+    return text is not None and issues.line_of(issue, text) is None
+
+
+def _in_review(project: dict) -> list[dict]:
+    facts = book_facts(project["pages"])
+    # Those with an issue are asked about already
+    asked = {issue["page"] for issue in issues.unsettled(project)
+             if issue["kind"] != "text"}
+    return [{"page": page["filename"], "reasons": reasons}
+            for page in project["pages"] if page["filename"] not in asked
+            and not page.get("is_blank")
+            and (reasons := open_reasons(page, facts))]
+
+
+def _key(kind: str, found: list[dict]) -> str:
+    first = found[0]
+    return f"{kind}-{first.get('id', first['page'])}"
+
+
+def unfinished_work(issue: dict) -> str:
+    """What the agent did not get done, as in "proofreading"."""
+    found = _NOT_DONE.match(issue["saw"])
+    return found[1] if found else "this page"
+
+
+# ── Answering ─────────────────────────────────────────────────────────────────
+
+def settle(folder, question: Question, choice: str, chosen=None,
+           text: str = "") -> list:
+    """Give one answer to all the issues of a question, or to those *chosen*
+    (their numbers, or the names of pages in Review). Returns what was
+    settled, for take_back."""
+    done: list = []
+    for issue in question.issues:
+        name = issue.get("id", issue["page"])
+        if chosen is not None and name not in chosen:
+            continue
+        if question.kind in (BLANK, LOOK):
+            _settle_page(folder, issue["page"], choice)
+        else:
+            note = text
+            if question.kind == UNFINISHED and choice == AGENT and not text:
+                note = f"Finish {unfinished_work(issue)}."
+            issues.answer(folder, issue["id"], choice, note)
+        done.append(name)
+    return done
+
+
+def _settle_page(folder, filename: str, choice: str) -> None:
+    from store import book
+    if choice == BLANK:
+        book.set_blank(folder, [filename], True)
+        return
+    if choice not in (FINE, FIXED):
+        raise issues.IssueError(f"{choice!r} is no answer about a page.")
+    project = book.read_book(folder)
+    page = book.find_page(project, filename)
+    book.set_reviewed(folder, filename,
+                      all_reasons(page, book_facts(project["pages"])))
+
+
+def take_back(folder, settled: list) -> None:
+    """Ask again what settle has settled."""
+    from store import book
+    for name in settled:
+        if isinstance(name, int):
+            issue = issues.find_issue(book.read_book(folder), name)
+            if issue["answer"] == issues.LEFT_OUT:
+                book.set_left_out(folder, issue["page"], False)
+            issues.reopen(folder, name)
+        else:
+            book.set_blank(folder, [name], False)
+            book.set_reviewed(folder, name, [])

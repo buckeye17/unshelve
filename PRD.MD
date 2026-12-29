@@ -1,7 +1,7 @@
 # Unshelve — Product Requirements Document
 
-**Version:** 0.3  
-**Date:** 2026-05-25  
+**Version:** 0.4  
+**Date:** 2026-12-29  
 **Author:** buckeye17
 
 ---
@@ -14,7 +14,7 @@
 2. **Text files** (plain text, Markdown, or HTML) — one file per document or split by chapter/section
 3. An **EPUB** e-book
 
-The application combines classical image-processing, deep-learning computer-vision models, and OCR pipelines. Every algorithmic step is modular — tools can be swapped or extended without touching unrelated code. The user retains full manual control over any automated decision before exporting.
+The application combines classical image-processing, deep-learning computer-vision models, and OCR pipelines. Every algorithmic step is modular — tools can be swapped or extended without touching unrelated code. An agent takes each book from scans to finished files and asks the user only what it can't settle; the user can see and take back whatever it did.
 
 ---
 
@@ -22,7 +22,7 @@ The application combines classical image-processing, deep-learning computer-visi
 
 ### Goals
 - Provide a clean, intuitive UI for non-technical users
-- Automate the tedious parts of scan cleanup (deskew, crop, normalize brightness) while letting users override the processing parameters for any single page
+- Automate the tedious parts of scan cleanup (deskew, crop, normalize brightness) and leave the checking to an agent, while users can repair any single page themselves
 - Make the tool-chain fully pluggable.  That means new CV models or OCR engines can be added by dropping in a module.  It also means that any tools or algorithms used for correct raw images can be replaced.
 - Support offline / air-gapped use; no required cloud dependencies
 - Run on a standard developer laptop (CPU-only baseline, GPU optional)
@@ -98,23 +98,19 @@ unshelve/
 ├── mcp_server.py            # MCP server for coding agents
 ├── agent/                   # The agents' tools, shared by both, their guide, and unshelve's own agent
 ├── config.py                # App-wide constants & defaults
-├── assets/                  # CSS, fonts, static images
-├── components/              # Reusable Dash UI components (all functions)
-│   ├── page_strip.py        # Horizontal filmstrip of page thumbnails
-│   ├── editor_panel.py      # Single-page editing view
-│   ├── pipeline_panel.py    # Per-stage tool selector + parameters
-│   ├── issues_panel.py      # List of issues, and the panel to settle one
-│   ├── queue_panel.py       # The window of the queue
-│   └── export_panel.py      # Output format options & export button
-├── callbacks/               # All Dash callback registrations
-│   ├── project_callbacks.py # Load, save, init
-│   ├── page_callbacks.py    # Page selection, navigation, reorder, page-ops
-│   ├── editor_callbacks.py  # View mode, zoom, render editor
-│   ├── pipeline_callbacks.py# Stage config, run-page, run-all, step-through
-│   ├── poll_callbacks.py    # dcc.Interval polling for pipeline & export
-│   ├── export_callbacks.py  # Export trigger, export poll
-│   ├── issue_callbacks.py   # Settling issues, undoing corrections, leaving pages out
-│   └── watch_callbacks.py   # Changes made outside the app, outdated code
+├── page_images.py           # The pictures of pages, at addresses of their own
+├── assets/                  # app.css (the look), keyboard.js (keys, scale, dark and light), crop.js
+├── components/              # What the screens are made of (functions only)
+│   ├── shell.py             # The page around the screens
+│   ├── ui.py                # Keys, sheets, the scale of pages, tables
+│   ├── books.py             # First screen: all books
+│   ├── questions.py         # One question at a time
+│   ├── book.py              # One book: what was done to it, its files
+│   ├── page.py              # One page and its repairs
+│   └── settings.py
+├── callbacks/               # What the keys do; one module for each screen
+│   ├── acting.py            # Errors, notices, and drawing a screen anew
+│   └── shell.py             # Which screen is shown; changes by others
 ├── pipeline/
 │   ├── registry.py          # Tool registry — maps stage names to lists of ToolSpec dicts
 │   ├── runner.py            # Executes the full pipeline for a page or batch
@@ -153,637 +149,95 @@ unshelve/
 ├── store/
 │   ├── journal.py           # What agents changed, and why
 │   ├── issues.py            # Problems that wait for the user, and corrected text
+│   ├── questions.py         # The issues as the user is asked: alike ones together
+│   ├── changes.py           # What was changed about a book, why, and taking it back
 │   ├── project.py           # Project state Pydantic model (serialisable to JSON)
 │   └── cache.py             # On-disk thumbnail & processed-image cache
 └── tests/
 ```
 
 ### State Management
-- Dash's `dcc.Store` components hold serialised project state client-side (JSON) — see §8 for the full store layout
+- The book on disk is the only state (`store/book.py`). Each screen reads it when it is shown, and each change is written at once
 - Heavy image data lives on disk in a per-project `.unshelve/` cache directory inside the input folder
-- Long-running pipeline tasks are executed in a background `ProcessPoolExecutor`; progress is reported via a `dcc.Interval`-polled `multiprocessing.Queue` — see §8.3 for the handshake pattern
+- Long-running pipeline tasks are executed in a background `ProcessPoolExecutor`; progress is reported through a `multiprocessing.Queue` to `runtime.py`, which the screens ask
 
 ---
 
 ## 7. UI Design
 
+The agent does the work and the checking. The app shows how far it is, asks what only the user can
+decide, and lets them look into everything. It is made for one user at a desktop computer, with the
+keyboard or the mouse.
+
 ### 7.1 Visual Theme
 
-The UI uses a **warm sepia/amber monochromatic palette** with a typewriter aesthetic:
+An old typewriter, in black, white and gray: sheets that are typed on, and round keys to press.
 
-| Element | Value |
-|---------|-------|
-| Body background | `#0c0a07` (near-black parchment) |
-| Surface | `#100e0a` / `#1c1a12` |
-| Border | `#22200f` / `#332e20` |
-| Primary text | `#ede5d0` (aged cream) |
-| Muted text | `#8a7d68` |
-| Accent | `#a07850` (amber gold) |
-| Success/done color | `#86efac` |
-| Warning | `#fbbf24` |
-| Error | `#f87171` |
-| Body font | **Courier Prime** (monospace, screen-optimised) |
-| Heading/label font | **Special Elite** (worn typewriter stamp) |
+- **Dark, light, or as Windows is.** Dark is the default. The browser remembers the choice.
+- **One color: ribbon red,** only for what needs the user: open questions, letters that differ, errors.
+- **Type:** Courier Prime for text, Special Elite for titles. Fields are lines to type on.
+- **Keys** carry the letter that presses them. The one that is suggested stands out, and Enter presses it.
+- **The scale** shows the pages of a book from left to right: where the questions are, what was
+  changed, how far the work is, and which page is shown. A click on it opens that page.
+- Colors and sizes are variables at the top of `assets/app.css`. Contrast of text is at least 4.5 to 1.
 
-Status colors (red / yellow / green) are intentionally preserved as non-monochromatic to ensure they remain readable as semantic indicators.
+### 7.2 Screens
 
-### 7.2 Layout
+| Address | Screen | What is there |
+|---|---|---|
+| `/` | **Books** | Books with questions; the book being worked on, with what the agent does typed line by line; adding books with their price; finished books with their files |
+| `/book/<n>/questions` | **Questions** | One at a time, the next one follows by itself. Alike ones are on one sheet and settled together, except those unticked. An answer can be taken back |
+| `/book/<n>` | **Book** | Its files, title and author; a summary of what the agent did, then every change with its reason and "Take back"; the tools it was processed with; processing it again |
+| `/book/<n>/page/<p>` | **Page** | The finished page, the scan or the text; what was changed on it; repairs; a note to the agent |
+| `/settings` | **Settings** | How files are made; the most to spend in a month; version |
 
-The app uses a **three-column layout**:
+`<n>` is the number that `agent/shelf.py` gives a book. Books are on the shelf when they are on the
+agent's list, or were opened by hand.
 
-```
-┌────────────────────────────────────────────────────────────────────┐
-│  [Unshelve]   Project: /path/to/images   [Open…]  [Save]  [Export] │  ← Top nav bar
-├──────────────┬──────────────────────────────────┬──────────────────┤
-│              │                                  │                  │
-│  PAGE STRIP  │       EDITOR / PREVIEW           │  PIPELINE PANEL  │
-│  (scrollable │                                  │  (step-through   │
-│   thumbnail  │   Processed view by default      │   runner at top, │
-│   column)    │                                  │   stage accordion│
-│  [page 1]    │   ┌─────────────────────────┐   │  below)          │
-│  [page 2] ◄  │   │                         │   │                  │
-│  [page 3]    │   │   processed page image  │   │  ● Step-through  │
-│  [page 4]    │   │                         │   │  ● Orientation ✓ │
-│  ...         │   └─────────────────────────┘   │  ● Deskew ✓      │
-│              │                                  │  ● Dewarp ✓      │
-│              │   [◄ Prev]   3 / 47   [Next ►]  │  ● Crop ✓        │
-│              │   [Raw | Processed | Diff]        │  ● Enhance ✓     │
-│              │   [↺ Reset page] [⇉ Apply all]   │  ● Scale ✓       │
-│              │                                  │  ● OCR ✓         │
-├──────────────┴──────────────────────────────────┴──────────────────┤
-│  STATUS BAR:  Pipeline: idle   |   Cache: 12/47 processed   OCR: Docling │
-└────────────────────────────────────────────────────────────────────┘
-```
+### 7.3 Questions
 
-### 7.3 Top Navigation Bar
+`store/questions.py` turns the open issues of a book into questions. These are asked together:
 
-| Control | Behaviour |
-|---------|-----------|
-| **Open…** | Opens a text input dialog to set the input directory path |
-| **Save** | Only confirms: every change is written to `project.unshelve.json` as it is made (`store/book.py`) |
-| **Export ↗** | Opens the Export Modal |
+- corrections whose line is not on the page any more,
+- stray bits of text that would be removed,
+- the same change in several lines,
+- pages the agent did not finish.
 
-### 7.4 Page Strip (Left Column)
+"Look at each one" takes a group apart. For books that no agent looks after, pages in Review are asked
+about too.
 
-- Vertical scrollable list of thumbnail cards
-- Each card shows: SVG-rendered thumbnail (processed if available, otherwise raw), page number, status dot
-- Status colors: done (success green) · processing (accent amber, spinner) · warning (yellow) · error (red) · pending (muted)
-- Clicking a card selects that page
-- Cards are **drag-and-drop reorderable**
-- Right-click context menu: `Remove page`, `Insert blank before`, `Insert blank after`, `Duplicate page`
-- Selected card has an amber border; drag-target shows same
+### 7.4 Repairs
 
-### 7.5 Editor / Preview (Centre Column)
+For what a person sees and does faster than an agent: drawing the crop, straightening, turning, marking
+a page as blank, leaving it out, and undoing all that. Choosing tools and their values for a book is for
+agents and the command line; the web app shows which were used.
 
-- Displays the currently selected page
-- **Default view: Processed** — every page opens showing the final pipeline result
-- **View toggle**: Raw | Processed | Diff (pixel-level difference overlay)
-- **Step-through badge**: when the pipeline step-through runner is active, a badge replaces the active toggle button showing "After: [stage]" (blue) or "Viewing: raw" (grey)
-- **Zoom controls**: Fit | 100% | +/−
-- **Crop handles toggle**: shows/hides draggable corner/edge handles over the image
-- **Reset page** / **Apply to all** buttons in bottom bar
-- Prev/Next navigation with page counter
+### 7.5 Keyboard
 
-### 7.6 Pipeline Panel (Right Column)
-
-#### Step-through Runner (top of panel)
-
-A persistent section above the accordion that lets the user inspect the pipeline step-by-step on the **current page**:
-
-- **Pipeline track**: numbered nodes for each enabled stage — green (done), amber/current, dim (pending). Starts fully green (all done) by default, consistent with the processed default view.
-- **↺ Reset** button: clears the track back to step 0 and switches the editor to raw view
-- **▶ Run [Stage]** button: runs one stage at a time, advancing the track and auto-switching the editor to show the intermediate result with a "After: [stage]" badge
-- When all stages complete, shows "✓ All stages complete" and a "Run again" option
-
-#### Stage Accordion
-
-Displayed below the step-through runner, top-to-bottom in execution order:
-
-1. **Orientation** — detect and correct 90°/180°/270° rotation
-2. **Deskew** — correct slight angular skew
-3. **Dewarp** — correct perspective distortion / page curl
-4. **Crop** — detect and trim page boundary
-5. **Enhance** — brightness/contrast normalisation, optional binarisation
-6. **Margins** — rebuild clean, uniform page margins around the cropped text
-7. **Scale** — normalise all pages to a consistent DPI / physical size
-8. **OCR** *(only relevant for text/EPUB exports; can be skipped for PDF-only)*
-
-Each stage row contains:
-
-- **ℹ icon** with hover tooltip describing the stage purpose and tool caveats
-- **Enable/Disable toggle** (amber when on)
-- **Chevron** expand/collapse
-- **Confidence chip** (colour-coded %)
-
-When expanded:
-
-- **Tool selector** dropdown
-- **Tool parameters** — sliders and selects rendered from the tool's parameter schema
-- **Run page** / **Run all** buttons
-
-**Accordion + step-through interaction:** when the step-through runner is active, the accordion of the last completed stage opens automatically (blue left-border highlight); all other sections collapse. Manual clicks still toggle individual sections when not in step-through mode.
-
-#### Issues
-
-The switch at the top of the right column changes from the pipeline to the list of issues:
-
-- **To settle**: problems raised by an agent, or by unshelve when a correction no longer clearly fits
-- **Left to the agent**, **Pages in Review**, **Text corrected on this page** (with Undo) and **Settled**
-
-Selecting an issue shows its page, with a panel above it that says what is wrong, what is
-recommended and which answers there are. For text, the panel shows the printed line, what was read,
-the recommended correction and a field for the user's own. **Export** is refused while an issue is
-not settled.
-
-#### Queue
-
-The button "Queue" in the top nav opens the list of books that unshelve's own agent takes through
-their work, one after the other. It counts the books that need the user.
-
-- **Add books**: one or more folders, or a folder that holds several books; the files to make, the
-  model, whether to proofread, and the most a book may cost. The expected cost is shown before
-  anything is added
-- **Start** and **Stop**: the page being worked on is finished first, and nothing done is lost
-- **Pages made by older code** are processed again before the agent starts on the book
-- **Each book** says how far it is, what it has cost, and what it waits for. **Answer** opens it at its
-  first question; once all are answered it goes on by itself
-- **Most per month**: a limit for all books together
-- The work is done while the app runs, and goes on when it is started again
-
-### 7.7 Export Modal
-
-Opened from the top nav "Export ↗" button. Contains three tabs:
-
-#### Tab 1 — PDF
-- Output file path (text input, defaults to `<input_dir>/<dirname>.pdf`)
-- Page size: A4 / Letter / Detected / Custom (W × H mm)
-- Margin: top / bottom / left / right (mm), with a "symmetric" checkbox
-- Colour mode: Colour | Greyscale | Black & White (binarised)
-- Image compression: JPEG quality (slider 1–100) or lossless PNG
-- Include OCR text layer (invisible text for searchability): Yes / No *(only enabled when the selected OCR tool provides block location data; greyed out otherwise — see §9.11)*
-- **Export PDF** button
-
-#### Tab 2 — Text
-- Output path (directory)
-- Granularity: Single file *(chapter/section splitting is a backlog item — see BACKLOG.md)*
-- Format: Plain text | Markdown | HTML *(Markdown and HTML are only enabled when Docling is the selected OCR tool, as it is the only tool that natively produces document structure. Other tools produce plain text only — see §9.11)*
-- Encoding: UTF-8 (fixed)
-- **Export Text** button
-
-#### Tab 3 — EPUB
-- Output file path
-- Book metadata: Title, Author, Language, ISBN (optional), Cover image (file picker or "use page 1")
-- The metadata is kept with the book and shown again at the next export
-- Chapters, footnotes and paragraphs are found by themselves (§10.3); an agent can correct them
-- Embed images: Pictures and tables | None | An image of every page
-- Font: System default | Embed custom font (file picker)
-- **Export EPUB** button
-
-### 7.8 Loading & Spinner States
-
-Every long-running operation must show a loading indicator. All spinners use the fixed accent color `#a07850` (defined as `--accent` in the app stylesheet).
-
-**Available Dash loading components** (both already in the dependency list):
-- `dcc.Loading` — wraps a component tree; replaces it with a spinner while an in-flight callback is updating it. Minimal boilerplate; preferred for image areas.
-- `dmc.Loader` — inline spinner suitable inside buttons and status text.
-- `dmc.LoadingOverlay` — semi-transparent overlay on a container; preferred for modals and panels.
-
-| Location | Trigger | Component | Spec |
-|----------|---------|-----------|------|
-| Editor / Preview (centre column) | Callback returning a processed image is in-flight | `dcc.Loading` wrapping the page `<img>` | `type="circle"`, `color="#a07850"` |
-| Page strip thumbnail card | Card's page is actively being processed | `dmc.Loader` absolutely positioned over the thumbnail | `size="xs"`, `color="#a07850"` — replaces the status dot during processing |
-| Step-through "▶ Run [Stage]" button | Stage computation in-flight | `dmc.Loader` replaces the button icon/label inline | `size="xs"`, button disabled while in-flight |
-| Export modal — active tab body | Export callback in-flight | `dmc.LoadingOverlay` over the tab body | Standard overlay; export button disabled while active |
-| Model download notification | First use of a tool whose HuggingFace model is not yet cached locally | `dmc.Notification` containing `dmc.Loader` | Toast: "Downloading [model name]…"; auto-dismissed on completion or error |
-| Status bar "Pipeline" field | Any `process_all` batch run in-flight | `dmc.Loader` inline before the status text | `size="xs"`, `color="#a07850"` |
-| Stage accordion "Run all" button | Batch stage processing in-flight | `dcc.Loading` wrapping the result-count / progress text below the button | Standard; button disabled while in-flight |
-
-**Architecture note:** `dcc.Interval`-polled status store (§6 State Management) remains the mechanism driving progress updates. The loading components above are the *visual representation* of in-flight state — they do not replace polling.
+A control with `data-key` is pressed by that key (`assets/keyboard.js`). In a field the keyboard types:
+Enter presses what the field names in `data-enter`, Shift+Enter starts a new line, Esc leaves the field.
+With Ctrl, Alt or the Windows key nothing is pressed.
 
 ---
 
-## 8. Callback Architecture & Data Flow
-
-Callbacks are the skeleton of the app. This section defines every `dcc.Store`, which callback owns each one, the patterns used for background work and dynamic components, and how every user action flows through the system.
-
-**Core rules that prevent callback tangles:**
-1. Each store has exactly one **full-writer** callback. All other writes use `Patch()` with `allow_duplicate=True`.
-2. Every callback uses `prevent_initial_call=True` unless it is one of the four **rendering callbacks** (§8.4) or the app-init callback.
-3. Rendering callbacks are pure — they read stores and return layout. They never start background work.
-4. Background work (any operation > ~1 second) always uses the **fire → poll → render** pattern (§8.3). No blocking callbacks.
-
-> **No clientside callbacks:** Because this app runs on localhost, Python callbacks have sub-millisecond round-trip times — indistinguishable from in-browser JavaScript. Every callback is a standard Python function. No JavaScript is written or maintained.
-
----
-
-### 8.1 Client-Side Store Layout
-
-Five `dcc.Store` components are defined in `app.py`. They are the single source of truth for all runtime state.
-
-#### `store-project`
-Full project state — mirrors `project.unshelve.json` on disk. See §11 for the complete schema.
-```json
-{
-  "input_dir": "/abs/path/to/images",
-  "pages": [ { "index": 0, "filename": "...", "transforms": {...}, "ocr": {...} } ],
-  "stage_configs": [ { "stage": "deskew", "tool_name": "hough_deskew", "params": {}, "enabled": true } ],
-  "export_settings": { "pdf": {}, "text": {}, "epub": {} }
-}
-```
-
-#### `store-ui`
-Transient session state — not persisted to disk. Reset on app reload.
-```json
-{
-  "selected_page_index": 0,
-  "view_mode": "processed",
-  "editor_zoom": "fit"
-}
-```
-`view_mode` ∈ `"raw"` | `"processed"` | `"diff"`. When the step-through runner is active, `view_mode` is ignored in favour of `store-step-through.completed_stage_index` (see below).
-
-#### `store-step-through`
-State of the step-through runner.
-```json
-{
-  "active": false,
-  "completed_stage_index": -1
-}
-```
-`completed_stage_index = -1` means reset (editor shows raw image). `0–6` means the stage at that position in the enabled-stage list has just completed; the editor shows "After: [stage name]".
-
-#### `store-pipeline-status`
-Status of any active background pipeline job (single-stage batch or full pipeline).
-```json
-{
-  "running": false,
-  "scope": "single_stage_all_pages",
-  "stage": "deskew",
-  "progress": { "done": 0, "total": 0 },
-  "errors": []
-}
-```
-`scope` ∈ `"single_stage_all_pages"` | `"full_pipeline_all_pages"`. `null` when not running.
-
-#### `store-export-status`
-Status of an active export operation.
-```json
-{
-  "running": false,
-  "format": null,
-  "output_path": null,
-  "error": null
-}
-```
-`format` ∈ `"pdf"` | `"text"` | `"epub"` | `null`.
-
----
-
-### 8.2 Update Strategy
-
-**Full writes** replace the entire store value. Used only when the complete store must be rebuilt — loading a project, resetting to defaults.
-
-**Patch writes** use Dash's `Patch()` object to surgically update individual fields. `allow_duplicate=True` must be set on every Output that accepts patches from more than one callback. Example:
-
-```python
-from dash import Patch
-
-@callback(
-    Output("store-project", "data", allow_duplicate=True),
-    Input({"type": "stage-tool-select", "index": MATCH}, "value"),
-    State("store-project", "data"),
-    prevent_initial_call=True,
-)
-def update_stage_tool(tool_name, project):
-    p = Patch()
-    stage_index = ctx.triggered_id["index"]
-    p["stage_configs"][stage_index]["tool_name"] = tool_name
-    return p
-```
-
-**Rule:** If only one callback ever writes a store (e.g., `store-step-through`), `allow_duplicate` is not needed. If multiple callbacks write the same store, every one of them must set `allow_duplicate=True`.
-
-**`prevent_initial_call`:** All callbacks except `cb_init_app` and the four rendering callbacks (§8.4) must set `prevent_initial_call=True`. This prevents spurious callback fires on page load.
-
----
-
-### 8.3 Background-Task Handshake
-
-Any operation that runs `compute()` on more than one page — or any single-page operation against a DL/OCR tool — is offloaded to a `ProcessPoolExecutor`. The handshake has three phases:
-
-**Phase 1 — Fire**
-A "run" button click triggers a callback that:
-1. Submits the job to a shared `ProcessPoolExecutor`
-2. Full-writes `store-pipeline-status` with `running=True`, `progress.total=N`
-3. Returns — the callback itself is now done
-
-**Phase 2 — Poll**
-`dcc.Interval` (`id="interval-pipeline"`, default 500 ms) fires repeatedly. `cb_poll_pipeline` reads from a `multiprocessing.Queue` that the worker processes write to:
-- For each completed page result in the queue: Patch `store-project` with the updated transforms, Patch `store-pipeline-status` with incremented `progress.done`
-- If the job is finished: Patch `store-pipeline-status` with `running=False`
-
-A second callback watches `store-pipeline-status.running`:
-```python
-@callback(
-    Output("interval-pipeline", "disabled"),
-    Input("store-pipeline-status", "data"),
-)
-def toggle_pipeline_interval(status):
-    return not status["running"]
-```
-This disables the interval when idle (no unnecessary server round-trips) and re-enables it the moment a job starts.
-
-**Phase 3 — Render**
-The four rendering callbacks (§8.4) listen to `store-project` and `store-pipeline-status`. When those stores change (updated by the poll callback), they automatically re-render the affected UI components. No explicit "refresh" step is needed.
-
-**Export operations** use the same pattern with `dcc.Interval` `id="interval-export"` and `store-export-status`.
-
----
-
-### 8.4 Rendering Callbacks
-
-These four callbacks are the only ones that do **not** set `prevent_initial_call=True`. They are pure functions: they read stores and produce layout. They never write to stores, never start background work.
-
-| Callback | Inputs | Outputs |
-|----------|--------|---------|
-| `cb_render_page_strip` | `store-project`, `store-ui`, `store-pipeline-status` | Page strip children (list of thumbnail cards) |
-| `cb_render_editor` | `store-ui`, `store-project`, `store-step-through` | Editor image `src`, page counter text, view toggle state, step-through badge |
-| `cb_render_pipeline_panel` | `store-project`, `store-step-through`, `store-pipeline-status` | Step-through track nodes, stage accordion children, confidence chips |
-| `cb_render_status_bar` | `store-pipeline-status`, `store-project` | Status bar text, pipeline loader visibility |
-
-Because `dcc.Loading` wraps the editor image and the page strip container, Dash automatically shows spinners for those areas while `cb_render_editor` and `cb_render_page_strip` are in-flight. No extra loading logic is needed.
-
----
-
-### 8.5 Pattern-Matching Callbacks
-
-The page strip contains a variable number of thumbnail cards. Stage accordion rows are also dynamic. Dash's pattern-matching IDs handle both.
-
-**Page strip cards** use `{"type": "page-card", "index": <page_index>}`. Clicking any card:
-```python
-@callback(
-    Output("store-ui", "data", allow_duplicate=True),
-    Input({"type": "page-card", "index": ALL}, "n_clicks"),
-    prevent_initial_call=True,
-)
-def select_page(n_clicks_list):
-    if not any(n_clicks_list):
-        raise PreventUpdate
-    page_index = ctx.triggered_id["index"]
-    p = Patch()
-    p["selected_page_index"] = page_index
-    return p
-```
-
-**Stage accordion controls** use `{"type": "<control-type>", "index": <stage_index>}` where control types include `"stage-tool-select"`, `"stage-param-<name>"`, `"stage-enable-toggle"` (there are no per-stage run buttons — the selected page re-runs automatically when the tool or a computed value changes, and project-wide defaults are applied to all pages from the Settings panel). The `index` is the stage's position in `stage_configs`.
-
----
-
-### 8.6 Callback Index
-
-Complete list of all server-side callbacks, grouped by module. Each callback has exactly one Output unless marked **(multi-output)**.
-
-#### `callbacks/project_callbacks.py`
-
-| Callback | Input(s) | Output | Notes |
-|----------|----------|--------|-------|
-| `cb_init_app` | App load (url) | `store-project` (full write), `store-ui` (full write) | Reads the open book from disk again after a refresh; fires on initial call |
-| `cb_load_project` | "Open" confirm click + dir path | `store-project` (full write), notification | Scans directory, loads or creates `project.unshelve.json` |
-| `cb_save_project` | "Save" button click | Notification | Says that changes are already saved; writes nothing |
-
-#### `callbacks/page_callbacks.py`
-
-| Callback | Input(s) | Output | Notes |
-|----------|----------|--------|-------|
-| `cb_select_page` | Page-card click (`ALL` pattern) | `store-ui` (Patch) | Sets `selected_page_index` |
-| `cb_navigate_page` | Prev / Next button clicks | `store-ui` (Patch) | Clamps to valid range |
-| `cb_reorder_pages` | Drag-drop event | `store-project` (Patch) | Reorders `pages` list |
-| `cb_remove_page` | Context-menu "Remove" | `store-project` (Patch) | Removes page entry; adjusts `selected_page_index` |
-| `cb_insert_blank_page` | Context-menu "Insert blank before/after" | `store-project` (Patch) | Inserts synthetic blank-page entry |
-| `cb_duplicate_page` | Context-menu "Duplicate" | `store-project` (Patch) | Inserts copy of the page |
-| `cb_reset_page` | "↺ Reset page" button | `store-project` (Patch) | Clears all transforms for current page |
-
-#### `callbacks/editor_callbacks.py`
-
-| Callback | Input(s) | Output | Notes |
-|----------|----------|--------|-------|
-| `cb_render_editor` | `store-ui`, `store-project`, `store-step-through` | Editor image src, counter, badge **(multi-output)** | Rendering callback; fires on initial call |
-| `cb_set_view_mode` | Raw/Processed/Diff toggle | `store-ui` (Patch) | Ignored by editor when step-through is active |
-| `cb_set_zoom` | Zoom buttons | `store-ui` (Patch) | `"fit"` \| `"100"` \| `"+1"` \| `"-1"` |
-
-#### `callbacks/pipeline_callbacks.py`
-
-| Callback | Input(s) | Output | Notes |
-|----------|----------|--------|-------|
-| `cb_render_pipeline_panel` | `store-project`, `store-step-through`, `store-pipeline-status` | Accordion children, track nodes **(multi-output)** | Rendering callback; fires on initial call |
-| `cb_update_stage_tool` | Stage tool-select dropdown (`MATCH`) | `store-project` (Patch) | Updates `stage_configs[i].tool_name` |
-| `cb_update_stage_param` | Stage param control (`MATCH`) | `store-project` (Patch) | Updates `stage_configs[i].params` |
-| `cb_toggle_stage_enabled` | Stage enable toggle (`MATCH`) | `store-project` (Patch) | Updates `stage_configs[i].enabled` |
-| `cb_run_page_stage` | "Run page" button (`MATCH`) | `store-project` (Patch) | Runs `compute()` + `apply()` synchronously for one page/one stage; updates transform cache |
-| `cb_start_stage_batch` | "Run all" button (`MATCH`) | `store-pipeline-status` (full write) | Submits all-pages job for one stage to executor |
-| `cb_start_full_pipeline` | "⇉ Apply all" button | `store-pipeline-status` (full write) | Submits full pipeline job for all pages to executor |
-| `cb_step_through_reset` | "↺ Reset" button (runner) | `store-step-through` (full write) | Sets `active=False`, `completed_stage_index=-1` |
-| `cb_step_through_advance` | "▶ Run [Stage]" button (runner) | `store-step-through` (Patch), `store-project` (Patch) **(multi-output)** | Runs one stage synchronously on current page; increments `completed_stage_index` |
-
-#### `callbacks/poll_callbacks.py`
-
-| Callback | Input(s) | Output | Notes |
-|----------|----------|--------|-------|
-| `cb_poll_pipeline` | `interval-pipeline` n_intervals | `store-project` (Patch), `store-pipeline-status` (Patch) **(multi-output)** | Drains the `multiprocessing.Queue`; updates transforms + progress |
-| `cb_toggle_pipeline_interval` | `store-pipeline-status` | `interval-pipeline` disabled prop | Enables interval when `running=True`; disables otherwise |
-| `cb_poll_export` | `interval-export` n_intervals | `store-export-status` (Patch) | Checks export thread completion; updates status |
-| `cb_toggle_export_interval` | `store-export-status` | `interval-export` disabled prop | Same pattern as pipeline interval |
-| `cb_render_status_bar` | `store-pipeline-status`, `store-project` | Status bar text, loader visibility **(multi-output)** | Rendering callback; fires on initial call |
-
-#### `callbacks/export_callbacks.py`
-
-| Callback | Input(s) | Output | Notes |
-|----------|----------|--------|-------|
-| `cb_toggle_export_modal` | "Export ↗" button click; modal close button | Export modal `opened` prop | Toggles the modal open/closed |
-| `cb_start_export_pdf` | "Export PDF" button | `store-export-status` (full write) | Starts `export_pdf()` in a background thread |
-| `cb_start_export_text` | "Export Text" button | `store-export-status` (full write) | Starts `export_text()` in a background thread |
-| `cb_start_export_epub` | "Export EPUB" button | `store-export-status` (full write) | Starts `export_epub()` in a background thread |
-
----
-
-### 8.7 User Action → Callback Flows
-
-Every user-initiated action is listed below with its complete callback chain. Arrows show the sequence; stores shown in `[brackets]`.
-
-#### Project Management
-
-**Open a project directory**
-> Click "Open…" → type path → confirm  
-> → `cb_load_project` → full write `[store-project]`  
-> → `cb_render_page_strip`, `cb_render_pipeline_panel`, `cb_render_status_bar` re-fire
-
-**Save the project**
-> Click "Save"  
-> → `cb_save_project` says that changes are saved as they are made. Each callback that changes the book goes through `store/book.py`, which writes the change to disk, holding the book's lock, before the browser shows it
-
-**App startup / reload**
-> Browser loads app  
-> → `cb_init_app` → full write `[store-project]`, `[store-ui]`  
-> → All four rendering callbacks fire
-
----
-
-#### Page Strip
-
-**Select a page**
-> Click thumbnail card  
-> → `cb_select_page` (MATCH) → Patch `[store-ui]` `selected_page_index`  
-> → `cb_render_editor` re-fires (new page image shown)  
-> → `cb_render_page_strip` re-fires (new card highlighted)
-
-**Reorder pages**
-> Drag card to new position  
-> → `cb_reorder_pages` → Patch `[store-project]` `pages` list  
-> → `cb_render_page_strip` re-fires
-
-**Remove / Insert blank / Duplicate page** *(right-click menu)*
-> Select context-menu item  
-> → `cb_remove_page` / `cb_insert_blank_page` / `cb_duplicate_page` → Patch `[store-project]`  
-> → `cb_render_page_strip`, `cb_render_editor` re-fire
-
----
-
-#### Editor Navigation & View Controls
-
-**Navigate with Prev / Next**
-> Click ◄ or ►  
-> → `cb_navigate_page` → Patch `[store-ui]` `selected_page_index`  
-> → `cb_render_editor`, `cb_render_page_strip` re-fire
-
-**Switch view mode (Raw / Processed / Diff)**
-> Click view toggle button  
-> → `cb_set_view_mode` → Patch `[store-ui]` `view_mode`  
-> → `cb_render_editor` re-fires (different image src returned)
-
-**Change zoom level**
-> Click Fit / 100% / + / −  
-> → `cb_set_zoom` → Patch `[store-ui]` `editor_zoom`  
-> → `cb_render_editor` re-fires
-
-**Reset current page transforms**
-> Click "↺ Reset page"  
-> → `cb_reset_page` → Patch `[store-project]` (clears transforms for current page)  
-> → `cb_render_editor` re-fires (shows raw image)  
-> → `cb_render_pipeline_panel` re-fires (confidence chips clear)
-
----
-
-#### Step-Through Runner
-
-**Reset the runner**
-> Click "↺ Reset" (runner)  
-> → `cb_step_through_reset` → full write `[store-step-through]` (`active=False`, `completed_stage_index=-1`)  
-> → `cb_render_editor` re-fires (shows raw image)  
-> → `cb_render_pipeline_panel` re-fires (track resets, all nodes dim)
-
-**Advance one stage**
-> Click "▶ Run [Stage]"  
-> → `cb_step_through_advance`:  
->   - Reads current page + stage config from `[store-project]` (State)  
->   - Calls `compute()` + `apply()` synchronously  
->   - Saves result to `.unshelve/` cache  
->   - Patch `[store-project]` (transform for current page updated)  
->   - Patch `[store-step-through]` (`completed_stage_index` incremented)  
-> → `cb_render_editor` re-fires (shows intermediate result, badge = "After: [stage]")  
-> → `cb_render_pipeline_panel` re-fires (current stage node goes green, that accordion section opens)
-
-**All stages complete**
-> After the final "▶ Run [Stage]" click  
-> → Same flow as above; `cb_render_pipeline_panel` renders "✓ All stages complete" message
-
----
-
-#### Stage Accordion Config Changes
-
-**Select a different tool**
-> Change tool selector dropdown  
-> → `cb_update_stage_tool` (MATCH) → Patch `[store-project]` `stage_configs[i].tool_name`  
-> → `cb_render_pipeline_panel` re-fires (parameter form updated for new tool)
-
-**Adjust a parameter**
-> Move slider / change select  
-> → `cb_update_stage_param` (MATCH) → Patch `[store-project]` `stage_configs[i].params`
-
-**Enable / disable a stage**
-> Click enable toggle  
-> → `cb_toggle_stage_enabled` (MATCH) → Patch `[store-project]` `stage_configs[i].enabled`  
-> → `cb_render_pipeline_panel` re-fires (track node dim/lit)
-
----
-
-#### Running the Pipeline
-
-**Run a single stage on the current page**
-> Click "Run page" in stage accordion  
-> → `cb_run_page_stage` (MATCH):  
->   - Calls `compute()` + `apply()` synchronously (with `dcc.Loading` spinner on editor)  
->   - Saves result to cache  
->   - Patch `[store-project]` (transform updated)  
-> → `cb_render_editor` re-fires (updated processed image)  
-> → `cb_render_pipeline_panel` re-fires (confidence chip updated)
-
-**Run a single stage on all pages (batch)**
-> Click "Run all" in stage accordion  
-> → `cb_start_stage_batch` (MATCH):  
->   - Submits job to `ProcessPoolExecutor`  
->   - Full write `[store-pipeline-status]` (`running=True`, `scope="single_stage_all_pages"`)  
-> → `cb_toggle_pipeline_interval` fires → enables `interval-pipeline`  
-> → `[interval-pipeline]` fires every 500 ms → `cb_poll_pipeline`:  
->   - Drains `multiprocessing.Queue`  
->   - Patch `[store-project]` (each completed page's transform)  
->   - Patch `[store-pipeline-status]` (progress.done++)  
->   - When done: Patch `[store-pipeline-status]` (`running=False`)  
-> → `cb_toggle_pipeline_interval` fires → disables `interval-pipeline`  
-> → `cb_render_page_strip` re-fires throughout (spinners on cards → done dots)  
-> → `cb_render_status_bar` re-fires (progress counter updates)
-
-**Run the full pipeline on all pages**
-> Click "⇉ Apply all"  
-> → `cb_start_full_pipeline`:  
->   - Submits full pipeline job  
->   - Full write `[store-pipeline-status]` (`running=True`, `scope="full_pipeline_all_pages"`)  
-> → Same polling flow as single-stage batch above
-
----
-
-#### Export
-
-**Open the export modal**
-> Click "Export ↗"  
-> → `cb_toggle_export_modal` → sets modal `opened=True`
-
-**Export to PDF / Text / EPUB**
-> Click "Export PDF" (or Text / EPUB)  
-> → `cb_start_export_pdf` / `_text` / `_epub`:  
->   - Starts exporter function in a background thread  
->   - Full write `[store-export-status]` (`running=True`, `format="pdf"`)  
-> → `cb_toggle_export_interval` fires → enables `interval-export`  
-> → `dmc.LoadingOverlay` activates over modal tab body (driven by `store-export-status.running`)  
-> → `[interval-export]` fires → `cb_poll_export`:  
->   - Checks thread completion  
->   - When done: Patch `[store-export-status]` (`running=False`, `output_path=X`)  
-> → `cb_toggle_export_interval` fires → disables `interval-export`  
-> → `dmc.LoadingOverlay` deactivates  
-> → `dmc.Notification` toast: "✓ Exported to [path]"
-
----
-
-#### Model Download
-
-**First use of a DL tool whose model is not cached**
-> `compute()` is called (from any "run" action)  
-> → `_load_model()` triggers HuggingFace download in the worker process  
-> → Worker sends `{"type": "model_download_start", "model_id": "..."}` to `multiprocessing.Queue`  
-> → `cb_poll_pipeline` picks up the event  
-> → Patch `[store-pipeline-status]` with download notification metadata  
-> → `cb_render_status_bar` shows `dmc.Notification` toast: "Downloading [model name]…"  
-> → When download completes, worker sends `{"type": "model_download_done", ...}`  
-> → Toast auto-dismissed
+## 8. Screens & Callbacks
+
+- **One callback draws the screens.** `callbacks/shell.py: cb_screen` draws the screen of the address
+  from what is on disk. Other callbacks carry out a change through `store/`, `pipeline/edits.py` or
+  `agent/`, and then set the store `refresh`, which draws the screen anew.
+- **Changes by others** (an agent, the command line, another process) are looked for every 3 seconds
+  (`WATCH_MS`). The book screen is drawn anew when its state has changed; on the first screen only the
+  parts that changed, so that nothing typed is lost. Questions and pages are left alone while the user is
+  on them.
+- **Keys that are not always there** have pattern-matching ids: a callback with a plain id that is missing
+  from the screen is an error in Dash.
+- **Little is kept in the browser:** which questions were put off or taken apart, which view of a page is
+  shown, and a crop being drawn.
+- **Pictures** have addresses of their own (`page_images.py`) with a stamp that changes with the
+  picture, so the browser keeps them for as long as they are right.
+- **Errors that are for the user** are listed in `callbacks/acting.py: EXPECTED`; their text is shown.
+- **Processing and exports** run in the background (`runtime.py`), the agent in a process of its own
+  (`agent/queue_worker.py`).
 
 ---
 

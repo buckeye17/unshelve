@@ -1,18 +1,14 @@
-"""Opening, refreshing and stopping: the app must not lose track of a book or
-of the run working on it."""
+"""Opening a book again, and stopping a run."""
 from __future__ import annotations
 import time
 
 import numpy as np
 import pytest
-from dash import no_update
 from PIL import Image
 
 
 @pytest.fixture
-def book(tmp_path, monkeypatch):
-    import runtime
-    monkeypatch.setattr(runtime, "_open_book", {"input_dir": None, "ui": None})
+def book(tmp_path):
     for i in range(3):
         Image.fromarray(np.full((40, 30, 3), 230, np.uint8)).save(
             tmp_path / f"s{i}.png")
@@ -32,68 +28,14 @@ def _pretend_processed(book):
             {"number": 5 + i, "kind": "arabic", "confidence": 0.9}]})
 
 
-def _open(path):
-    from callbacks.project_callbacks import cb_load_project
-    return cb_load_project(1, None, path)
-
-
 def test_reopening_restores_every_result(book):
     _pretend_processed(book)
-    project, *_, status, _, error = _open(str(book))
-    assert status is no_update and error == ""
+    from store.book import open_book, unprocessed_pages
+    project = open_book(book)
+    assert not unprocessed_pages(project)
     assert [p["detected_blank"] for p in project["pages"]] == [False, True, False]
     assert [p["page_number"]["number"] for p in project["pages"]] == [5, 6, 7]
     assert all(p["transforms"] for p in project["pages"])
-
-
-def test_opening_clears_the_previous_books_notice(book, monkeypatch):
-    import runtime
-    monkeypatch.setattr(runtime, "submit_pipeline", lambda *a, **k: None)
-    assert _open(str(book))[3] == []
-
-
-@pytest.mark.parametrize("quote", ['"{}"', "'{}'", " {} "])
-def test_copied_paths_are_accepted(book, quote):
-    _pretend_processed(book)
-    assert len(_open(quote.format(book))[0]["pages"]) == 3
-
-
-def test_a_mistake_keeps_the_dialog_open(book):
-    for path, message in ((str(book / "nope"), "nope"), ("", "Enter"),
-                          (None, "Enter")):
-        *rest, error = _open(path)
-        assert message in error
-        assert all(value is no_update for value in rest)
-
-
-def test_refresh_returns_to_the_open_book(book):
-    from callbacks.blank_callbacks import cb_toggle_blank
-    from callbacks.project_callbacks import cb_init_app, cb_remember_ui
-    from config import DEFAULT_PROJECT
-    assert cb_init_app("init")[0] == DEFAULT_PROJECT
-    _pretend_processed(book)
-    project = _open(str(book))[0]
-    cb_toggle_blank(1, {"selected_page_index": 1}, project)     # no Save
-    cb_remember_ui({"selected_page_index": 2})
-    again, ui, status, *_ = cb_init_app("init")
-    assert again["pages"][1]["is_blank"] is True
-    assert again["pages"][2]["transforms"]["crop"]["params"] == {"a": 2}
-    assert ui["selected_page_index"] == 2 and status is no_update
-
-
-def test_book_being_processed_is_joined_not_restarted(book, monkeypatch):
-    import runtime
-    from callbacks.project_callbacks import cb_init_app
-    started = []
-    monkeypatch.setattr(runtime, "submit_pipeline",
-                        lambda *a, **k: started.append(1))
-    monkeypatch.setattr(runtime, "running_book", lambda: str(book))
-    project, *_, status, _, _ = _open(str(book))
-    assert not started and status is not no_update
-    assert cb_init_app("init")[2] is not no_update
-
-    monkeypatch.setattr(runtime, "running_book", lambda: str(book / "other"))
-    assert "Still processing other" in _open(str(book))[-1]
 
 
 def _slow_worker(args):

@@ -35,7 +35,7 @@ def picture(project: dict, page: dict, view: str, region: list[int] | None,
             size: int) -> tuple[bytes, str]:
     """(JPEG, what it shows). *region* is [left, top, right, bottom]; the
     picture's longest side is at most *size* pixels."""
-    image, shows = _page_image(project, page, view)
+    image, shows = page_image(project, page, view)
     w, h = image.size
     left, top, right, bottom = region or (0, 0, w, h)
     left, top = max(0, left), max(0, top)
@@ -78,7 +78,7 @@ def line_picture(project: dict, page: dict, box) -> bytes:
     is around it. *box* is where the text recognition found the line. It can
     end too early where that could not read a word, so the picture goes on as
     far as the print does."""
-    image = _page_image(project, page, FINISHED)[0].convert("L")
+    image = page_image(project, page, FINISHED)[0].convert("L")
     left, top, right, bottom = (round(v) for v in box)
     high = max(1, bottom - top)
     ink = np.flatnonzero((np.array(image)[max(0, top):bottom] < 128).any(axis=0))
@@ -124,7 +124,7 @@ def _small(project: dict, page: dict, view: str,
     if view == FINISHED and page.get("is_blank"):   # white, as it comes out
         return Image.new("RGB", (room[1] * 2 // 3, room[1]), (255, 255, 255))
     try:
-        full = _page_image(project, page, view)[0]
+        full = page_image(project, page, view)[0]
     except NoPicture:
         return None
     image = full.convert("RGB")
@@ -134,7 +134,7 @@ def _small(project: dict, page: dict, view: str,
     return image
 
 
-def _page_image(project: dict, page: dict, view: str) -> tuple[Image.Image, str]:
+def page_image(project: dict, page: dict, view: str) -> tuple[Image.Image, str]:
     input_dir, filename = Path(project["input_dir"]), page["filename"]
     configs = [c["stage"] for c in project["stage_configs"]
                if c.get("enabled", True) and c["stage"] != "ocr"]

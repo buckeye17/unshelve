@@ -421,48 +421,39 @@ def _elsewhere(folder) -> None:
                    check=True)
 
 
-def test_the_app_shows_what_others_change(book, monkeypatch):
-    import runtime
-    from callbacks.watch_callbacks import cb_show_outside_changes, cb_watch
-    monkeypatch.setattr(runtime, "_open_book", {"input_dir": None, "ui": None})
-    with pytest.raises(PreventUpdate):      # no book open
-        cb_watch(1, None, {}, "")
+def test_the_app_shows_what_others_change(book, monkeypatch, tmp_path):
+    from agent import shelf
+    from callbacks import shell
+    monkeypatch.setenv("UNSHELVE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(shell, "started_with", None)
     folder = books.open_book(book)["input_dir"]
-    runtime.remember_open_book(folder)
-    shown, _ = cb_watch(1, None, {}, "")
+    address = f"/book/{shelf.open_by_hand(folder)}"
+    *_, seen = shell.cb_screen(address, None, None, "finished")
     with pytest.raises(PreventUpdate):
-        cb_show_outside_changes(shown)
-    books.set_blank(folder, ["s2.png"], True)       # by the app itself
-    with pytest.raises(PreventUpdate):
-        cb_watch(2, shown, {}, "")
-
+        shell.cb_watch(1, address, seen, [])
     _elsewhere(book)
-    with pytest.raises(PreventUpdate):      # a run reports for itself
-        cb_watch(3, shown, {"running": True}, "")
-    with lock.book_lock(folder, "changing a page"), \
-            pytest.raises(PreventUpdate):
-        cb_watch(3, shown, {}, "")
-    books.set_blank(folder, ["s2.png"], False)      # must not hide it
-    news, _ = cb_watch(4, shown, {}, "")
-    project, toast = cb_show_outside_changes(news)
-    assert [p["is_blank"] for p in project["pages"]] == [True, False, False]
-    assert "outside the app" in toast[0].children
+    anew, _ = shell.cb_watch(2, address, seen, [])
+    assert anew is not no_update
+    screen, _, seen = shell.cb_screen(address, anew, None, "finished")
+    assert "Marked as a blank page" in str(screen)
     with pytest.raises(PreventUpdate):
-        cb_watch(5, news, {}, "")
-    # After a refresh the page is up to date already
-    again, _ = cb_watch(6, None, {}, "")
-    assert cb_show_outside_changes(again)[1] is no_update
+        shell.cb_watch(3, address, seen, [])
+    # A page may be under repair, and a question being answered
+    *_, seen = shell.cb_screen(f"{address}/page/1", None, None, "finished")
+    assert seen is None
 
 
 def test_the_app_says_when_its_code_is_old(monkeypatch):
-    from callbacks import watch_callbacks
+    from callbacks import shell
     from version import source_stamp
-    monkeypatch.setattr(watch_callbacks, "started_with", source_stamp())
+    monkeypatch.setattr(shell, "started_with", source_stamp())
     with pytest.raises(PreventUpdate):
-        watch_callbacks.cb_watch(1, None, {"running": True}, "")
-    monkeypatch.setattr(watch_callbacks, "started_with", 1)
-    news, notice = watch_callbacks.cb_watch(1, None, {"running": True}, "")
-    assert news is no_update and "Restart" in notice
+        shell.cb_watch(1, "/", None, [])
+    monkeypatch.setattr(shell, "started_with", 1)
+    anew, says = shell.cb_watch(1, "/", None, [])
+    assert anew is no_update and "Restart" in str(says)
+    with pytest.raises(PreventUpdate):      # it says so already
+        shell.cb_watch(2, "/", None, says)
 
 
 # ── What a killed process leaves behind ───────────────────────────────────────

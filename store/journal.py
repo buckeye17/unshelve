@@ -40,3 +40,22 @@ def entries(input_dir) -> list[dict]:
         except ValueError:
             continue
     return found
+
+
+def latest(input_dir, count: int) -> list[dict]:
+    """The last entries, oldest first. Quick, however long the journal is."""
+    try:
+        with open(Path(input_dir) / JOURNAL_FILE_NAME, "rb") as fh:
+            fh.seek(0, 2)
+            start = max(0, fh.tell() - 4096 * count)
+            fh.seek(start)
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except FileNotFoundError:
+        return []
+    found = []
+    for line in lines[1:] if start else lines:
+        try:
+            found.append(json.loads(line))
+        except ValueError:
+            continue
+    return found[-count:]

@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 from typing import Literal, NamedTuple
 
+from agent import preferences
 from agent.pictures import NoPicture
 from pipeline.edits import EditRefused
 from store.book import (BookError, find_page, find_stage, kept_pages,
@@ -285,6 +286,8 @@ def export(book: str, format: Literal["pdf", "epub", "text"], *,
     if unknown:
         raise Refused(f"Unknown settings: {', '.join(sorted(unknown))}. "
                       f"For {format} there are: {', '.join(known)}.")
+    # What the user has set for all files of this kind, unless told otherwise
+    settings = {**preferences.files(format), **(settings or {})}
     chosen = with_defaults(folder, format, settings)
     target = Path(chosen["output_path"]) if "output_path" in chosen else \
         Path(chosen["output_dir"]) / f"{folder.name}.txt"

@@ -623,20 +623,3 @@ def test_the_command_line_takes_chapters_and_regions(novel, capsys):
     assert cli.main(["set-pictures", str(novel), "5", "--regions", "--why",
                      "none there"]) == 0
     assert books.read_book(novel)["pages"][4]["pictures"]["boxes"] == []
-
-
-def test_the_export_panel_shows_and_keeps_the_details(novel, monkeypatch):
-    from callbacks import export_callbacks
-    commands.set_details(str(novel), title="T", author="A", why="x")
-    project = books.open_book(novel)
-    assert export_callbacks.cb_show_book_details(True, project) == (
-        "T", "A", "en", "")
-    started = []
-    monkeypatch.setattr(export_callbacks, "_start",
-                        lambda *a: started.append(a) or {})
-    export_callbacks.cb_start_export_epub(1, project, None, "New", "", "fr",
-                                          "", "Pictures")
-    details = books.read_book(novel)["export_settings"]["epub"]
-    assert (details["title"], details["author"], details["language"]) == (
-        "New", "", "fr")
-    assert started[0][2]["embed_images"] == "Pictures"

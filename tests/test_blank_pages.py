@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import cv2
-import pytest
 
 from pipeline.book.blank_pages import (
-    central_sharp_fraction, detect_blank, blank_entries,
-    _SHARP_CONTENT, SHARP_BLANK,
+    central_sharp_fraction, detect_blank, _SHARP_CONTENT, SHARP_BLANK,
 )
 
 
@@ -162,23 +160,17 @@ def test_blank_canvas_is_pure_white_at_book_size():
     assert canvas.min() == 255
 
 
-def test_editor_portrays_accepted_blank_as_export_white(tmp_path):
-    """Every processed-style editor view of an accepted blank is the same
-    white canvas the page exports as (raw view keeps the scan)."""
-    from callbacks.editor_callbacks import _get_image_src
-    import base64, io
-    from PIL import Image
+def test_the_app_shows_a_blank_page_as_it_comes_out(tmp_path):
+    """White, and as large as the others. The scan stays to be seen."""
+    import page_images
 
     pages = [_page(0, scale=(200, 300)), _page(1, is_blank=True)]
     project = {"input_dir": str(tmp_path), "pages": pages,
                "stage_configs": []}
-    for mode in ("processed", "diff", "stage:crop"):
-        src = _get_image_src(project, pages[1], mode)
-        assert src and src.startswith("data:image/")
-        data = base64.b64decode(src.split(",", 1)[1])
-        img = np.asarray(Image.open(io.BytesIO(data)).convert("RGB"))
+    for view in (page_images.FINISHED, page_images.SMALL):
+        img = np.asarray(page_images.page_picture(project, pages[1], view))
         assert img.shape == (300, 200, 3)
-        assert img.min() >= 250    # JPEG-encoded pure white
+        assert img.min() == 255
 
 
 def test_crop_blank_guard_on_show_through(tmp_path):

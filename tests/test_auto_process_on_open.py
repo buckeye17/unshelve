@@ -1,5 +1,4 @@
-"""Opening a directory auto-processes all images with default settings and
-regenerates thumbnails from the processed result."""
+"""Processing a new folder with the default settings, thumbnails included."""
 from __future__ import annotations
 import time
 from pathlib import Path
@@ -48,26 +47,16 @@ def no_run_left():
         runtime._pipeline_state.update(runtime._fresh_state())
 
 
-def test_open_directory_auto_processes_and_updates_thumbnails(
+def test_a_new_folder_is_processed_with_its_thumbnails(
         scan_dir, no_run_left):
-    from callbacks.project_callbacks import cb_load_project, _thumb_done
+    import runtime
     from runtime import get_pipeline_queue
+    from store.book import open_book, unprocessed_pages
 
-    out = cb_load_project(1, None, str(scan_dir))
-    (project_dict, ui, dlg_style, notify,
-     loading, poll_disabled, pipe_status, accordion_state, error) = out
-
-    # Pipeline was auto-submitted for both pages
-    assert isinstance(pipe_status, dict), "pipeline was not auto-submitted on open"
-    assert pipe_status["running"] is True
-    assert pipe_status["progress"]["total"] == 2
-
-    # Raw thumbnails are generated first by the background thumb worker
-    assert _thumb_done.wait(timeout=30)
+    open_book(scan_dir)
+    runtime.submit_pipeline(scan_dir, only_new=True)
+    assert runtime.same_folder(runtime.running_book(), scan_dir)
     cache_dir = scan_dir / ".unshelve"
-    raw_thumb_mtimes = {p.name: p.stat().st_mtime_ns
-                        for p in cache_dir.glob("*_thumb.jpg")}
-    assert len(raw_thumb_mtimes) == 2
 
     # Pipeline completes all pages without stage errors
     msgs = _drain_queue_until_done(get_pipeline_queue())
@@ -83,17 +72,11 @@ def test_open_directory_auto_processes_and_updates_thumbnails(
         assert not errors, f"stage errors on page {m['page_index']}: {errors}"
         assert m["transforms"], "no stages were applied"
 
-    # Processed outputs exist and thumbnails were regenerated from them
+    # Processed outputs exist, with thumbnails
     for i in range(2):
-        proc = cache_dir / f"scan_{i:03d}_processed.png"
-        thumb = cache_dir / f"scan_{i:03d}_thumb.jpg"
-        assert proc.exists()
-        assert thumb.stat().st_mtime_ns > raw_thumb_mtimes[thumb.name], \
-            f"{thumb.name} still shows the raw image"
+        assert (cache_dir / f"scan_{i:03d}_processed.png").exists()
+        assert (cache_dir / f"scan_{i:03d}_thumb.jpg").exists()
 
-    # Re-opening the same directory must not resubmit the pipeline
-    from dash import no_update
-    import runtime
+    # Nothing is left to process when it is opened again
     runtime._pipeline_thread.join(20)
-    out2 = cb_load_project(1, None, str(scan_dir))
-    assert out2[6] is no_update
+    assert not unprocessed_pages(open_book(scan_dir))

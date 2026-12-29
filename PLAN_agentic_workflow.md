@@ -79,7 +79,7 @@ the output, as they do now.
 | `cli.py`, `unshelve.bat` | The command line: `unshelve status <book>`. `unshelve --help` lists the rest |
 | `mcp_server.py`, `.mcp.json` | The MCP server. It uses changed code from the next call on |
 | `store/journal.py` | Every change an agent makes and why, in `journal.unshelve.jsonl` next to the project file |
-| `callbacks/watch_callbacks.py` | The web app shows what others change in the open book, and says when it needs a restart to use new code |
+| `callbacks/shell.py` | The web app shows what others change in the open book, and says when it needs a restart to use new code |
 | `AGENTS.md` | Instructions for coding agents, with the checks before a commit to unshelve |
 
 **The test:** on 2026-12-27 a coding agent that knew only `AGENTS.md` and the guide took the first
@@ -103,7 +103,7 @@ Still open: print that lies wholly outside the crop isn't flagged.
 |---|---|
 | `store/issues.py` | Raises issues, carries out your answers, takes them back, and checks the corrections when text is read again |
 | `pipeline/book/corrections.py` | Lays the corrections over the recognised text, line by line. The recognised text itself is never changed |
-| `components/issues_panel.py`, `callbacks/issue_callbacks.py` | The Issues list next to the pipeline settings, and the panel over the page where you answer |
+| `store/questions.py`, `components/questions.py`, `callbacks/questions.py` | The questions in the web app: one at a time, alike ones together |
 | `agent/commands.py` | New tools: `correct_text`, `raise_issue`, `issues`, `close_issue`, and `read_text` with line numbers |
 
 How it works:
@@ -154,7 +154,7 @@ How it works:
   a link. The export names those pages, and settings that no longer fit their page.
 - **Tables and formulas** become images where the agent marks them with `set_pictures`. They are
   not told from text by themselves.
-- **Title, author, language and ISBN** are kept with the book. The web app shows them when you export.
+- **Title, author, language and ISBN** are kept with the book. The web app shows them with the book, where you can correct them.
 
 **The test:** four books from the library, with 1,192 scans.
 
@@ -487,11 +487,12 @@ about $3.40 per average book. The key is read from `UNSHELVE_GEMINI_API_KEY`.
 | `agent/book_queue.py` | The queue: the books with their options, how far each is, and what is next. A file in `.unshelve` in your home folder |
 | `agent/queue_worker.py` | The process that works on the books, one by one, and the part of the web app that starts it when it is needed |
 | `agent/work_copy.py` | Copies a book from a network drive to this computer, and the finished files back |
-| `components/queue_panel.py`, `callbacks/queue_callbacks.py` | The window "Queue" in the web app |
+| `components/books.py`, `callbacks/books.py` | The first screen of the web app, with all books |
 
 How it works:
 
-- **You see about what the books cost before you add them,** and nothing is spent until you press Start.
+- **You see about what the books cost before you add them,** and nothing is spent until you add one.
+  If you have stopped the work, books you add wait until you press Start.
   The forecast assumes that 6% of the pages are in Review. The sound estimate follows once a book is
   processed, and sets its limit.
 - **A book with questions is passed over.** Once you have answered the last one, it goes on by itself.
@@ -515,7 +516,7 @@ on a network drive, through the whole queue. One gets a question, the other two 
 meanwhile, and the first one after the answer. The model follows a script, so it costs nothing.
 
 Limits: the order of the books can't be changed, and a finished book is processed again only when you
-add it again.
+add it again, or press "Process it again" on its screen.
 
 ## How the built-in agent works
 
@@ -634,6 +635,7 @@ report, and set limits there.
 | 5 (built) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
 | 6 (built) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 (built) | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
+| 8 (built) | The web app made anew around the agent's work (PRD.MD, sections 7 and 8) | You answer all questions of a book without looking for them |
 
 With a coding agent instead of the built-in one: start it in this repository and give it the folder of
 a book.

@@ -9,7 +9,7 @@ a network drive. The first gets a question, which is answered once the others
 are finished. About a minute.
 
 --serve plays the worker for a web app that was started with the same
-UNSHELVE_HOME, to try the window of the queue by hand. It never touches the
+UNSHELVE_HOME, to try the web app by hand. It never touches the
 real queue: UNSHELVE_HOME has to be set.
 """
 from __future__ import annotations

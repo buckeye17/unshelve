@@ -1,6 +1,5 @@
 """The queue: books worked on one after the other (agent.book_queue,
-agent.queue_worker, agent.work_copy), and its window in the web app. The models
-only follow a script."""
+agent.queue_worker, agent.work_copy). The models only follow a script."""
 from __future__ import annotations
 
 import os
@@ -12,8 +11,6 @@ import time
 from pathlib import Path
 
 import pytest
-from dash import no_update
-from dash.exceptions import PreventUpdate
 
 import version
 from agent import book_queue as queue
@@ -546,105 +543,3 @@ def test_a_drive_of_this_computer_is_local():
     assert work_copy.is_local(Path.home())
     if os.name == "nt":
         assert not work_copy.is_local(r"\\server\share\books")
-
-
-# ── The window ────────────────────────────────────────────────────────────────
-
-@pytest.fixture
-def click(monkeypatch):
-    """Call a callback as if the button with this id had been clicked."""
-    from callbacks import queue_callbacks
-
-    class Context:
-        triggered_id = None
-
-    def do(callback, *args, **button):
-        Context.triggered_id = button
-        return callback(*args)
-    monkeypatch.setattr(queue_callbacks, "ctx", Context)
-    return do
-
-
-def _shown() -> str:
-    from callbacks.queue_callbacks import cb_render_queue
-    return " ".join(map(str, cb_render_queue(0, None, True, None)[:4]))
-
-
-def test_the_window_shows_the_queue_and_changes_it(read, click):
-    from callbacks import queue_callbacks as window
-    assert "No books yet" in _shown()
-    form = (["text"], False, OPUS, "")
-    assert "1 book, 3 scans: about $0.12" in window.cb_price(str(read), *form)
-    folders, error, touched = window.cb_add(1, str(read), *form, False)
-    assert folders == error == "" and touched
-    assert "in the queue already" in window.cb_add(
-        1, str(read), *form, False)[1]
-    assert "Waiting its turn" in _shown() and "Start works" in _shown()
-    click(window.cb_do, [1], type="queue-do", what="start", book=0)
-    assert queue.load()["on"]
-    queue.next_book()
-    assert "Working on My Book" in _shown() and "Queue ▸" in _shown()
-    click(window.cb_do, [1], type="queue-do", what="stop", book=0)
-    assert "Stopping" in _shown()
-    click(window.cb_do, [1], type="queue-do", what="remove", book=1)
-    assert queue.load()["books"] == []
-    with pytest.raises(PreventUpdate):      # drawn anew, not clicked
-        click(window.cb_do, [0, None], type="queue-do", what="remove", book=1)
-
-
-def test_nothing_is_drawn_without_a_change(read):
-    from callbacks.queue_callbacks import cb_render_queue
-    _add(read)
-    shown = cb_render_queue(0, None, True, None)[-1]
-    with pytest.raises(PreventUpdate):
-        cb_render_queue(1, None, True, shown)
-    closed = cb_render_queue(1, None, False, shown)
-    assert closed[1:4] == (no_update,) * 3
-    with pytest.raises(PreventUpdate):
-        cb_render_queue(2, None, False, closed[-1])
-
-
-def test_questions_are_counted_and_opened(two, click, monkeypatch):
-    from callbacks import queue_callbacks as window
-    commands.raise_issue(str(two[0]), "3", "page", saw="Dark", recommends="?")
-    _add(*two)
-    _work()
-    assert "1 question for you" in _shown() and "Queue (1)" in _shown()
-    project, ui, *_, opened, side = click(
-        window.cb_open_book, [1], type="queue-open", book=1)
-    assert project["input_dir"] == str(two[0]) and not opened
-    assert ui["selected_page_index"] == 2 and ui["issue"] == 1
-    assert side == "issues"
-    *_, opened, side = click(
-        window.cb_open_book, [1], type="queue-open", book=2)
-    assert side is no_update
-    issues.answer(two[0], 1, issues.FINE)
-    assert "All answered" in _shown() and "Queue (1)" not in _shown()
-
-
-def test_a_book_whose_folder_is_gone_says_so(read, click):
-    from callbacks import queue_callbacks as window
-    commands.raise_issue(str(read), "3", "page", saw="Dark", recommends="?")
-    _add(read)
-    _work()
-    queue.update(1, folder=str(read.parent / "gone"))
-    assert not queue.something_to_do()
-    assert "can't be reached" in _shown() and "Queue (1)" in _shown()
-    project, _, _, notice, *_ = click(
-        window.cb_open_book, [1], type="queue-open", book=1)
-    assert project is no_update and "not found" in str(notice)
-
-
-def test_the_limit_of_the_month_is_set_in_the_window(read):
-    from callbacks import queue_callbacks as window
-    window.cb_month_limit(20)
-    assert costs.month_limit() == 20
-    with pytest.raises(PreventUpdate):
-        window.cb_month_limit(20.0)
-    opened, folders, limit = window.cb_open_queue(
-        1, {"input_dir": str(read)}, None)
-    assert opened and folders == str(read) and limit == 20
-    window.cb_month_limit("")
-    assert costs.month_limit() is None
-    _add(read)
-    assert window.cb_open_queue(1, {"input_dir": str(read)}, None)[1] == ""

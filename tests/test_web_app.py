@@ -1,0 +1,540 @@
+"""The web app: every screen can be drawn, and what is pressed on it is done to
+the book on disk. No browser and no model takes part."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+from dash import no_update
+from dash.exceptions import PreventUpdate
+from PIL import Image
+
+import page_images
+import runtime
+from agent import book_queue as queue
+from agent import commands, costs, preferences, shelf
+from callbacks import acting, shell
+from callbacks import book as book_does
+from callbacks import books as books_do
+from callbacks import page as page_does
+from callbacks import questions as questions_do
+from callbacks import settings as settings_do
+from components import book as book_screen
+from components import questions as question_screen
+from store import book as books
+from store import changes, issues, journal, questions
+from tests.test_corrections import LINES
+from tests.test_issues import _again, book  # noqa: F401
+from tests.test_own_agent import OPUS, _measure
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSHELVE_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("UNSHELVE_BOOKS", str(tmp_path / "copies"))
+    monkeypatch.setattr(shell, "started_with", None)
+    _measure(flagged=0.1, clean=0.04, text=0.05, book=0.2)
+
+
+@pytest.fixture
+def number(book):  # noqa: F811
+    return shelf.open_by_hand(book)
+
+
+@pytest.fixture
+def press(monkeypatch):
+    """Call a callback as if the key with this id had been pressed."""
+    class Context:
+        triggered_id = None
+    for module in (acting, books_do, book_does, questions_do, page_does):
+        monkeypatch.setattr(module, "ctx", Context)
+
+    def do(callback, id_, *args):
+        Context.triggered_id = id_
+        return callback([1], *args)
+    return do
+
+
+def _screen(address: str, asked=None, view="finished") -> str:
+    shown = str(shell.cb_screen(address, None, asked, view)[0])
+    assert "could not be shown" not in shown, shown
+    return shown
+
+
+def _ids(component, wanted: str) -> list:
+    """The ids of this type in a component, in the order of the screen."""
+    if isinstance(component, (list, tuple)):
+        return [i for part in component for i in _ids(part, wanted)]
+    own = getattr(component, "id", None)
+    inside = getattr(component, "children", None)
+    return ([own] if isinstance(own, dict) and own["type"] == wanted else []) \
+        + (_ids(inside, wanted) if inside is not None else [])
+
+
+def _caps(component) -> list[str]:
+    """What the keyboard presses in a component."""
+    if isinstance(component, (list, tuple)):
+        return [cap for part in component for cap in _caps(part)]
+    own = getattr(component, "data-key", None)
+    if "own-answer" in (getattr(component, "className", None) or ""):
+        own = None
+    inside = getattr(component, "children", None)
+    return ([own] if own else []) + (_caps(inside) if inside is not None else [])
+
+
+def test_no_key_of_a_screen_is_there_twice(book, number, press):  # noqa: F811
+    path = str(book)
+    commands.raise_issue(path, "3", "page", saw="A finger", recommends="?")
+    commands.raise_issue(path, "4", "missing scan", saw="a", recommends="b")
+    _ask_about_lines(book, "12")
+    (book / "My Book.pdf").write_bytes(b"")
+    (book / "My Book.epub").write_bytes(b"")
+    asked = question_screen.progress(None, number)
+    screens = ["/", "/settings", f"/book/{number}", f"/book/{number}/page/3"]
+    for address in screens:
+        caps = _caps(shell.cb_screen(address, None, None, "finished")[0])
+        assert len(caps) == len(set(caps)), (address, caps)
+    while _open(book):      # every question once, and what comes after them
+        shown = shell.cb_screen(f"/book/{number}/questions", None, asked, "")[0]
+        caps = _caps(shown)
+        assert "Enter" in caps and len(caps) == len(set(caps)), caps
+        if question_screen.NOW in [i["choice"] for i in _ids(shown, "answer")]:
+            break
+        asked, *_ = _answer(press, number, question_screen.LATER, asked)
+    for issue in issues.unsettled(books.read_book(book)):
+        issues.close(book, issue["id"], "seen to")
+    _, sure, _ = press(book_does.cb_do, {"type": "book-do", "what": "ask-again"},
+                       f"/book/{number}")
+    caps = _caps(shell.cb_screen(f"/book/{number}", None, None, "")[0])
+    assert "Enter" in caps and not {*_caps(sure)} & {*caps}
+
+
+# ── Which books there are ─────────────────────────────────────────────────────
+
+def test_the_first_screen_has_every_book(book, press):  # noqa: F811
+    assert "Add books" in _screen("/")
+    with pytest.raises(PreventUpdate):      # put up, not pressed
+        books_do.cb_add(0, str(book), ["text"], False, "default", "", False)
+    address, problem = books_do.cb_open(1, f' "{book}" ') \
+        if press(lambda *_: None, "add-open") is None else None
+    assert problem is no_update and address == f"/book/{shelf.number(book)}"
+    assert "My Book" in str(books_do.cb_books(0, None, None)[:3])
+    shown = books_do.cb_books(0, None, None)[3]
+    with pytest.raises(PreventUpdate):      # nothing new
+        books_do.cb_books(1, None, shown)
+    press(books_do.cb_do, {"type": "list-do", "what": "put-away",
+                           "book": shelf.number(book)})
+    assert "My Book" not in str(books_do.cb_books(0, None, None)[:3])
+    assert (book / "project.unshelve.json").exists()
+
+
+def test_a_wrong_folder_is_explained(tmp_path, press):
+    press(lambda *_: None, "add-open")
+    address, problem = books_do.cb_open(1, str(tmp_path / "nope"))
+    assert address is no_update and "nope" in str(problem)
+    text, problem, _ = books_do.cb_add(1, "", ["text"], False, "default", "",
+                                       False)
+    assert text is no_update and "wrong" in str(problem)
+
+
+def test_adding_begins_the_work_unless_it_was_stopped(book, tmp_path, press):  # noqa: F811
+    import shutil
+    other = tmp_path / "Other"
+    shutil.copytree(book, other)
+    form = (["text"], False, OPUS, "", False)
+    press(lambda *_: None, "add-to-list")
+    assert books_do.cb_add(1, str(book), *form)[0] == ""
+    assert queue.load()["on"]
+    press(books_do.cb_do, {"type": "list-do", "what": "stop", "book": 0})
+    assert not queue.load()["on"]
+    books_do.cb_add(1, str(other), *form)
+    assert not queue.load()["on"]
+    shown = str(books_do.cb_books(0, None, None)[1])
+    assert "My Book" in shown and "Other" in shown
+    press(books_do.cb_do, {"type": "list-do", "what": "remove", "book": 2})
+    assert len(queue.load()["books"]) == 1
+
+
+def test_the_same_book_keeps_its_number(book, tmp_path):  # noqa: F811
+    first = shelf.number(book)
+    assert shelf.number(str(book) + "\\" if "\\" in str(book)
+                        else str(book) + "/") == first
+    assert shelf.number(tmp_path / "another") == first + 1
+    assert "Not here" in str(shell.cb_screen("/book/99", None, None, "")[0])
+    assert "Not here" in str(shell.cb_screen("/nonsense", None, None, "")[0])
+
+
+def test_facts_follow_the_book(book):  # noqa: F811
+    assert shelf.facts(book)[:4] == ("My Book", 5, [], 0)
+    commands.raise_issue(str(book), "3", "page", saw="Dark", recommends="?")
+    books.set_details(book, title="A Title")
+    facts = shelf.facts(book)
+    assert (facts.title, facts.asked, facts.answers) == ("A Title", [3], 1)
+    with pytest.raises(books.BookError):
+        shelf.facts(book / "gone")
+
+
+# ── Questions ─────────────────────────────────────────────────────────────────
+
+def _open(book):  # noqa: F811
+    return questions.open_questions(books.read_book(book))
+
+
+def _ask_about_lines(book, pages="1") -> None:  # noqa: F811
+    for page in pages:
+        commands.correct_text(str(book), page, "tbe", "the holy",
+                              why="Not clear", ask=True)
+
+
+def _answer(press, number, choice, asked=None, text="", ticks=None):
+    ids = [{"type": "tick", "of": str(of)} for of in ticks or {}]
+    return press(questions_do.cb_answer, {"type": "answer", "choice": choice},
+                 [text], list((ticks or {}).values()), ids,
+                 f"/book/{number}/questions", asked)
+
+
+def test_one_question_after_the_other(book, number, press):  # noqa: F811
+    commands.raise_issue(str(book), "3", "page", saw="A finger",
+                         recommends="Crop it")
+    _ask_about_lines(book)
+    address = f"/book/{number}/questions"
+    assert "A finger" in _screen(address)
+    asked, _, problem = _answer(press, number, question_screen.LATER)
+    assert problem is no_update
+    shown = _screen(address, asked)
+    assert "/line/" in shown and "Page 3, later" in shown
+    asked, *_ = _answer(press, number, issues.OWN, asked, "My own line")
+    assert books.read_book(book)["pages"][0]["corrections"][0]["text"] \
+        == "My own line"
+    assert [i["state"] for i in books.read_book(book)["issues"]] \
+        == ["open", "settled"]
+    # Taken back, it is asked again
+    asked, *_ = _answer(press, number, question_screen.BACK, asked)
+    assert len(_open(book)) == 2
+    assert not books.read_book(book)["pages"][0]["corrections"]
+
+
+def test_alike_issues_are_settled_together(book, number, press):  # noqa: F811
+    _ask_about_lines(book, "1234")
+    question, = _open(book)
+    assert question.kind == questions.SAME and len(question.issues) == 4
+    shown = shell.cb_screen(f"/book/{number}/questions", None, None, "")[0]
+    ids = [i["of"] for i in _ids(shown, "tick")]
+    assert len(ids) == 4
+    *_, problem = _answer(press, number, question.suggested,
+                          ticks=dict.fromkeys(ids, False))
+    assert "Nothing is ticked" in str(problem) and len(_open(book)) == 1
+    asked, *_ = _answer(press, number, question.suggested,
+                        ticks={of: of != ids[0] for of in ids})
+    assert [len(p["corrections"]) for p in books.read_book(book)["pages"]] \
+        == [0, 1, 1, 1, 0]
+    # What was not ticked is asked by itself
+    left, = question_screen.questions_of(books.read_book(book), number, asked)
+    assert left.kind == questions.LINE
+    asked, *_ = _answer(press, number, question_screen.BACK, asked)
+    assert not any(p["corrections"] for p in books.read_book(book)["pages"])
+
+
+def test_what_the_agent_did_not_finish_goes_back_to_it(book):  # noqa: F811
+    for page in "12":
+        commands.raise_issue(
+            str(book), page, "page", recommends="Look",
+            saw="unshelve's agent did not finish proofreading this page: "
+                "it reached the limit")
+    question, = _open(book)
+    assert question.kind == questions.UNFINISHED
+    done = questions.settle(book, question, question.suggested)
+    kept = books.read_book(book)["issues"]
+    assert [i["state"] for i in kept] == [issues.WITH_AGENT] * 2
+    assert kept[0]["note"] == "Finish proofreading."
+    questions.take_back(book, done)
+    assert len(_open(book)[0].issues) == 2
+
+
+def test_corrections_whose_line_is_gone_are_dropped_together(book):  # noqa: F811
+    for page in "12":
+        commands.correct_text(str(book), page, "tbe", "the", why="It is an h")
+        _again(book, f"s{2 * (int(page) - 1)}.png", LINES[1:])
+    question, = _open(book)
+    assert question.kind == questions.GONE and len(question.issues) == 2
+    questions.settle(book, question, question.suggested)
+    assert not issues.unsettled(books.read_book(book))
+
+
+def test_pages_in_review_are_asked_only_without_an_agent(book, number):  # noqa: F811
+    with books.change(book) as project:
+        project["pages"][1]["detected_blank"] = True
+        project["pages"][1]["blank_confidence"] = 0.9
+    assert _open(book) == []
+    question = next(q for q in questions.open_questions(
+        books.read_book(book), review=True) if q.kind == questions.BLANK)
+    assert "blank" in _screen(f"/book/{number}/questions")
+    done = questions.settle(book, question, question.suggested)
+    assert books.read_book(book)["pages"][1]["is_blank"]
+    questions.take_back(book, done)
+    assert not books.read_book(book)["pages"][1]["is_blank"]
+
+
+def test_a_missing_scan_is_added_and_processed(book, number, press,  # noqa: F811
+                                               monkeypatch):
+    started = []
+    monkeypatch.setattr(runtime, "submit_pipeline",
+                        lambda folder, only_new: started.append(only_new))
+    commands.raise_issue(str(book), "2", "missing scan", saw="a", recommends="b")
+    *_, problem = _answer(press, number, issues.FIXED)
+    assert "no new scan" in str(problem) and not started
+    assert books.read_book(book)["issues"][0]["state"] == issues.OPEN
+    Image.fromarray(np.zeros((60, 42, 3), np.uint8)).save(book / "s3.png")
+    _answer(press, number, issues.FIXED)
+    project = books.read_book(book)
+    assert project["pages"][2]["filename"] == "s3.png" and started == [True]
+    assert project["issues"][0]["state"] == issues.SETTLED
+
+
+# ── What the agent did ────────────────────────────────────────────────────────
+
+def test_every_change_is_shown_with_its_reason_and_taken_back(book, number,  # noqa: F811
+                                                              press):
+    path = str(book)
+    commands.correct_text(path, "1", "tbe", "the", why="It is an h")
+    commands.mark_blank(path, "2", why="Only show-through")
+    commands.set_lines(path, "3", "1", "heading", why="Large and centered")
+    commands.set_outline(path, ["3: One"], why="From the contents")
+    commands.set_pictures(path, "4", regions=[], why="Only text")
+    found = changes.found(book)
+    assert {c.why for c in found} == {
+        "It is an h", "Only show-through", "Large and centered",
+        "From the contents", "Only text"}
+    assert len({c.key for c in found}) == 5
+    shown = _screen(f"/book/{number}")
+    assert all(change.why in shown for change in found)
+    of_text = str(press(book_does.cb_changes,
+                        {"type": "changes-of", "sort": changes.TEXT},
+                        [{"type": "changes-of", "sort": changes.TEXT}],
+                        {"sort": None, "most": 50}, f"/book/{number}")[0])
+    assert "It is an h" in of_text and "Only text" not in of_text
+    for change in found:
+        press(book_does.cb_take_back, {"type": "take-back", "key": change.key},
+              f"/book/{number}")
+    assert changes.found(book) == []
+    with pytest.raises(books.BookError):
+        changes.take_back(book, found[-1].key if found[-1].sort == changes.TEXT
+                          else next(c.key for c in found
+                                    if c.sort == changes.TEXT))
+
+
+def test_details_are_kept(book, number, press):  # noqa: F811
+    names = [{"type": "detail", "name": n} for n in ("title", "author")]
+    press(lambda *_: None, "details-keep")
+    book_does.cb_keep_details(1, ["New", None], names, f"/book/{number}")
+    details = books.read_book(book)["export_settings"]["epub"]
+    assert (details["title"], details["author"]) == ("New", "")
+    assert "New" in _screen(f"/book/{number}")
+
+
+def test_files_are_made_with_the_users_settings(book, number, press,  # noqa: F811
+                                                monkeypatch):
+    monkeypatch.setattr(runtime, "submit_export",
+                        lambda fn, folder=None: fn())
+    preferences.set_books({"export": ["text"], "proofread": False,
+                           "mix": "default", "limit": None})
+    preferences.set_file("text", "format", "Markdown")
+    monkeypatch.setattr(runtime, "poll_export", lambda: {})
+    press(book_does.cb_do, {"type": "book-do", "what": "files"},
+          f"/book/{number}")
+    assert (book / "My Book.md").exists() or (book / "My Book.txt").exists()
+
+
+def test_making_a_book_again_costs_money_and_is_asked(book, press):  # noqa: F811
+    queue.add([book], {**preferences.books(), "export": ["text"],
+                       "proofread": False, "mix": OPUS, "replace": False})
+    number = shelf.number(book)
+    anew, sure, _ = press(book_does.cb_do,
+                          {"type": "book-do", "what": "ask-again"},
+                          f"/book/{number}")
+    assert anew is no_update and "again" in str(_ids(sure, "book-do"))
+
+
+# ── One page ──────────────────────────────────────────────────────────────────
+
+def _do(press, number, what, page=1, drawn=None, angles=()):
+    return press(page_does.cb_do, {"type": "page-do", "what": what}, drawn,
+                 list(angles), f"/book/{number}/page/{page}")
+
+
+def test_repairing_a_page(book, number, press, monkeypatch):  # noqa: F811
+    done = []
+    for name in ("change_tool", "set_values", "reset_page"):
+        monkeypatch.setattr(page_does.edits, name,
+                            lambda *args, name=name: done.append((name, *args[2:])))
+    _do(press, number, "blank")
+    assert books.read_book(book)["pages"][0]["is_blank"]
+    _do(press, number, "blank")
+    _do(press, number, "leave-out")
+    assert books.read_book(book)["pages"][0]["left_out"]
+    assert "Take it back in" in _screen(f"/book/{number}/page/1")
+    _do(press, number, "leave-out")
+    now = books.read_book(book)["pages"][0]
+    assert not now["is_blank"] and not now["left_out"]
+    _do(press, number, "use-crop", drawn=[1, 2, 30, 40])
+    _do(press, number, "use-angle", angles=[1.5])
+    _do(press, number, "undo")
+    assert done == [
+        ("change_tool", "crop", "manual_crop", {"crop_box": [1, 2, 30, 40]}),
+        ("set_values", "deskew", {"skew_angle_degrees": 1.5}), ("reset_page",)]
+    *_, problem = _do(press, number, "use-angle", angles=[""])
+    assert "how many degrees" in str(problem)
+
+
+def test_a_page_with_a_drawn_crop(tmp_path, press):
+    """Through the pipeline: exactly what was drawn is kept."""
+    folder = tmp_path / "Stripes"
+    folder.mkdir()
+    page = np.full((400, 300, 3), 235, np.uint8)
+    page[100:300:20, 50:250] = 30
+    Image.fromarray(page).save(folder / "a.png")
+    project = books.open_book(folder)
+    from pipeline.runner import process_page
+    process_page(page, project["stage_configs"], file_path=str(folder / "a.png"),
+                 cache_dir=folder / ".unshelve", filename="a.png")
+    books.open_book(folder)
+    number = shelf.open_by_hand(folder)
+    _, board, _, box, _ = _do(press, number, "crop")
+    assert "cropping" in str(board) and len(box) == 4
+    assert _do(press, number, "use-crop", drawn=[40, 90, 260, 310])[4] \
+        is no_update
+    crop = books.read_book(folder)["pages"][0]["transforms"]["crop"]
+    assert crop["tool"] == "manual_crop"
+    assert crop["params"]["crop_box"] == [40, 90, 260, 310]
+    assert "Cropped by hand" in _screen(f"/book/{number}/page/1")
+
+
+def test_a_note_goes_to_the_agent(book, number, press):  # noqa: F811
+    press(lambda *_: None, "send-note")
+    page_does.cb_send_note(1, " Keep the margin ", f"/book/{number}/page/2")
+    issue, = books.read_book(book)["issues"]
+    assert (issue["state"], issue["note"]) == (issues.WITH_AGENT,
+                                               "Keep the margin")
+    assert "Keep the margin" in _screen(f"/book/{number}/page/2")
+    _, problem = page_does.cb_send_note(1, " ", f"/book/{number}/page/2")
+    assert "wrong" in str(problem)
+
+
+def test_the_text_of_a_page_marks_what_was_corrected(book, number):  # noqa: F811
+    commands.correct_text(str(book), "1", "tbe", "the", why="It is an h")
+    assert "Mark(children='the'" in _screen(f"/book/{number}/page/1", view="text")
+    assert "Not here" in str(shell.cb_screen(
+        f"/book/{number}/page/77", None, None, "text")[0])
+
+
+# ── Pictures ──────────────────────────────────────────────────────────────────
+
+def test_pictures_have_addresses_of_their_own(book, number):  # noqa: F811
+    from flask import Flask
+    server = Flask("test")
+    page_images.register(server)
+    ask = server.test_client().get
+    project = books.read_book(book)
+    page = project["pages"][0]
+    before = page_images.address(number, project, page, 1, "finished")
+    answer = ask(before)
+    assert answer.mimetype == "image/jpeg" and "max-age" in \
+        answer.headers["Cache-Control"]
+    _ask_about_lines(book)
+    issue, = books.read_book(book)["issues"]
+    assert ask(page_images.line_address(number, issue, project, page)
+               ).status_code == 200
+    for wrong in (f"/picture/{number}/99/finished", f"/picture/{number}/0/scan",
+                  "/picture/99/1/scan", f"/picture/{number}/1/nonsense",
+                  f"/picture/{number}/line/99"):
+        assert ask(wrong).status_code == 404, wrong
+    # The browser keeps a picture only for as long as it is the same
+    books.set_blank(book, ["s0.png"], True)
+    project = books.read_book(book)
+    assert page_images.address(number, project, project["pages"][0], 1,
+                               "finished") != before
+
+
+# ── Settings ──────────────────────────────────────────────────────────────────
+
+def test_settings_are_kept_as_they_are_changed(monkeypatch):
+    assert "Quality" in _screen("/settings")
+
+    class Context:
+        triggered_id = {"type": "file-value", "kind": "pdf", "name": "page_size"}
+        triggered = [{"value": "Custom"}]
+    monkeypatch.setattr(settings_do, "ctx", Context)
+    _, hidden = settings_do.cb_file([], [])
+    assert hidden is False
+    assert preferences.files("pdf")["page_size"] == "Custom"
+    with pytest.raises(PreventUpdate):      # only shown, not changed
+        settings_do.cb_file([], [])
+    settings_do.cb_month_limit(20)
+    assert costs.month_limit() == 20
+    with pytest.raises(PreventUpdate):
+        settings_do.cb_month_limit(20.0)
+    settings_do.cb_month_limit("")
+    assert costs.month_limit() is None
+
+
+def test_an_empty_setting_is_the_usual_one():
+    preferences.set_file("pdf", "jpeg_quality", 60)
+    assert preferences.files("pdf")["jpeg_quality"] == 60
+    preferences.set_file("pdf", "jpeg_quality", "")
+    assert preferences.files("pdf")["jpeg_quality"] == 85
+    with pytest.raises(ValueError):
+        preferences.set_file("pdf", "nonsense", 1)
+
+
+# ── The rest ──────────────────────────────────────────────────────────────────
+
+def test_the_last_lines_of_a_long_journal(tmp_path):
+    for n in range(300):
+        journal.record(tmp_path, f"entry {n} " + "x" * 200)
+    assert [e["did"].split(" x")[0] for e in journal.latest(tmp_path, 3)] \
+        == ["entry 297", "entry 298", "entry 299"]
+    assert journal.latest(tmp_path / "nope", 3) == []
+
+
+def test_the_app_starts_and_names_its_parts():
+    import app
+    ask = app.server.test_client().get
+    assert ask("/").status_code == 200
+    assert b"mantine-color-scheme-value" in ask("/").data
+    for name in ("keyboard.js", "crop.js", "app.css"):
+        assert name.encode() in ask("/").data
+    assert ask("/_dash-dependencies").status_code == 200
+
+
+def _in_the_browser(value):
+    """Numbers come back from it as it can hold them."""
+    return json.loads(json.dumps(value), parse_int=lambda n: int(float(n)))
+
+
+def test_a_screen_is_drawn_anew_only_after_a_change(book, number):  # noqa: F811
+    def drawn(address):
+        return _in_the_browser(
+            shell.cb_screen(address, None, None, "finished")[2])
+    at = f"/book/{number}"
+    for address in ("/", "/settings", at, f"{at}/page/2", f"{at}/questions"):
+        with pytest.raises(PreventUpdate):
+            shell.cb_watch(1, address, drawn(address), [])
+    seen = drawn(at)
+    commands.mark_blank(str(book), "2", why="Nothing on it")
+    assert shell.cb_watch(1, at, seen, [])[0] is not no_update
+
+
+def test_the_first_screen_is_drawn_anew_only_after_a_change(book):  # noqa: F811
+    queue.add([book], {**preferences.books(), "limit": 1.0})
+    *parts, shown = books_do.cb_books(1, None, None)
+    assert no_update not in parts
+    with pytest.raises(PreventUpdate):
+        books_do.cb_books(2, None, _in_the_browser(shown))
+
+
+def test_showing_a_book_starts_no_process(book, number, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(runtime, "poll_pipeline",
+                        lambda **_: pytest.fail("asked for a run"))
+    monkeypatch.setattr(runtime, "run_layout", lambda: {"input_dir": None})
+    assert book_screen.make(number)

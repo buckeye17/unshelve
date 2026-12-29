@@ -1,111 +1,7 @@
-"""The pipeline progress modal opens with a progress bar while a batch run is
-active and closes itself when the run finishes."""
+"""How far a run is, as runtime counts it for whoever asks."""
 from __future__ import annotations
 
 import pytest
-
-
-def _ids(component) -> set[str]:
-    """Collect all component ids in a Dash component tree."""
-    found = set()
-    stack = [component]
-    while stack:
-        node = stack.pop()
-        comp_id = getattr(node, "id", None)
-        if isinstance(comp_id, str):
-            found.add(comp_id)
-        children = getattr(node, "children", None)
-        if children is None:
-            continue
-        if isinstance(children, (list, tuple)):
-            stack.extend(children)
-        else:
-            stack.append(children)
-    return found
-
-
-def test_modal_contains_expected_ids():
-    from components.progress_modal import build_progress_modal
-    modal = build_progress_modal()
-    assert modal.id == "pipeline-progress-modal"
-    assert not modal.opened
-    ids = _ids(modal)
-    assert {"pipeline-progress-bars", "pipeline-progress-label",
-            "pipeline-progress-errors"} <= ids
-
-
-def test_modal_closed_when_idle():
-    from callbacks.poll_callbacks import cb_render_progress_modal
-    opened, bars, label, errors, *_ = cb_render_progress_modal(
-        {"running": False, "progress": {"done": 0, "total": 0}, "errors": []})
-    assert opened is False
-    assert bars == []
-
-    # None status (initial render) must not open the modal either
-    opened, *_ = cb_render_progress_modal(None)
-    assert opened is False
-
-
-def _bar_values(bars) -> list[float]:
-    """Progress value of each row (label div, progress div)."""
-    return [row.children[1].children.value for row in bars]
-
-
-def test_modal_shows_one_bar_per_stage_plus_verify():
-    from callbacks.poll_callbacks import cb_render_progress_modal
-    status = {
-        "running": True,
-        "scope": "full_pipeline_all_pages",
-        "stage": None,
-        "progress": {"done": 3, "total": 12},
-        "errors": [],
-        "stages": ["deskew", "crop", "margin"],
-        "stage_done": {"deskew": 6, "crop": 3},
-        "phase": "pages",
-    }
-    opened, bars, label, errors, *_ = cb_render_progress_modal(status)
-    assert opened is True
-    assert len(bars) == 6   # three stages + margins + blank pass + page numbers
-    assert _bar_values(bars) == [pytest.approx(50.0), pytest.approx(25.0),
-                                 0, 0, 0, 0]
-    assert "3 / 12" in label
-    assert errors == ""
-
-
-def test_modal_verifying_phase_fills_verify_bar():
-    from callbacks.poll_callbacks import cb_render_progress_modal
-    status = {
-        "running": True,
-        "scope": "full_pipeline_all_pages",
-        "progress": {"done": 12, "total": 12},
-        "errors": [],
-        "stages": ["crop"],
-        "stage_done": {"crop": 12},
-        "phase": "verifying",
-        "verify_done": 5,
-        "verify_total": 20,
-    }
-    opened, bars, label, errors, *_ = cb_render_progress_modal(status)
-    assert opened is True
-    assert _bar_values(bars)[-1] == pytest.approx(25.0)
-    assert "Verifying page numbers: 5 / 20" in label
-
-
-def test_modal_handles_zero_total_and_errors():
-    from callbacks.poll_callbacks import cb_render_progress_modal
-    status = {
-        "running": True,
-        "scope": "full_pipeline_all_pages",
-        "stage": None,
-        "progress": {"done": 0, "total": 0},
-        "errors": ["Page 2: boom"],
-        "stages": ["crop"],
-        "stage_done": {},
-    }
-    opened, bars, label, errors, *_ = cb_render_progress_modal(status)
-    assert opened is True
-    assert _bar_values(bars) == [0, 0, 0, 0]   # no division by zero
-    assert "1 page(s) failed" in errors
 
 
 # ── Server-side progress counting (runtime.poll_pipeline) ─────────────────────
@@ -164,32 +60,16 @@ def test_poll_pipeline_reports_absolute_progress(fake_queue):
 
 
 def test_lost_response_loses_no_page(fake_queue):
-    """The client only ever says it applied what a response that arrived told
-    it, so the pages of a lost one come again."""
-    from callbacks.poll_callbacks import cb_poll_pipeline
-
-    status = {"running": True}
+    """Who asks says how much has arrived, so the pages of a lost response
+    come again."""
+    import runtime
     fake_queue.put({"type": "page_done", "page_index": 0,
                     "transforms": {"crop": {"tool": "a"}}})
-    cb_poll_pipeline(1, status)                 # never reaches the browser
+    runtime.poll_pipeline(seen=0)               # never arrives
     fake_queue.put({"type": "page_done", "page_index": 1, "transforms": {}})
-    project, new_status, _ = cb_poll_pipeline(2, status)
-    patched = [op["location"][1] for op in project.to_plotly_json()["operations"]]
-    assert patched == [0, 1]
-    seen = [op["params"]["value"]
-            for op in new_status.to_plotly_json()["operations"]
-            if op["location"] == ["results_seen"]]
-    assert seen == [2]
-
-
-def test_time_left_and_stop_button():
-    from callbacks.poll_callbacks import cb_render_progress_modal
-    status = {"running": True, "progress": {"done": 3, "total": 12},
-              "seconds_left": 200}
-    _, _, label, _, button, disabled = cb_render_progress_modal(status)
-    assert "about 3 minutes left" in label and (button, disabled) == ("Stop", False)
-    *_, button, disabled = cb_render_progress_modal({**status, "cancelling": True})
-    assert (button, disabled) == ("Stopping…", True)
+    snapshot, results, *_ = runtime.poll_pipeline(seen=0)
+    assert [result["page_index"] for result in results] == [0, 1]
+    assert snapshot["results_seen"] == 2
 
 
 def test_poll_pipeline_counts_errors_and_stays_running_for_verify(fake_queue):

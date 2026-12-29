@@ -42,7 +42,7 @@ CACHE_DIR_NAME = ".unshelve"
 PROJECT_FILE_NAME = "project.unshelve.json"
 
 # ── Server ────────────────────────────────────────────────────────────────────
-APP_TITLE = "Unshelve"
+APP_TITLE = "unshelve"
 PORT = int(os.environ.get("PORT", 8050))
 # Dash's developer tools draw over the buttons at the bottom of the page, so
 # they are off unless asked for.
@@ -94,12 +94,10 @@ THUMBNAIL_QUALITY = 70
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tiff", ".tif", ".bmp", ".webp", ".heic", ".heif"}
 
 # ── Polling ───────────────────────────────────────────────────────────────────
-PIPELINE_POLL_MS = 500
-EXPORT_POLL_MS = 500
-# Looking for changes to the open book by an agent or the command line
+# How often the web app looks for what has changed
 WATCH_MS = 3000
 
-# ── Default state dicts (used in app.py) ─────────────────────────────────────
+# ── What a new project starts from ────────────────────────────────────────────
 DEFAULT_PROJECT = {
     "version": "1",
     "input_dir": None,
@@ -121,18 +119,3 @@ DEFAULT_PROJECT = {
         },
     },
 }
-
-DEFAULT_UI = {"selected_page_index": 0, "view_mode": "processed", "editor_zoom": "fit",
-              "issue": None}
-
-DEFAULT_STEP_THROUGH = {"active": False, "completed_stage_index": -1}
-
-DEFAULT_PIPELINE_STATUS = {
-    "running": False, "scope": None, "stage": None,
-    "progress": {"done": 0, "total": 0}, "errors": [],
-}
-
-DEFAULT_EXPORT_STATUS = {"running": False, "format": None, "output_path": None, "error": None}
-
-# ── Theme colours (also defined as CSS variables in assets/app.css) ───────────
-ACCENT = "#a07850"

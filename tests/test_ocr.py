@@ -589,7 +589,7 @@ def test_new_image_drops_old_text(book, fake_engine):
     assert cache.load_ocr("p1.png")["full_text"] == "Text of reading 4"
 
 
-@pytest.mark.parametrize("how", ["process", "edit", "reset", "margins", "step"])
+@pytest.mark.parametrize("how", ["process", "edit", "reset", "margins"])
 def test_every_way_of_reprocessing_drops_old_text(book, how):
     from pipeline.book.margins import renormalize_page
     from pipeline.runner import (process_page, reapply_page_with_override,
@@ -613,16 +613,8 @@ def test_every_way_of_reprocessing_drops_old_text(book, how):
         reapply_page_with_override(d, name, configs, stored, "deskew", None)
     elif how == "reset":
         reset_page(d, name, configs)
-    elif how == "margins":
-        renormalize_page(str(d), name, [30, 30, 30, 30], configs)
     else:
-        from callbacks.pipeline_callbacks import cb_step_through_advance
-        enabled = [c for c in configs if c.get("enabled")]
-        state = {"active": False, "completed_stage_index": -1}
-        for _ in enabled:
-            assert cache.load_ocr(name) is not None   # image not replaced yet
-            state, _ = cb_step_through_advance(
-                1, state, book, {"selected_page_index": 0})
+        renormalize_page(str(d), name, [30, 30, 30, 30], configs)
     assert cache.load_ocr(name) is None
 
 
@@ -692,11 +684,9 @@ def test_batch_run_reads_text_last(book, fake_engine, monkeypatch):
     assert len(order) == 6 and len(fake_engine) == 3
 
 
-def test_progress_and_errors_reach_the_app(monkeypatch):
+def test_progress_and_errors_are_reported(monkeypatch):
     import queue
     import runtime
-    from callbacks.poll_callbacks import (cb_poll_pipeline,
-                                          cb_render_progress_modal)
     q = queue.Queue()
     monkeypatch.setattr(runtime, "_pipeline_queue", q)
     monkeypatch.setattr(runtime, "_pipeline_state", {
@@ -704,15 +694,10 @@ def test_progress_and_errors_reach_the_app(monkeypatch):
     q.put({"type": "text_progress", "done": 2, "total": 3})
     snapshot = runtime.poll_pipeline()[0]
     assert (snapshot["phase"], snapshot["text_done"]) == ("text", 2)
-    _, bars, label, *_ = cb_render_progress_modal(snapshot)
-    assert label == "Reading text: 2 / 3 pages"
-    assert len(bars) == 4
 
     q.put({"type": "text_error", "error": "Tesseract is not installed"})
     q.put({"type": "done"})
-    status = {"running": True}
-    _, _, toast = cb_poll_pipeline(1, status)
-    assert "Tesseract is not installed" in str(toast)
+    assert "Tesseract is not installed" in str(runtime.poll_pipeline())
 
 
 # ── Exports ───────────────────────────────────────────────────────────────────
@@ -884,27 +869,6 @@ def test_export_reads_pages_that_have_no_text(book, fake_engine, tmp_path):
     result = with_text(book, lambda: export_text(book, {}, tmp_path))
     assert result.warning is None and len(fake_engine) == 3
     assert "Text of reading 3" in result.path.read_text(encoding="utf-8")
-
-
-def test_export_window_shows_the_warning(monkeypatch):
-    import runtime
-    from callbacks.poll_callbacks import cb_poll_export
-    status = {"running": True, "format": "text"}
-
-    def poll(**result):
-        monkeypatch.setattr(runtime, "_export_result", {
-            "done": True, "output_path": None, "error": None,
-            "warning": None, "progress": None, **result})
-        return cb_poll_export(1, status)[2]
-
-    assert poll(done=False, progress="Reading text: 1 / 9 pages").children \
-        == "Reading text: 1 / 9 pages"
-    shown = poll(warning="No page has recognised text.")
-    assert "Nothing exported. No page" in shown.children
-    assert "warning" in shown.style["color"]
-    shown = poll(output_path="b.txt")
-    assert shown.children == "✓ Exported to b.txt"
-    assert "success" in shown.style["color"]
 
 
 # ── Live ──────────────────────────────────────────────────────────────────────

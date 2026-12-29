@@ -11,13 +11,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from dash import no_update
 from PIL import Image
 
 from store import book as books
 from store import lock
 from store.cache import ImageCache
-from store.project import Project
 
 ROOT = Path(__file__).parent.parent
 
@@ -37,43 +35,16 @@ def _file(folder) -> dict:
 
 # ── Decisions ─────────────────────────────────────────────────────────────────
 
-def test_every_decision_in_the_app_is_on_disk_at_once(folder, monkeypatch):
-    """What used to wait for Save: blanks, reviewed pages, stage switches."""
-    from callbacks import pipeline_callbacks
-    from callbacks.blank_callbacks import cb_accept_blanks, cb_toggle_blank
-    from callbacks.page_callbacks import cb_mark_reviewed
-    ImageCache(folder / ".unshelve").save_blank(
-        "s2.png", {"detected_blank": True, "confidence": 0.95})
-    project = books.open_book(folder)
-
-    cb_toggle_blank(1, {"selected_page_index": 0}, project)
-    assert [p["is_blank"] for p in _file(folder)["pages"]] == [True, False, False]
-    cb_accept_blanks(1, project)
-    assert [p["is_blank"] for p in _file(folder)["pages"]] == [True, False, True]
-
-    project["pages"][1]["page_number"] = {"status": "suspect"}
-    cb_mark_reviewed(1, {"selected_page_index": 1}, project)
-    assert _file(folder)["pages"][1]["reviewed"] == ["breaks page order"]
-
-    class Click:
-        triggered_id = {"index": 1}
-    monkeypatch.setattr(pipeline_callbacks, "ctx", Click)
-    pipeline_callbacks.cb_toggle_stage_enabled([1], project)
-    assert _file(folder)["stage_configs"][1]["stage"] == "deskew"
-    assert _file(folder)["stage_configs"][1]["enabled"] is False
-
-
-def test_a_decision_leaves_everyone_elses_alone(folder):
-    """The browser's copy is older than what an agent did since."""
-    from callbacks.blank_callbacks import cb_toggle_blank
+def test_every_decision_is_on_disk_at_once_and_alone(folder):
     in_browser = books.open_book(folder)
     books.set_reviewed(folder, "s2.png", ["check crop"])
     books.set_stage_enabled(folder, "deskew", False)
-    cb_toggle_blank(1, {"selected_page_index": 0}, in_browser)
-    now = books.open_book(folder)
-    assert now["pages"][0]["is_blank"] is True
+    books.set_blank(folder, ["s0.png"], True)
+    now = _file(folder)
+    assert [p["is_blank"] for p in now["pages"]] == [True, False, False]
     assert now["pages"][2]["reviewed"] == ["check crop"]
     assert books.find_stage(now, "deskew")["enabled"] is False
+    assert in_browser["pages"][0]["is_blank"] is False
 
 
 def test_settings_replace_tools_and_values(folder):
@@ -163,7 +134,6 @@ def test_another_process_keeps_the_book_to_itself(folder, other_process,
                                                   monkeypatch):
     import runtime
     monkeypatch.setattr(lock, "DEFAULT_WAIT", 0.2)
-    from callbacks.blank_callbacks import cb_toggle_blank
     with pytest.raises(lock.BookBusy, match="in use by the command line "
                                             r"\(processing the book, since "):
         lock.acquire(folder, "trying", wait=0)
@@ -171,8 +141,8 @@ def test_another_process_keeps_the_book_to_itself(folder, other_process,
     project = books.open_book(folder)           # looking is fine
     assert len(project["pages"]) == 3
     assert not (folder / "project.unshelve.json").exists()
-    patch, notice = cb_toggle_blank(1, {"selected_page_index": 0}, project)
-    assert patch is no_update and "the command line" in notice[0].children
+    with pytest.raises(lock.BookBusy, match="the command line"):
+        books.set_blank(folder, ["s0.png"], True)
     with pytest.raises(lock.BookBusy):
         runtime.submit_pipeline(folder)
 
