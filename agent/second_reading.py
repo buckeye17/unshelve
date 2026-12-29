@@ -1,11 +1,14 @@
-"""A second reading of the printed lines that the user would be asked about.
+"""A second reading of the printed lines that are hard to read.
 
-The proofreading may change a letter or two by itself and asks the user about
-the rest: Greek and Hebrew, which the text recognition can't read, lowered
-letters, lines read as a jumble. Before anybody is asked, the stronger model of
-the run reads such a line from the print, without being told what the first one
-made of it. Where both read the same, the line is corrected, and only the
-others are left to the user (store.issues.second_reading).
+The proofreading may change a letter or two by itself and raises the rest:
+Greek and Hebrew, which the text recognition can't read, lowered letters, lines
+read as a jumble. Before the user is asked, the stronger model of the run reads
+such a line from the print, without being told what the first one made of it,
+and its reading stands. The user is asked only where it can't make out the line
+or its answer doesn't fit it (store.issues.second_reading).
+
+Lines with Greek or Hebrew are read a second time also where the proofreading
+corrected them by itself: 7 of 24 of these were wrong.
 
 The lines of several pages go into one request, each as a picture of its own.
 """
@@ -16,6 +19,7 @@ from typing import NamedTuple
 
 from agent.chat import Part, Tokens
 from agent.costs import Price
+from agent.jobs import AGENT, agent_name
 from agent.pictures import NoPicture, line_picture
 from pipeline.book.notation import tidy
 from store.issues import (OPEN, UNREADABLE, UNSHELVE, line_of, text_of,
@@ -27,9 +31,11 @@ MOST_FOR_LINES = 0.10
 
 # Per line, as measured on 40 lines with Greek and Hebrew
 _TOKENS = Tokens(written=320, output=45)
-# Lines to ask about per page of a book, before it is proofread. The first
-# three books had 0.1, 0.5 and 1.6
-_LINES_PER_PAGE = 0.5
+# Lines to read per page of a book, before it is proofread. Two of the first
+# three books had 0.1 and 0.5, and one full of Greek had 3.5
+_LINES_PER_PAGE = 1.0
+_GREEK_OR_HEBREW = re.compile(
+    "[\u0370-\u03ff\u1f00-\u1fff\u0590-\u05ff\ufb1d-\ufb4f]")
 
 INSTRUCTIONS = f"""\
 You read printed lines from a scanned book. You get pictures, each of one \
@@ -52,14 +58,22 @@ picture and nothing else: its number, a colon, and the text."""
 class Line(NamedTuple):
     page: str           # file name
     at: int             # which printed line, from 0
-    issue: int
+    issue: int | None   # None: the agent has corrected it by itself
     box: tuple
-    read: str           # as the text recognition read it
+    read: str           # as the text recognition read it, or the correction
+
+    @property
+    def key(self) -> str:
+        """The name under which agent.book_run.Done keeps it, with *read*."""
+        return f"{self.page} {self.at}" if self.issue is None \
+            else str(self.issue)
 
 
-def waiting(project: dict, done) -> list[Line]:
-    """The lines that an agent asks the user about and that have not been read
-    a second time. *done*: agent.book_run.Done."""
+def waiting(project: dict, done, reader: str) -> list[Line]:
+    """The lines that an agent asks the user about, and those with Greek or
+    Hebrew that it has corrected, which have not been read a second time.
+    *done*: agent.book_run.Done. *reader*: the model that is to read them, which
+    does not check itself."""
     found, texts = [], {}
     for issue in unsettled(project):
         # What the user has decided before is asked by unshelve itself
@@ -74,11 +88,32 @@ def waiting(project: dict, done) -> list[Line]:
                                            texts[name].raw[at]):
             found.append(Line(name, at, issue["id"], texts[name].boxes[at],
                               texts[name].raw[at]))
+    asked = {(line.page, line.at) for line in found}
+    for page in project["pages"]:
+        name = page["filename"]
+        if not any(_is_to_check(c, reader) for c in page["corrections"]):
+            continue
+        if name not in texts:
+            texts[name] = text_of(project, name)
+        if texts[name] is None:
+            continue
+        for at, correction in sorted(texts[name].used.items()):
+            line = Line(name, at, None, texts[name].boxes[at],
+                        correction["text"])
+            if _is_to_check(correction, reader) and (name, at) not in asked \
+                    and not done.has(DONE, line.key, line.read):
+                found.append(line)
     return found
 
 
-# The name under which agent.book_run.Done keeps them
-DONE = "second"
+def _is_to_check(correction: dict, reader: str) -> bool:
+    return (not correction["by_user"] and correction.get("issue") is None
+            and correction["by"].startswith(AGENT)
+            and correction["by"] != agent_name(reader)
+            and bool(_GREEK_OR_HEBREW.search(correction["text"])))
+
+
+DONE = "second"     # the kind of work, for agent.book_run.Done
 
 
 def parts(project: dict, lines: list[Line]) -> list[Part]:

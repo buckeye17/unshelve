@@ -12,7 +12,9 @@ No book is exported while an issue is open (exporters.run).
 from __future__ import annotations
 
 from datetime import datetime
+from difflib import SequenceMatcher
 from pathlib import Path
+from typing import NamedTuple
 
 from config import CACHE_DIR_NAME, PROJECT_FILE_NAME
 from pipeline.book.corrections import PageText, find_line, page_text
@@ -205,13 +207,49 @@ def close(input_dir, number: int, how: str) -> dict:
     return issue
 
 
+class Reading(NamedTuple):
+    """What became of a printed line that a second model has read."""
+    says: str
+    same: bool          # as the first one
+    changed: bool       # the text of the page is another one now
+
+
+# How much a reading must have in common with what the text recognition or the
+# first model made of the line, and how much more than with the lines above and
+# below. The 282 readings of Greek, Hebrew and jumbled lines that differed from
+# the first model's had 0.43 or more in common, other lines mostly under 0.3.
+_ALIKE, _MORE_ALIKE = 0.4, 0.1
+
+
+def _is_of_line(reading: str, page: PageText, line: int,
+                first: str | None) -> bool:
+    """Whether it can be this line: not another one, or two in one."""
+    def alike(other: str) -> float:
+        return SequenceMatcher(None, reading.lower(), other.lower(),
+                               autojunk=False).ratio()
+    near = max((alike(page.raw[k]) for k in (line - 1, line + 1)
+                if 0 <= k < len(page.raw)), default=0.0)
+    return max(alike(page.raw[line]), alike(first or "")) \
+        >= max(_ALIKE, near + _MORE_ALIKE)
+
+
+def _not_usable(second: str, page: PageText, line: int,
+                first: str | None) -> str:
+    """Why the second reading can't stand, or nothing."""
+    if UNREADABLE in second or not second:
+        return "A second model could not make out all of this line either."
+    if not _is_of_line(second, page, line, first):
+        return (f"A second model read something else, which may not be this "
+                f"line: {second}")
+    return ""
+
+
 def second_reading(input_dir, number: int, line: int, second: str,
-                   ) -> str | None:
-    """Another model has read the printed *line* (counted from 0) that this
-    issue is about, without knowing what the issue recommends. Where it reads
-    the same, that settles the issue, as an agent's correction does. Otherwise
-    its reading becomes the recommendation. Returns what the line says now, or
-    None where the user is still asked."""
+                   ) -> Reading | None:
+    """A stronger model has read the printed *line* (counted from 0) that this
+    issue is about, without knowing what the issue recommends. Its reading
+    settles the issue, as an agent's correction does, whether or not the first
+    model read the same. None where the user is still asked."""
     with change(input_dir) as project:
         issue = find_issue(project, number)
         page = text_of(project, issue["page"])
@@ -220,29 +258,51 @@ def second_reading(input_dir, number: int, line: int, second: str,
         settled = page.used.get(line)
         if settled and settled["by_user"]:
             return None
-        first = issue["text"]
-        if first is not None and same_reading(first, second):
-            says = together(first, second)
-            _put(project, issue["page"], page, {
-                "read": page.raw[line], "text": says, "line": line,
-                "by": lock.holder_name, "by_user": False, "issue": number},
-                line)
-            _settle(issue, f"Two models read the same: {says}")
-            return says
-        if UNREADABLE in second or not second:
-            issue["saw"] += (" (A second model could not make out all of this "
-                             "line either.)")
-        elif same_reading(second, page.lines[line]):
-            issue["saw"] += (" (A second model read the line as it is "
-                             "already.)")
-        else:
-            instead = f", instead of the first model's: {first}" \
-                if first is not None else ""
-            issue["saw"] += (f" (A second model read this line without knowing "
-                             f"what the first made of it. Its reading is the "
-                             f"one recommended now{instead})")
-            issue["text"] = second
-    return None
+        first, before = issue["text"], page.lines[line]
+        same = first is not None and same_reading(first, second)
+        if not same:
+            if why := _not_usable(second, page, line, first):
+                issue["saw"] += f" ({why})"
+                return None
+            if same_reading(second, before):
+                if first is None:       # it may be about something else
+                    issue["saw"] += (" (A second model read the line as it "
+                                     "is already.)")
+                    return None
+                _settle(issue, f"Right as it is, as a stronger model read it. "
+                               f"The first model read: {first}")
+                return Reading(before, False, False)
+        says = together(first, second) if same else second
+        _put(project, issue["page"], page, {
+            "read": page.raw[line], "text": says, "line": line,
+            "by": lock.holder_name, "by_user": False, "issue": number}, line)
+        _settle(issue, f"Two models read the same: {says}" if same else
+                f"As a stronger model read it: {says}" + (
+                    f". The first model read: {first}" if first else ""))
+        return Reading(says, same, True)
+
+
+def second_reading_of_correction(input_dir, filename: str, line: int,
+                                 first: str, second: str) -> Reading | None:
+    """The same for a line that an agent has corrected to *first* without
+    asking. Where the second reading can't stand, the user is asked."""
+    with change(input_dir) as project:
+        page = text_of(project, filename)
+        used = page.used.get(line) if page else None
+        if not used or used["by_user"] or used["text"] != first:
+            return None                         # changed in the meantime
+        if same_reading(first, second):
+            return Reading(first, True, False)
+        if why := _not_usable(second, page, line, first):
+            _add(project, filename, "text",
+                 f"An agent has corrected this line. {why}",
+                 "Compare the line with the print.", read=page.raw[line],
+                 line=line, text=first)
+            return None
+        _put(project, filename, page, {
+            "read": page.raw[line], "text": second, "line": line,
+            "by": lock.holder_name, "by_user": False, "issue": None}, line)
+        return Reading(second, False, True)
 
 
 def hand_back(input_dir, number: int, why: str) -> None:

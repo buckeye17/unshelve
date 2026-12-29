@@ -606,7 +606,7 @@ def test_the_command_line_takes_a_model_for_each_kind_of_work(read, capsys):
     said = capsys.readouterr().out
     assert f"3 x $0.0300 = $0.09  ({SONNET}, effort high)" in said
     assert f"3 x $0.0400 = $0.12  ({OPUS}, effort medium)" in said
-    assert "Estimate: $0.21" in said
+    assert "Estimate: $0.22" in said
     assert cli.main([*ask, f"look-over={SONNET}"]) == 0
     assert f"{SONNET} with effort medium: run calibrate" \
         in capsys.readouterr().out

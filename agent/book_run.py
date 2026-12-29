@@ -21,14 +21,16 @@ from agent import commands, costs, jobs, second_reading
 from agent.chat import ModelError, open_chat
 from agent.conversation import FINISHED, Outcome, converse
 from agent.costs import CostError, Limit, OverLimit, Spending
-from agent.jobs import BOOK, CLEAN, FLAGGED, KIND_NAMES, KINDS, TEXT, Job
+from agent.jobs import (BOOK, CLEAN, FLAGGED, KIND_NAMES, KINDS, TEXT, Job,
+                        agent_name)
 from agent.toolbox import Toolbox
 from store import lock
 from store.book import find_stage, kept_pages, open_book, read_book
 from store.cache import ImageCache
 from store.files import replace_file
-from store.issues import WITH_AGENT, hand_back, unsettled
+from store.issues import WITH_AGENT, Reading, hand_back, unsettled
 from store.issues import second_reading as settle_line
+from store.issues import second_reading_of_correction as check_line
 from store.journal import record
 
 DONE_FILE_NAME = "agent.unshelve.json"
@@ -170,6 +172,13 @@ def second_reader(engines: dict[str, Engine]) -> Engine | None:
     make the same mistakes twice."""
     engine = engines[FLAGGED]
     return engine if engine.price.model != engines[TEXT].price.model else None
+
+
+def lines_to_read_again(project: dict, done: Done,
+                        engines: dict[str, Engine]) -> int:
+    reader = second_reader(engines)
+    return len(second_reading.waiting(project, done, reader.price.model)) \
+        if reader else 0
 
 
 def cost_of_second(engines: dict[str, Engine], lines: int,
@@ -327,10 +336,11 @@ class Worker:
             "It is raised as an issue." if raised else
             "What was open about it is settled."))
 
-    def read_again(self, lines: list[second_reading.Line]) -> tuple[int, float]:
+    def read_again(self, lines: list[second_reading.Line]) \
+            -> tuple[dict[second_reading.Line, Reading | None], float]:
         """Have the model for the pages in Review read these lines without
-        knowing what the first one made of them. Returns how many are settled
-        by that, and the cost. Raises what do() raises."""
+        knowing what the first one made of them. Returns what became of each
+        line it has read, and the cost. Raises what do() raises."""
         if self.follow.stopped():
             raise Stopped
         spending = self.spending[FLAGGED]
@@ -346,24 +356,31 @@ class Worker:
             Limit("these lines", second_reading.MOST_FOR_LINES), 1)
         if outcome.ended != FINISHED:
             self.say(f"A second reading of {len(lines)} line(s) did not "
-                     f"finish, as {outcome.ended}. They are left to you.")
-            return 0, outcome.cost
-        read, settled = second_reading.readings(outcome.text), 0
+                     f"finish, as {outcome.ended}. They stay as they are.")
+            return {}, outcome.cost
+        read, became = second_reading.readings(outcome.text), {}
         position = {page["filename"]: i
                     for i, page in enumerate(project["pages"], 1)}
         with _named(agent_name(price.model)):
             for number, line in enumerate(lines, 1):
                 if number not in read:
                     continue
-                says = settle_line(self.folder, line.issue, line.at,
-                                   read[number])
-                if says is not None:
-                    settled += 1
-                    record(self.folder, f"p.{position[line.page]}, line "
-                           f"{line.at + 1}: corrected to \u201c{says}\u201d",
-                           f"Two models read the same (issue "
-                           f"#{line.issue})", [line.page])
-        return settled, outcome.cost
+                became[line] = now = \
+                    check_line(self.folder, line.page, line.at, line.read,
+                               read[number]) if line.issue is None else \
+                    settle_line(self.folder, line.issue, line.at, read[number])
+                if now is None or not now.changed and line.issue is None:
+                    continue
+                why = "Two models read the same" if now.same else \
+                    "The stronger of two models read it so"
+                record(self.folder, f"p.{position[line.page]}, line "
+                       f"{line.at + 1}: " + (
+                           f"corrected to \u201c{now.says}\u201d"
+                           if now.changed else "right as it is"),
+                       f"{why} (issue #{line.issue})" if line.issue
+                       else f"{why}. Corrected before to \u201c{line.read}"
+                            f"\u201d", [line.page])
+        return became, outcome.cost
 
     def _put_to_user(self, job: Job, why: str) -> bool:
         """What the agent did not finish is for the user. False when nothing
@@ -446,8 +463,8 @@ def run_book(folder: str, model: str | None = None,
         layout = layout_of(project) if epub and not proofread else None
         work = work_left(project, done, proofread, epub, layout)
         estimate = estimate_cost(result, work)
-        lines = len(second_reading.waiting(project, done)) \
-            if (proofread or epub) and second_reader(engines) else 0
+        lines = lines_to_read_again(project, done, engines) \
+            if proofread or epub else 0
         again = cost_of_second(engines, lines, len(work[TEXT]))
         if estimate is not None:
             estimate += again
@@ -455,7 +472,10 @@ def run_book(folder: str, model: str | None = None,
             raise CostError("Part of this work has not been measured. "
                             "Calibrate again, or give a --limit.")
         follow.estimated(estimate)
-        most = limit if limit is not None else max(_ROOM * estimate, spare)
+        # A few lines alone would not have room for a single request
+        most = limit if limit is not None else max(
+            _ROOM * estimate, spare,
+            second_reading.MOST_FOR_LINES if lines else 0.0)
         say(describe_work(work, engines, estimate, again))
         for warning in warnings(engines, work):
             say(warning)
@@ -473,8 +493,8 @@ def run_book(folder: str, model: str | None = None,
             _pages(worker, done)
             if proofread or epub:
                 _texts(worker, done, proofread, epub)
-                if second_reader(engines):
-                    _second_readings(worker, done)
+                if reader := second_reader(engines):
+                    _second_readings(worker, done, reader.price.model)
             if epub:
                 _book(worker, done)
         except (OverLimit, ModelError, Stopped, *commands.EXPECTED) as exc:
@@ -519,10 +539,6 @@ def describe_work(work: dict[str, list[int]], engines: dict[str, Engine],
     return "\n".join(["To do:", *lines, f"Estimate: ${estimate:.2f}"
                       if estimate is not None else "Estimate: none, as this "
                       "has not been measured"])
-
-
-def agent_name(model: str) -> str:
-    return f"unshelve's agent ({model})"
 
 
 @contextmanager
@@ -668,22 +684,30 @@ def _texts(worker: Worker, done: Done, proofread: bool, epub: bool) -> None:
         _say_count(worker, "Proofread", count, len(pages))
 
 
-def _second_readings(worker: Worker, done: Done) -> None:
+def _second_readings(worker: Worker, done: Done, reader: str) -> None:
     project = open_book(worker.folder)
-    lines = second_reading.waiting(project, done)
-    settled = cost = 0
+    lines = second_reading.waiting(project, done, reader)
+    became: dict[second_reading.Line, Reading | None] = {}
+    cost = 0.0
     for start in range(0, len(lines), second_reading.AT_ONCE):
         some = lines[start:start + second_reading.AT_ONCE]
         _progress(worker, "Reading doubtful lines again",
                   start + len(some), len(lines))
         more, spent = worker.read_again(some)
-        settled, cost = settled + more, cost + spent
+        became.update(more)
+        cost += spent
         for line in some:
-            done.add(second_reading.DONE, str(line.issue), line.read)
+            # A correction that got no answer is read in the next run. A line
+            # the user is asked about is with the user now
+            if line.issue is not None or line in more:
+                done.add(second_reading.DONE, line.key, line.read)
     if lines:
-        worker.say(f"Second reading: {settled} of {len(lines)} doubtful lines "
-                   f"read the same twice and corrected, "
-                   f"{len(lines) - settled} left to you  (${cost:.3f})")
+        settled = [now for now in became.values() if now]
+        same = sum(now.same for now in settled)
+        worker.say(f"Second reading: {len(lines)} doubtful lines, {same} read "
+                   f"the same twice, {len(settled) - same} as the stronger "
+                   f"model read them, {len(lines) - len(settled)} not settled  "
+                   f"(${cost:.3f})")
 
 
 def _book(worker: Worker, done: Done) -> None:

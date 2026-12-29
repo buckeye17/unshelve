@@ -19,7 +19,7 @@ text files, and raises in the web app what it can't settle itself.
 | Sent to the model | Page images and text |
 | Autonomy | Make reversible fixes and log them. Raise doubts, and always raise missing or duplicate scans |
 | Proofreading | Apply character-level fixes, and put in a missing footnote number where that footnote is on the page (since 2026-12-29). Raise larger ones with a recommended correction, which you accept or replace with your own |
-| Second reading | Since 2026-12-29: before you are asked about a line, the model for the pages in Review reads it from the print, without knowing the recommendation. Where both read the same, the line is corrected. You are asked where they differ, and get the second reading as the recommendation. Not done where one model does both jobs |
+| Second reading | Since 2026-12-29: before you are asked about a line, the model for the pages in Review reads it from the print, without knowing the recommendation. Its reading stands, also where they differ: in 60 of 60 such lines that were compared with the print it was right. You are asked only where it can't make out the line, or where its answer doesn't fit the line. The same is done with each line of Greek or Hebrew that the proofreading corrected without asking, as 7 of 24 of these were wrong. What was read first is kept with the settled issue or in the journal, and you can take a correction back. Not done where one model does both jobs |
 | Exports | None until every raised problem is settled |
 | Defects in unshelve itself | A coding agent may fix them and commit to main, once the checks below pass |
 | Checks before such a commit | All tests, and a before/after comparison on the sample books with no page getting worse |
@@ -602,7 +602,7 @@ before any limit is set.
 | Limit | Set to | When it is reached |
 |---|---|---|
 | Per page | 1.5 × the cost of the most expensive 5% of its kind, and at least $0.03, as pages full of Greek or German cost a cheap model several times the usual (since 2026-12-29) | The page is raised as an issue and the agent moves on |
-| Per book | 1.5 × that book's own estimate, over all its runs. A run for the last few pages gets what is left of it | The run pauses and asks you. Finished work is kept |
+| Per book | 1.5 × that book's own estimate, over all its runs. A run for the last few pages gets what is left of it, and one with lines for the second reading at least $0.10 | The run pauses and asks you. Finished work is kept |
 | Per month | An amount you choose | The queue stops |
 
 - Before each call, the agent adds the most that call could cost to what is already spent. If

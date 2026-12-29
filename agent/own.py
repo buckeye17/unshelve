@@ -11,11 +11,10 @@ from typing import Literal
 from agent import commands, costs
 from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Done, choose,
                             cost_of_second, describe_work, estimate_cost,
-                            layout_of, measured_together, run_book,
-                            second_reader, warnings, work_left)
+                            layout_of, lines_to_read_again, measured_together,
+                            run_book, warnings, work_left)
 from agent.chat import ModelError
 from agent.jobs import BOOK, CLEAN, FLAGGED, TEXT
-from agent.second_reading import waiting
 from store.book import open_book
 
 EXPECTED = (*commands.EXPECTED, costs.CostError, ModelError)
@@ -85,8 +84,8 @@ def estimate(book: str, *, model: str | None = None,
     work = work_left(project, Done(project["input_dir"]), proofread, epub,
                      layout_of(project) if epub and not proofread else None)
     done = Done(project["input_dir"])
-    again = cost_of_second(engines, len(waiting(project, done))
-                           if second_reader(engines) else 0, len(work[TEXT]))
+    again = cost_of_second(engines, lines_to_read_again(project, done, engines),
+                           len(work[TEXT]))
     known = estimate_cost(measured_together(engines), work)
     unmeasured = dict.fromkeys(
         f"{engine.price.model} with effort {engine.effort}: run calibrate to "

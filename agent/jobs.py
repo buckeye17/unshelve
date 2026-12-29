@@ -29,6 +29,9 @@ FLAGGED, CLEAN, TEXT, BOOK = KINDS = ("flagged", "clean", "text", "book")
 KIND_NAMES = {FLAGGED: "pages in Review", CLEAN: "pages looked over",
               TEXT: "pages proofread", BOOK: "title and chapters"}
 
+# How the journal, the issues and the corrections name it
+AGENT = "unshelve's agent"
+
 # Longest sides of the pictures. A page of _FULL pixels takes Claude about
 # 2,700 tokens, and its small print can still be read.
 _FULL, _HALF, _SMALL = 1754, 1200, 800
@@ -39,6 +42,10 @@ MOST_STEPS = {FLAGGED: 14, CLEAN: 12, TEXT: 16, BOOK: 40}
 # A missing scan is raised on the last page before the gap, so the pages this
 # near may be flagged because of it
 _NEAR_A_GAP = 3
+
+
+def agent_name(model: str) -> str:
+    return f"{AGENT} ({model})"
 
 
 # ── Instructions ──────────────────────────────────────────────────────────────
