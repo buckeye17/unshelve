@@ -605,14 +605,21 @@ def _note_zone(sheet: Sheet, type_width: float, pitch: float) -> list[Line]:
                 and not numbered(first):
             break
         first -= 1
+
+    def at_foot(k: int) -> bool:
+        # Not so with an entry of an index that begins with a number, such as
+        # "1 Kings", when there are more columns to come
+        return min(line.middle for line in lines[k:]) \
+            > lines[k].middle - 0.5 * pitch
+
     for k in range(first, len(lines)):      # under the first rule
-        if ruled(k) and (small(k) or numbered(k)
+        if ruled(k) and at_foot(k) and (small(k) or numbered(k)
                          or small(k) is None and k > 0):
             return lines[k:]
     for k in range(len(lines)):             # or from the first number on
         match = numbered(k)
         gap = (lines[k].middle - lines[k - 1].middle) / pitch if k else 9
-        if match and lines[k].middle > 0.2 * sheet.size[1] and (
+        if match and at_foot(k) and lines[k].middle > 0.2 * sheet.size[1] and (
                 k >= first and small(k) and gap > 0.9
                 or gap > 1.25 and _refs_to(sheet, match[1], most=1)
                 and max((v for v in size[k:] if v is not None),

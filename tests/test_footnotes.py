@@ -102,6 +102,24 @@ def test_the_rule_under_the_running_header_begins_no_notes(tmp_path):
 
 # ── Rules ─────────────────────────────────────────────────────────────────────
 
+def test_the_books_of_an_index_in_columns_are_no_notes(tmp_path):
+    """"1 Kings" in small type begins with a number, but the next columns
+    stand beside it."""
+    index = Page(3)
+    index.in_order = True
+    for x, book in ((LEFT, "1 Kings"), (LEFT + 330, "Isaiah"),
+                    (LEFT + 660, "2 Peter")):
+        index.y = 160
+        for k in range(24):
+            if k == 8:
+                index.space(0.6).put(book, x, size=0.78)
+            index.put(f"{k}:{k + 3} and what follows {k + 30}, 162", x,
+                      size=0.78, gap=0.75)
+    text = [Page(n).para(*[fill(f"Page {n} line {k}") for k in range(20)])
+            for n in (1, 2)]
+    assert found(tmp_path, *text, index) == {}
+
+
 def drawn(*rules) -> np.ndarray:
     gray = np.full((1500, 1000), 255, np.uint8)
     for start, end in rules:

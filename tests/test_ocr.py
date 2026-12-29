@@ -172,6 +172,63 @@ def test_three_columns_read_one_after_the_other():
         == ["left"] * 10 + ["middle"] * 10 + ["right"] * 10
 
 
+def _passages(columns, rows=14, top=200, pages=None):
+    """An index of short entries: a reference, a gap, the page numbers. *pages*
+    sets the page numbers in a column of their own, so far from the entry."""
+    words = []
+    for i in range(rows):
+        for n, x in enumerate(columns, 1):
+            entry = _line(f"{n}:{i}{'-19' * (i % 3 == 0)}", x, top + 44 * i)
+            at = x + pages if pages else entry[-1]["bbox"][2] + 34
+            words += entry + _line(f"{30 + i}{', 162n14' * (i % 5 == 0)}", at,
+                                   top + 44 * i)
+    return words
+
+
+def _lines(words):
+    return _layout(words, paragraphs=False)[0].splitlines()
+
+
+@pytest.mark.parametrize("columns", [(50, 600), (50, 450, 850)])
+def test_an_index_of_short_entries_is_read_by_column(columns):
+    lines = _lines(_line("Index of Passages Cited", 300, 40, h=50)
+                   + _passages(columns))
+    assert lines[0] == "Index of Passages Cited"
+    assert lines[1:3] == ["1:0-19 30, 162n14", "1:1 31"]
+    assert [int(l[0]) for l in lines[1:]] \
+        == [n for n in range(1, len(columns) + 1) for _ in range(14)]
+
+
+def test_page_numbers_in_a_column_of_their_own_stay_with_their_entries():
+    lines = _lines(_passages((50, 700), pages=330))
+    assert lines[1] == "1:1 31" and lines[15] == "2:1 31"
+
+
+def test_a_heading_with_a_space_at_the_gutter_stays_whole():
+    words = _passages((50, 600)) + _passages((50, 600), top=1000)
+    heading = [_word("Extra-Biblical", 330, 900, w=200, h=40),
+               _word("Literature", 542, 900, w=140, h=40)]
+    lines = _lines(words + heading)
+    assert lines[28] == "Extra-Biblical Literature"
+
+
+def test_a_heading_above_one_of_the_columns_comes_first():
+    heading = _line("Old Testament", 440, 80)
+    assert _lines(heading + _passages((50, 450, 850)))[:2] \
+        == ["Old Testament", "1:0-19 30, 162n14"]
+
+
+def test_a_long_line_that_reaches_over_the_gutter_stays_in_its_column():
+    words = [w for w in _passages((50, 600))
+             if not (w["bbox"][1] == 200 + 44 * 6 and w["bbox"][0] < 600)]
+    words += [_word("1:6", 50, 464), _word("36,", 126, 464),
+              *_line("154-56, 159, 165, 220,", 180, 464, gap=8)]
+    assert max(w["bbox"][2] for w in words if w["text"] == "220,") < 590
+    lines = _lines(words)
+    assert lines[6] == "1:6 36, 154-56, 159, 165, 220,"
+    assert lines[20] == "2:6-19 36"
+
+
 def test_a_column_with_a_gap_of_its_own_stays_whole():
     """Such as names with something beside them, next to a column of text."""
     words = []
