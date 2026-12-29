@@ -15,6 +15,7 @@ from pathlib import Path
 
 from exporters.ocr_text import page_texts, text_warning
 from exporters.types import ExportResult
+from pipeline.book.notation import as_html, plain
 
 # What "embed_images" can be
 PICTURES, NO_IMAGES, ALL_PAGES = "Pictures", "None", "All pages as fallback"
@@ -221,7 +222,7 @@ class _Writer:
             while above[-1][0] >= chapter.level:
                 above.pop()
             below: list = []
-            above[-1][1].append((chapter.title, places[number],
+            above[-1][1].append((plain(chapter.title), places[number],
                                  f"nav{number + 1}", below))
             above.append((chapter.level, below))
 
@@ -243,7 +244,7 @@ class _Writer:
             'xmlns:epub="http://www.idpf.org/2007/ops" '
             f'lang="{escape(self.language)}" '
             f'xml:lang="{escape(self.language)}">\n<head>\n'
-            f"<title>{_text(heading)}</title>\n"
+            f"<title>{_text(plain(heading))}</title>\n"
             '<link rel="stylesheet" type="text/css" href="style.css"/>\n'
             "</head>\n<body" + ("" if section.chapters else ' class="front"')
             + f">\n{body}\n</body>\n</html>\n")
@@ -258,7 +259,7 @@ class _Writer:
             def get_body_content(self):
                 return f"<div>{marks}</div>".encode("utf-8")
 
-        return Document(title=heading, file_name=name, lang=self.language)
+        return Document(title=plain(heading), file_name=name, lang=self.language)
 
     def _body(self, section) -> str:
         blocks, out, k = section.blocks, [], 0
@@ -378,8 +379,8 @@ class _Writer:
         out = [self._page_marks(block)]
         for entry in block.entries:
             place = self.pages.get(entry.sheet)
-            title = f'<a href="{place}">{_text(entry.title)}</a>' if place \
-                else _text(entry.title)
+            title = f'<a href="{place}">{_printed(entry.title)}</a>' if place \
+                else _printed(entry.title)
             number = f" {_text(entry.number)}" if entry.number else ""
             author = f'<br/><span class="author">{_text(entry.author)}</span>' \
                 if entry.author else ""
@@ -410,7 +411,7 @@ class _Writer:
     def _notes(self, notes: list) -> str:
         out = ['<section class="notes" epub:type="footnotes">']
         for note in notes:
-            paragraphs = [_text(t) for t in self.text.note_texts[note.id]] or [""]
+            paragraphs = [_printed(t) for t in self.text.note_texts[note.id]] or [""]
             mark = _text(note.mark or "*")
             if note.ref:
                 mark = (f'<a href="#ref{note.id}" role="doc-backlink">{mark}'
@@ -430,9 +431,9 @@ class _Writer:
         from pipeline.book.blocks import SIGNS
         out, at = [], 0
         for sign in SIGNS.finditer(text):
-            out += [_text(text[at:sign.start()]), self._sign(sign)]
+            out += [_printed(text[at:sign.start()]), self._sign(sign)]
             at = sign.end()
-        return "".join(out + [_text(text[at:])])
+        return "".join(out + [_printed(text[at:])])
 
     def _sign(self, sign: re.Match) -> str:
         if sign[1]:
@@ -505,6 +506,11 @@ def _text(text: str) -> str:
     """*text* for XHTML, without the characters that XML does not allow."""
     return escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ue000-\ue004\ufffe\uffff]",
                          "", text))
+
+
+def _printed(text: str) -> str:
+    """The same, with small letters set low as in print."""
+    return as_html(_text(text))
 
 
 def _well_formed(html: str) -> str:

@@ -10,7 +10,8 @@ import httpx2
 import pytest
 from PIL import Image
 
-from agent import claude, commands, conversation, costs, jobs, own
+from agent import (claude, commands, conversation, costs, jobs, own,
+                   second_reading)
 from agent.book_run import (DEFAULT_MODEL, Done, choose, estimate_cost,
                             measured, page_limits, run_book, spare_of,
                             work_left)
@@ -459,6 +460,11 @@ def test_the_few_pages_that_are_left_can_use_what_the_book_has_left(read):
     assert "Limit for this run: $0.60" in said
 
 
+def _again(pages: int) -> float:
+    """What the second reading of doubtful lines is estimated to cost."""
+    return second_reading.estimate(costs.price_of(OPUS), 0, pages)
+
+
 def _accept(chat):
     """Accepts a page in Review, and finds nothing to do on the others."""
     if chat.steps == 0 and "is in Review" in chat.text:
@@ -482,7 +488,8 @@ def test_each_kind_of_work_can_have_its_own_model(read):
                      (SONNET, "medium", False, True),
                      (SONNET, "high", False, False)}
     # The estimate and the cost are those of all models together
-    assert result.estimate == pytest.approx(0.1 + 2 * 0.02 + 3 * 0.04)
+    assert result.estimate == pytest.approx(
+        0.1 + 2 * 0.02 + 3 * 0.04 + _again(3))
     assert f"({OPUS}, effort medium)" in said
     calls = costs.logged()
     assert {c["model"] for c in calls} == {OPUS, SONNET}
@@ -523,7 +530,8 @@ def test_a_run_uses_the_default_models(read):
     _measure(DEFAULT_MODEL, clean=0.001, text=0.002)
     chats: list[FakeChat] = []
     result, _ = _run(read, _accept, chats, model=None, proofread=True)
-    assert result.estimate == pytest.approx(0.1 + 2 * 0.001 + 3 * 0.002)
+    assert result.estimate == pytest.approx(
+        0.1 + 2 * 0.001 + 3 * 0.002 + _again(3))
     assert {(c.model, "is in Review" in c.text) for c in chats} \
         == {(OPUS, True), (DEFAULT_MODEL, False)}
 

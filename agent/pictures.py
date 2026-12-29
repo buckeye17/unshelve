@@ -8,6 +8,7 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 from config import CACHE_DIR_NAME, images_dir
@@ -21,6 +22,9 @@ _BOX_COLOUR = (220, 30, 30)
 _FRAME = 3              # width of the frame around the crop box
 _SHEET_COLUMNS = 4
 _CELL = (380, 540)
+_WORD_GAP = 1.0         # widest space within a line, in heights of the line
+_LINE_WIDTH = 1560      # of the picture of a single line; wider ones are
+                        # scaled down by the models anyway
 
 
 class NoPicture(Exception):
@@ -67,6 +71,31 @@ def _frame(part: Image.Image, box: list, left: int, top: int,
     ImageDraw.Draw(part).rectangle(
         (x0 - _FRAME, y0 - _FRAME, x1 + _FRAME - 1, y1 + _FRAME - 1),
         outline=_BOX_COLOUR, width=_FRAME)
+
+
+def line_picture(project: dict, page: dict, box) -> bytes:
+    """One printed line of the finished page as a JPEG, with a little of what
+    is around it. *box* is where the text recognition found the line. It can
+    end too early where that could not read a word, so the picture goes on as
+    far as the print does."""
+    image = _page_image(project, page, FINISHED)[0].convert("L")
+    left, top, right, bottom = (round(v) for v in box)
+    high = max(1, bottom - top)
+    ink = np.flatnonzero((np.array(image)[max(0, top):bottom] < 128).any(axis=0))
+    for x in ink[ink >= right]:
+        if x - right > _WORD_GAP * high:
+            break
+        right = int(x) + 1
+    for x in ink[ink < left][::-1]:
+        if left - x > _WORD_GAP * high:
+            break
+        left = int(x)
+    part = image.crop((
+        max(0, left - high // 2), max(0, top - high // 3),
+        min(image.width, right + high // 2),
+        min(image.height, bottom + high // 3)))
+    part.thumbnail((_LINE_WIDTH, _LINE_WIDTH), Image.LANCZOS)
+    return _jpeg(part)
 
 
 def sheet(project: dict, pages: list[tuple[int, dict, str]],

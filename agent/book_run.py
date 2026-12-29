@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 import version
-from agent import commands, costs, jobs
+from agent import commands, costs, jobs, second_reading
 from agent.chat import ModelError, open_chat
 from agent.conversation import FINISHED, Outcome, converse
 from agent.costs import CostError, Limit, OverLimit, Spending
@@ -28,6 +28,8 @@ from store.book import find_stage, kept_pages, open_book, read_book
 from store.cache import ImageCache
 from store.files import replace_file
 from store.issues import WITH_AGENT, hand_back, unsettled
+from store.issues import second_reading as settle_line
+from store.journal import record
 
 DONE_FILE_NAME = "agent.unshelve.json"
 
@@ -162,15 +164,33 @@ def spare_of(estimate: float | None, spent: float) -> float:
     return max(0.0, _ROOM * (estimate or 0.0) - spent)
 
 
+def second_reader(engines: dict[str, Engine]) -> Engine | None:
+    """Who reads the lines again that the user would be asked about: the model
+    for the pages in Review, unless it is the one that proofreads. It would
+    make the same mistakes twice."""
+    engine = engines[FLAGGED]
+    return engine if engine.price.model != engines[TEXT].price.model else None
+
+
+def cost_of_second(engines: dict[str, Engine], lines: int,
+                   pages: int) -> float:
+    """*lines* wait for it, and *pages* are still to be proofread."""
+    reader = second_reader(engines)
+    return second_reading.estimate(reader.price, lines, pages) \
+        if reader else 0.0
+
+
 def forecast(scans: int, engines: dict[str, Engine], proofread: bool,
              epub: bool) -> float | None:
     """About what a book of so many scans costs, before it is processed and
     its pages in Review are known. None when it has not been measured."""
     flagged = round(scans * _SHARE_IN_REVIEW)
-    return estimate_cost(measured_together(engines), {
+    # Otherwise only the few pages where a footnote lacks its mark
+    read = scans if proofread else 0
+    cost = estimate_cost(measured_together(engines), {
         FLAGGED: range(flagged), CLEAN: range(scans - flagged),
-        # Otherwise only the few pages where a footnote lacks its mark
-        TEXT: range(scans if proofread else 0), BOOK: [0] if epub else []})
+        TEXT: range(read), BOOK: [0] if epub else []})
+    return None if cost is None else cost + cost_of_second(engines, 0, read)
 
 
 # ── Following a run ───────────────────────────────────────────────────────────
@@ -307,6 +327,44 @@ class Worker:
             "It is raised as an issue." if raised else
             "What was open about it is settled."))
 
+    def read_again(self, lines: list[second_reading.Line]) -> tuple[int, float]:
+        """Have the model for the pages in Review read these lines without
+        knowing what the first one made of them. Returns how many are settled
+        by that, and the cost. Raises what do() raises."""
+        if self.follow.stopped():
+            raise Stopped
+        spending = self.spending[FLAGGED]
+        price = spending.price
+        project = read_book(self.folder)
+        chat = self._open(price.provider, price.model, spending.effort,
+                          second_reading.INSTRUCTIONS, [],
+                          second_reading.parts(project, lines))
+        outcome = converse(
+            chat, Toolbox(self.folder, ()), spending,
+            {"book": Path(self.folder).name, "job": second_reading.DONE,
+             "page": None},
+            Limit("these lines", second_reading.MOST_FOR_LINES), 1)
+        if outcome.ended != FINISHED:
+            self.say(f"A second reading of {len(lines)} line(s) did not "
+                     f"finish, as {outcome.ended}. They are left to you.")
+            return 0, outcome.cost
+        read, settled = second_reading.readings(outcome.text), 0
+        position = {page["filename"]: i
+                    for i, page in enumerate(project["pages"], 1)}
+        with _named(agent_name(price.model)):
+            for number, line in enumerate(lines, 1):
+                if number not in read:
+                    continue
+                says = settle_line(self.folder, line.issue, line.at,
+                                   read[number])
+                if says is not None:
+                    settled += 1
+                    record(self.folder, f"p.{position[line.page]}, line "
+                           f"{line.at + 1}: corrected to \u201c{says}\u201d",
+                           f"Two models read the same (issue "
+                           f"#{line.issue})", [line.page])
+        return settled, outcome.cost
+
     def _put_to_user(self, job: Job, why: str) -> bool:
         """What the agent did not finish is for the user. False when nothing
         was left to do after all."""
@@ -388,12 +446,17 @@ def run_book(folder: str, model: str | None = None,
         layout = layout_of(project) if epub and not proofread else None
         work = work_left(project, done, proofread, epub, layout)
         estimate = estimate_cost(result, work)
+        lines = len(second_reading.waiting(project, done)) \
+            if (proofread or epub) and second_reader(engines) else 0
+        again = cost_of_second(engines, lines, len(work[TEXT]))
+        if estimate is not None:
+            estimate += again
         if limit is None and estimate is None:
             raise CostError("Part of this work has not been measured. "
                             "Calibrate again, or give a --limit.")
         follow.estimated(estimate)
         most = limit if limit is not None else max(_ROOM * estimate, spare)
-        say(describe_work(work, engines, estimate))
+        say(describe_work(work, engines, estimate, again))
         for warning in warnings(engines, work):
             say(warning)
         say(f"Limit for this run: ${most:.2f}")
@@ -410,6 +473,8 @@ def run_book(folder: str, model: str | None = None,
             _pages(worker, done)
             if proofread or epub:
                 _texts(worker, done, proofread, epub)
+                if second_reader(engines):
+                    _second_readings(worker, done)
             if epub:
                 _book(worker, done)
         except (OverLimit, ModelError, Stopped, *commands.EXPECTED) as exc:
@@ -430,8 +495,9 @@ def run_book(folder: str, model: str | None = None,
 
 
 def describe_work(work: dict[str, list[int]], engines: dict[str, Engine],
-                  estimate: float | None) -> str:
-    """Says which model does what where there is more than one."""
+                  estimate: float | None, again: float = 0.0) -> str:
+    """Says which model does what where there is more than one. *again*: about
+    what the second reading costs."""
     result = measured_together(engines)
     mixed = len({str(engines[kind]) for kind in work if work[kind]}) > 1
     lines = []
@@ -445,6 +511,9 @@ def describe_work(work: dict[str, list[int]], engines: dict[str, Engine],
         if mixed:
             line += f"  ({engines[kind]})"
         lines.append(line)
+    if again:
+        lines.append(f"  second reading of doubtful lines: about "
+                     f"${again:.2f}  ({engines[FLAGGED]})")
     if not lines:
         return "Nothing is left to do for the agent."
     return "\n".join(["To do:", *lines, f"Estimate: ${estimate:.2f}"
@@ -597,6 +666,24 @@ def _texts(worker: Worker, done: Done, proofread: bool, epub: bool) -> None:
         page = project["pages"][position - 1]
         done.add(TEXT, page["filename"], jobs.text_key(project, page))
         _say_count(worker, "Proofread", count, len(pages))
+
+
+def _second_readings(worker: Worker, done: Done) -> None:
+    project = open_book(worker.folder)
+    lines = second_reading.waiting(project, done)
+    settled = cost = 0
+    for start in range(0, len(lines), second_reading.AT_ONCE):
+        some = lines[start:start + second_reading.AT_ONCE]
+        _progress(worker, "Reading doubtful lines again",
+                  start + len(some), len(lines))
+        more, spent = worker.read_again(some)
+        settled, cost = settled + more, cost + spent
+        for line in some:
+            done.add(second_reading.DONE, str(line.issue), line.read)
+    if lines:
+        worker.say(f"Second reading: {settled} of {len(lines)} doubtful lines "
+                   f"read the same twice and corrected, "
+                   f"{len(lines) - settled} left to you  (${cost:.3f})")
 
 
 def _book(worker: Worker, done: Done) -> None:

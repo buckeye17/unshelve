@@ -10,10 +10,12 @@ from typing import Literal
 
 from agent import commands, costs
 from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Done, choose,
-                            describe_work, estimate_cost, layout_of,
-                            measured_together, run_book, warnings, work_left)
+                            cost_of_second, describe_work, estimate_cost,
+                            layout_of, measured_together, run_book,
+                            second_reader, warnings, work_left)
 from agent.chat import ModelError
 from agent.jobs import BOOK, CLEAN, FLAGGED, TEXT
+from agent.second_reading import waiting
 from store.book import open_book
 
 EXPECTED = (*commands.EXPECTED, costs.CostError, ModelError)
@@ -82,13 +84,17 @@ def estimate(book: str, *, model: str | None = None,
     epub = "epub" in (export or ())
     work = work_left(project, Done(project["input_dir"]), proofread, epub,
                      layout_of(project) if epub and not proofread else None)
+    done = Done(project["input_dir"])
+    again = cost_of_second(engines, len(waiting(project, done))
+                           if second_reader(engines) else 0, len(work[TEXT]))
+    known = estimate_cost(measured_together(engines), work)
     unmeasured = dict.fromkeys(
         f"{engine.price.model} with effort {engine.effort}: run calibrate to "
         f"measure it." for kind, engine in engines.items()
         if work[kind] and engine.result is None)
     return "\n".join([
-        describe_work(work, engines,
-                      estimate_cost(measured_together(engines), work)),
+        describe_work(work, engines, None if known is None else known + again,
+                      again),
         *unmeasured, *warnings(engines, work)])
 
 

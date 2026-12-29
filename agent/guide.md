@@ -95,7 +95,8 @@ spelling, odd grammar and the printer's own errors stay.
    and so is the number of a footnote that is on the page: first at the footnote itself, if it is
    missing there too, then in the text. A larger change becomes an issue with your correction as the
    recommendation. Use `ask` for a small one that you can't make out for sure, above all in names,
-   numbers and foreign words.
+   numbers and foreign words. Write letters that are set low like the first word here and
+   digits that are set low like the second, always the same way in a book: "PAP_{All}", "R₁".
 4. Where you can't tell what a line says, `raise_issue` with kind "text" and the `line`.
 
 Corrections are kept apart from the recognised text and outlive processing the page again. Where one

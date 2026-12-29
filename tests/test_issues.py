@@ -156,6 +156,21 @@ def test_exports_have_the_corrected_text(book):
     assert "of tbe elect" in found.pages[1].extract_text()
 
 
+def test_exports_show_lowered_letters_each_in_its_own_way(book):
+    commands.correct_text(str(book), "1", "tbe", "PAP_{All} & S₅", why="w")
+    issues.answer(book, 1, issues.RECOMMENDED)
+    assert "of PAPAll & S₅ elect" in export_book(book, "text").path.read_text(
+        "utf-8")
+    from pypdf import PdfReader
+    found = PdfReader(export_book(book, "pdf").path)
+    assert "of PAPAll & S5 elect" in found.pages[0].extract_text()
+    import zipfile
+    with zipfile.ZipFile(export_book(book, "epub").path) as epub:
+        pages = "".join(epub.read(name).decode("utf-8")
+                        for name in epub.namelist() if name.endswith("html"))
+    assert "of PAP<sub>All</sub> &amp; S<sub>5</sub> elect" in pages
+
+
 # ── Nothing is exported until everything is settled ───────────────────────────
 
 def test_no_export_while_an_issue_is_open(book):

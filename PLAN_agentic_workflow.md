@@ -19,6 +19,7 @@ text files, and raises in the web app what it can't settle itself.
 | Sent to the model | Page images and text |
 | Autonomy | Make reversible fixes and log them. Raise doubts, and always raise missing or duplicate scans |
 | Proofreading | Apply character-level fixes, and put in a missing footnote number where that footnote is on the page (since 2026-12-29). Raise larger ones with a recommended correction, which you accept or replace with your own |
+| Second reading | Since 2026-12-29: before you are asked about a line, the model for the pages in Review reads it from the print, without knowing the recommendation. Where both read the same, the line is corrected. You are asked where they differ, and get the second reading as the recommendation. Not done where one model does both jobs |
 | Exports | None until every raised problem is settled |
 | Defects in unshelve itself | A coding agent may fix them and commit to main, once the checks below pass |
 | Checks before such a commit | All tests, and a before/after comparison on the sample books with no page getting worse |
@@ -178,6 +179,7 @@ go in as Docling formats them.
 |---|---|
 | `agent/book_run.py` | Takes a book through all its work: `unshelve run <book>` |
 | `agent/jobs.py` | The four kinds of job, with their instructions (from `agent/guide.md`), tools and pictures |
+| `agent/second_reading.py` | The second reading: which lines, what is asked, and its estimate |
 | `agent/conversation.py`, `agent/toolbox.py` | One job: ask, carry out the tools, stop when done or at a limit. A job can only change its own page |
 | `agent/chat.py`, `agent/claude.py` | What a conversation is to unshelve, and the adapter for Claude |
 | `agent/costs.py`, `agent/prices.json` | Prices with the date they were checked, the log of every call, and the limits |

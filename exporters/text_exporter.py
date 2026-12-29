@@ -6,6 +6,7 @@ from pathlib import Path
 
 from exporters.ocr_text import markup, page_texts, text_warning
 from exporters.types import ExportResult
+from pipeline.book.notation import plain
 
 
 def _blocks_to_markdown(blocks: list[dict]) -> str:
@@ -97,7 +98,7 @@ def export_text(project: dict, settings: dict, output_dir: Path) -> ExportResult
             parts.append(markup(ocr, "html")
                          or _blocks_to_html(ocr.get("blocks") or []))
         else:
-            parts.append(ocr.get("full_text", ""))
+            parts.append(plain(ocr.get("full_text", "")))
 
     separator = "\n\n---\n\n" if fmt == "Markdown" else ("\n\n" if fmt == "HTML" else "\n\n")
 

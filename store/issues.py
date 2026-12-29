@@ -16,6 +16,7 @@ from pathlib import Path
 
 from config import CACHE_DIR_NAME, PROJECT_FILE_NAME
 from pipeline.book.corrections import PageText, find_line, page_text
+from pipeline.book.notation import same_reading, together
 from store import lock
 from store.book import (BookError, _accept_reasons, _leave_out, change,
                         find_page, read_book)
@@ -23,6 +24,9 @@ from store.cache import ImageCache
 
 KINDS = ("text", "page", "missing scan", "duplicate scan")
 OPEN, WITH_AGENT, SETTLED = "open", "agent", "settled"
+
+# What a second model writes for print that it can't make out
+UNREADABLE = "[?]"
 
 # What the user can answer. "text": the recommended text, a text of their own,
 # as it was read, or (when the line is gone) nothing. The others: it is fine
@@ -199,6 +203,46 @@ def close(input_dir, number: int, how: str) -> dict:
                              f"which is for the user.")
         _settle(issue, how)
     return issue
+
+
+def second_reading(input_dir, number: int, line: int, second: str,
+                   ) -> str | None:
+    """Another model has read the printed *line* (counted from 0) that this
+    issue is about, without knowing what the issue recommends. Where it reads
+    the same, that settles the issue, as an agent's correction does. Otherwise
+    its reading becomes the recommendation. Returns what the line says now, or
+    None where the user is still asked."""
+    with change(input_dir) as project:
+        issue = find_issue(project, number)
+        page = text_of(project, issue["page"])
+        if issue["state"] != OPEN or page is None or line >= len(page.raw):
+            return None
+        settled = page.used.get(line)
+        if settled and settled["by_user"]:
+            return None
+        first = issue["text"]
+        if first is not None and same_reading(first, second):
+            says = together(first, second)
+            _put(project, issue["page"], page, {
+                "read": page.raw[line], "text": says, "line": line,
+                "by": lock.holder_name, "by_user": False, "issue": number},
+                line)
+            _settle(issue, f"Two models read the same: {says}")
+            return says
+        if UNREADABLE in second or not second:
+            issue["saw"] += (" (A second model could not make out all of this "
+                             "line either.)")
+        elif same_reading(second, page.lines[line]):
+            issue["saw"] += (" (A second model read the line as it is "
+                             "already.)")
+        else:
+            instead = f", instead of the first model's: {first}" \
+                if first is not None else ""
+            issue["saw"] += (f" (A second model read this line without knowing "
+                             f"what the first made of it. Its reading is the "
+                             f"one recommended now{instead})")
+            issue["text"] = second
+    return None
 
 
 def hand_back(input_dir, number: int, why: str) -> None:

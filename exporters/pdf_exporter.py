@@ -13,6 +13,7 @@ from fpdf.errors import FPDFUnicodeEncodingException
 
 from exporters.ocr_text import page_texts, text_warning
 from exporters.types import ExportResult
+from pipeline.book.notation import searchable
 
 
 _PAGE_SIZES_MM = {
@@ -261,7 +262,7 @@ def _placed_words(pdf: FPDF, ocr: dict) -> Iterator[tuple]:
             centre = slope * x + middle
             tops, bottoms = centre - height / 2, centre + height / 2
         for word, box, top, bottom in zip(line, boxes, tops, bottoms):
-            yield word["text"], box[0], top, box[2], bottom
+            yield searchable(word["text"]), box[0], top, box[2], bottom
 
 
 def _wrapped_block(pdf: FPDF, block: dict) -> Iterator[tuple]:
