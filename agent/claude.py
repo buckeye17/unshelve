@@ -19,7 +19,7 @@ from functools import lru_cache
 import anthropic
 
 from agent.chat import (CALLS, CUT_OFF, DONE, REFUSED, Answer, Call,
-                        ModelError, Part, Reply, Tokens, Tool)
+                        ModelError, Part, Reply, Tokens, Tool, asked_wait)
 
 _CACHE = {"type": "ephemeral"}
 
@@ -98,7 +98,7 @@ class ClaudeChat:
                     anthropic.InternalServerError) as exc:   # not billed
                 if wait is None:
                     raise
-                time.sleep(min(_asked_wait(exc) or wait, _LONGEST_WAIT))
+                time.sleep(min(asked_wait(exc) or wait, _LONGEST_WAIT))
 
     def answer(self, answers: list[Answer]) -> None:
         self._messages.append({"role": "user", "content": [
@@ -108,13 +108,6 @@ class ClaudeChat:
 
     def say(self, text: str) -> None:
         self._messages.append({"role": "user", "content": _blocks([text])})
-
-
-def _asked_wait(exc: anthropic.APIStatusError) -> float | None:
-    try:
-        return float(exc.response.headers.get("retry-after", ""))
-    except ValueError:
-        return None
 
 
 def _blocks(parts: list[Part]) -> list[dict]:

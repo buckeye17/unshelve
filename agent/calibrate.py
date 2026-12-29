@@ -1,7 +1,7 @@
 """Measures what a model costs on scanned books, and how well it does.
 
     1. count     the tokens of real requests; no answer is made, so no cost.
-                 Hosts of open-weight models have no counter: it is a guess
+                 Only Claude has a counter for them: for others it is a guess
     2. smoke     can the model read a picture, call a tool, finish a few pages?
     3. test set  the pages of test_set.json, those in Review twice
     4. book      one whole book, to see how close the estimate was

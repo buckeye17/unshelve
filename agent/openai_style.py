@@ -14,7 +14,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import math
 import os
 import time
 from contextlib import contextmanager
@@ -24,7 +23,8 @@ from typing import NamedTuple
 import openai
 
 from agent.chat import (CALLS, CUT_OFF, DONE, REFUSED, Answer, Call,
-                        ModelError, Part, Reply, Tokens, Tool)
+                        ModelError, Part, Reply, Tokens, Tool, asked_wait,
+                        guess_tokens)
 
 
 class Host(NamedTuple):
@@ -47,10 +47,8 @@ _LONGEST_WAIT = 120
 # The host gave up on a request it had begun, which may have cost money
 _GAVE_UP = {408, 504, 524}
 
-# Guesses on the high side. A picture: the most that Together counts for one.
-# English has about four letters to a token, other scripts fewer.
+# The most that Together counts for one
 _PICTURE_TOKENS = 6404
-_BYTES_PER_TOKEN = 3
 
 _ENDED = {"stop": DONE, "eos": DONE, "tool_calls": CALLS,
           "function_call": CALLS, "content_filter": REFUSED}
@@ -122,7 +120,7 @@ class OpenAIStyleChat:
             except (openai.RateLimitError, openai.InternalServerError) as exc:
                 if wait is None or exc.status_code in _GAVE_UP:
                     raise
-                time.sleep(min(_asked_wait(exc) or wait, _LONGEST_WAIT))
+                time.sleep(min(asked_wait(exc) or wait, _LONGEST_WAIT))
 
     def answer(self, answers: list[Answer]) -> None:
         pictures: list[Part] = []
@@ -149,9 +147,7 @@ class OpenAIStyleChat:
 
 
 def _guess(parts: list[Part]) -> int:
-    return sum(_PICTURE_TOKENS if isinstance(part, bytes) else
-               math.ceil(len(part.encode()) / _BYTES_PER_TOKEN) + 10
-               for part in parts)
+    return guess_tokens(parts, _PICTURE_TOKENS)
 
 
 def _content(parts: list[Part]) -> list[dict]:
@@ -205,13 +201,6 @@ def _tokens(usage, headers) -> Tokens:
                  (usage.total_tokens or 0) - usage.prompt_tokens)
     return Tokens(fresh=usage.prompt_tokens - cached, read=cached,
                   output=output)
-
-
-def _asked_wait(exc: openai.APIStatusError) -> float | None:
-    try:
-        return float(exc.response.headers.get("retry-after", ""))
-    except ValueError:
-        return None
 
 
 @contextmanager

@@ -81,12 +81,16 @@ def models() -> list[str]:
 
 
 def price_of(model: str) -> Price:
+    """As it is today."""
     table = _price_table()
     entry = dict(table["models"].get(model) or {})
     if not entry:
         raise CostError(f"There is no price for the model {model}, so its cost "
                         f"can't be limited. There are: {', '.join(models())}. "
                         f"Others go into agent/prices.json.")
+    for day, changed in sorted(entry.pop("from", {}).items()):
+        if day <= _now()[:10]:
+            entry.update(changed)
     return Price(model, entry.pop("provider"), table["checked"],
                  long_from=entry.pop("long_from", None),
                  long=entry.pop("long", None), rates=entry)

@@ -1,11 +1,13 @@
 """What a conversation with a model is to unshelve, whoever the provider is.
 
-Each provider has a thin adapter (agent.claude, agent.openai_style). It
-translates instructions, pictures, tools and token counts, and nothing else:
-what is asked, what it may cost and what the answer means is decided outside.
+Each provider has a thin adapter (agent.claude, agent.gemini,
+agent.openai_style). It translates instructions, pictures, tools and token
+counts, and nothing else: what is asked, what it may cost and what the answer
+means is decided outside.
 """
 from __future__ import annotations
 
+import math
 from typing import NamedTuple, Protocol
 
 # What is sent to a model: text, or a picture as a JPEG
@@ -92,4 +94,29 @@ def open_chat(provider: str, model: str, effort: str, instructions: str,
         from agent.openai_style import OpenAIStyleChat
         return OpenAIStyleChat(provider, model, effort, instructions, tools,
                                parts)
+    if provider == "gemini":
+        from agent.gemini import GeminiChat
+        return GeminiChat(model, effort, instructions, tools, parts)
     raise ModelError(f"There is no adapter for {provider}.")
+
+
+# ── For the adapters ──────────────────────────────────────────────────────────
+
+# English has about four letters to a token, other scripts fewer
+_BYTES_PER_TOKEN = 3
+
+
+def guess_tokens(parts: list[Part], picture: int) -> int:
+    """Rather too high. *picture*: the most tokens that one can have."""
+    return sum(picture if isinstance(part, bytes) else
+               math.ceil(len(part.encode()) / _BYTES_PER_TOKEN) + 10
+               for part in parts)
+
+
+def asked_wait(exc) -> float | None:
+    """The seconds after which a busy provider wants to be asked again.
+    *exc*: the error of its SDK."""
+    try:
+        return float(exc.response.headers.get("retry-after", ""))
+    except ValueError:
+        return None

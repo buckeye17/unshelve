@@ -1,9 +1,9 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** steps 1 to 5 of the order of work are done. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
-measured, and seven cheaper models on American hosts. A whole book with Opus cost 19% less than its
-estimate.
+**Status:** steps 1 to 6 of the order of work are built. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
+measured, and seven cheaper models on American hosts. Gemini is not measured yet: that needs a key. A
+whole book with Opus cost 19% less than its estimate.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -412,6 +412,50 @@ for the mix. This combination has not been run as a whole.
 - `tests/check_model_hosts.py` tries a model with a few real calls, `tests/calibrate_models.py` measures
   several at once, and `tests/compare_book_runs.py` compares whole books.
 
+### Gemini (step 6)
+
+`agent/gemini.py` is the adapter for Gemini, through Google's SDK and its Interactions API, which Google
+recommends over the older `generateContent`. **It has not talked to Google yet:** its tests use a server
+that follows a script, as there was no key. What to do first is below.
+
+| Model | Input | From the cache | Output | Put into the cache, from 2027-01-12 |
+|---|---|---|---|---|
+| `gemini-4-carbon` | $4.00 | $0.20 | $20.00 | $5.00 |
+| `gemini-4-neon` | $3.00 | $0.15 | $15.00 | $3.75 |
+| `gemini-helium` | $1.50 | $0.075 | $7.50 | $1.875 |
+| `gemini-3.5-flash-lite` | $0.30 | $0.03 | $2.50 | $0.30, as now |
+
+US dollars per million tokens, checked on 2026-12-28.
+
+- **Prices that change on a day** are in `agent/prices.json` under `from`. Until 2027-01-12, Gemini 4
+  charges nothing extra for the cache. What is measured before that day is reported as out of date
+  after it.
+- **Left out:** Gemini 3.8 Flash costs as much as Helium from 2027-01-01, and more from the cache. Gemini
+  3.1 Flash-Lite is shut down on 2027-05-07.
+- **Pictures** are sent at the finest resolution, `ultra_high`, about 2,240 tokens each. That is half of
+  what Claude gets for a page. Google recommends `high`, with half of that again, for most uses. Whether
+  the small print can be read is the first thing the test has to show.
+- **Token counts** in advance are a guess on the high side, as with the open-weight hosts: Google's counter
+  takes neither the instructions nor the tools.
+- **Efforts** are Gemini's thinking levels. All four models know low, medium and high; Neon and Helium
+  also xhigh. None knows max, and Google refuses the request.
+- **Blocked pages:** Google can hold back an answer that it takes for a copy of a published work
+  ("recitation"). Such a page becomes an issue, as when a model declines. How often that happens with
+  books is not known.
+- **Data:** with billing set up, Google does not use the pages to improve its products. Without billing it
+  may, and people may read them, so the key has to belong to a project with billing. unshelve asks
+  Google not to keep the conversation. Google still logs requests for a limited time against misuse,
+  and may keep the cache of Gemini 4 for up to 12 hours.
+- **A second safeguard:** a project can have a monthly spend cap in Google AI Studio, on the page Spend.
+  It can be overshot for about 10 minutes.
+
+To measure it, set `UNSHELVE_GEMINI_API_KEY`, open a new terminal, and run
+
+    uv run python -m tests.check_model_hosts gemini-helium gemini-3.5-flash-lite
+    uv run python cli.py calibrate --model gemini-helium
+
+The first costs a few cents. The second stops at $11.
+
 ## How the built-in agent works
 
 - The pipeline runs first, without a model. The agent only does what needs judgement.
@@ -466,7 +510,7 @@ The caps are starting points.
 
 | Step | What runs | What it tells us | Cap |
 |---|---|---|---|
-| 1. Count | Claude's and Gemini's token counters on the real requests. No answer is generated | Input tokens per page. Skipped for hosts without a counter | None needed |
+| 1. Count | Claude's token counter on the real requests. No answer is generated | Input tokens per page. For the others, a high guess | None needed |
 | 2. Smoke test | 5 pages | Whether the model sees images, calls tools properly and reports its token use | $1 |
 | 3. Test set | About 40 fixed pages, the flagged ones twice | Cost of each kind of page, how much it varies, and quality | $10 |
 | 4. Whole book | One complete book | Per-book work, and how close the estimate was | 3 × the estimate from step 3 |
@@ -505,7 +549,8 @@ before any limit is set.
 - "Loose" during testing never means none. The caps above and a maximum number of steps per page
   always apply, so a model stuck in a loop stops.
 - A second safeguard sits outside unshelve. Claude workspaces can have a monthly spending limit
-  in the Console. Whether the other providers offer one is checked when they are added.
+  in the Console, and Google's projects a spend cap in AI Studio. Whether Fireworks and Together offer
+  one is not checked.
 - The test is repeated when the model, the instructions, the image size or a price changes. The
   measured costs of real books show when the numbers have drifted.
 
@@ -526,7 +571,7 @@ report, and set limits there.
 | 3 (built) | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure (built) | A sample book has its real chapters and working footnotes |
 | 5 (built) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
-| 6 (Gemini is left) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
+| 6 (built; Gemini is not measured) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 
 You can already try the workflow with a coding agent: start it in this repository and give it the
@@ -538,10 +583,12 @@ folder of a book.
   providers before sending them pages.
 - **Open-weight models:** on 2026-12-27, Together AI listed seven models that read images and call
   tools, from $0.15 to $3.00 per million input tokens. Such lists change often.
-- **Gemini prices:** not confirmed for this plan, as Google's pricing page didn't load.
 
 Sources, read 2026-12-27: [Claude image sizes and token costs](https://platform.claude.com/docs/en/build-with-claude/vision),
 [Claude workspace limits](https://platform.claude.com/docs/en/manage-claude/workspaces),
 [Claude batch processing](https://platform.claude.com/docs/en/build-with-claude/batch-processing),
 [Gemini token counting](https://ai.google.dev/gemini-api/docs/tokens),
+Gemini's [prices](https://ai.google.dev/gemini-api/docs/pricing), [cache](https://ai.google.dev/gemini-api/docs/caching),
+[picture sizes](https://ai.google.dev/gemini-api/docs/media-resolution), [billing](https://ai.google.dev/gemini-api/docs/billing)
+and [terms](https://ai.google.dev/gemini-api/terms) (read 2026-12-28),
 [Together AI models](https://docs.together.ai/docs/serverless/models).

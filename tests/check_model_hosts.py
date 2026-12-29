@@ -1,5 +1,6 @@
 """Ask models one small thing each, to see whether their hosts work as
-agent.openai_style expects. This costs real money, about a cent a model.
+agent.gemini and agent.openai_style expect. This costs real money, about a
+cent a model.
 
     python -m tests.check_model_hosts [<model> ...]
 
@@ -13,7 +14,7 @@ from __future__ import annotations
 import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from agent import costs, jobs, openai_style
+from agent import costs, jobs
 from agent.calibrate import _SmokeBox, _number_picture
 from agent.chat import ModelError, open_chat
 from agent.conversation import converse
@@ -59,7 +60,7 @@ def check(model: str, effort: str = "medium") -> str:
 
 def main() -> None:
     names = sys.argv[1:] or [m for m in costs.models() if costs.price_of(
-        m).provider in openai_style.HOSTS]
+        m).provider != "claude"]
     with ThreadPoolExecutor(len(names)) as pool:
         # As they come: one slow model shouldn't hide the others
         for report in as_completed([pool.submit(check, n) for n in names]):
