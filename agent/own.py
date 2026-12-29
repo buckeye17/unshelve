@@ -14,7 +14,7 @@ from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Done, choose,
                             layout_of, lines_to_read_again, measured_together,
                             run_book, warnings, work_left)
 from agent.chat import ModelError
-from agent.jobs import BOOK, CLEAN, FLAGGED, TEXT
+from agent.jobs import BOOK, CLEAN, FLAGGED, SETUP, TEXT
 from store.book import open_book
 
 EXPECTED = (*commands.EXPECTED, costs.CostError, ModelError)
@@ -22,7 +22,7 @@ EXPECTED = (*commands.EXPECTED, costs.CostError, ModelError)
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 
 # What the kinds of work are called in *models*
-WORK = {"review": FLAGGED, "look-over": CLEAN, "proofread": TEXT,
+WORK = {"setup": SETUP, "review": FLAGGED, "look-over": CLEAN, "proofread": TEXT,
         "chapters": BOOK}
 
 
@@ -46,14 +46,15 @@ def run(book: str, *, model: str | None = None,
         effort: Effort = DEFAULT_EFFORT, models: dict | None = None,
         proofread: bool = False, export: list[str] | None = None,
         overwrite: bool = False, limit: float | None = None) -> bool:
-    """Let unshelve's own agent take a book through its work: process it,
+    """Let unshelve's own agent take a book through its work: choose the tools
+    and settings on sample pages, unless that is done, process the book,
     settle the pages in Review, look over the others, with *proofread* compare
     the text with the print, and *export* the formats named (pdf, epub, text)
     when nothing waits for the user. *model* does all kinds of work; without
-    it, GLM-5.3 Flash on Fireworks does them, and Claude Opus the pages in
-    Review. *models* gives kinds of work a model of their own, and an effort
+    it, GLM-5.3 Flash on Fireworks does them, and Claude Opus the setup and
+    the pages in Review. *models* gives kinds of work a model of their own, and an effort
     if wanted, such as review=claude-opus-5-6 proofread=claude-sonnet-5-6:high;
-    the kinds are review, look-over, proofread and chapters. This costs money.
+    the kinds are setup, review, look-over, proofread and chapters. This costs money.
     The estimate comes first, and the run pauses before 1.5 times that, or
     before *limit* dollars. Run it again to go on, also after settling issues
     in the web app."""
@@ -90,7 +91,7 @@ def estimate(book: str, *, model: str | None = None,
     unmeasured = dict.fromkeys(
         f"{engine.price.model} with effort {engine.effort}: run calibrate to "
         f"measure it." for kind, engine in engines.items()
-        if work[kind] and engine.result is None)
+        if work.get(kind) and engine.result is None)
     return "\n".join([
         describe_work(work, engines, None if known is None else known + again,
                       again),

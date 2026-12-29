@@ -114,6 +114,8 @@ unshelve/
 ├── pipeline/
 │   ├── registry.py          # Tool registry — maps stage names to lists of ToolSpec dicts
 │   ├── runner.py            # Executes the full pipeline for a page or batch
+│   ├── recipe.py            # The tools and settings of a whole book: what can be chosen, and what is
+│   ├── trial.py             # Tries tools and settings on a few pages, without saving anything
 │   ├── stages/
 │   │   ├── __init__.py
 │   │   ├── tool_spec.py     # ToolSpec TypedDict, ToolResult TypedDict, OcrResult TypedDict

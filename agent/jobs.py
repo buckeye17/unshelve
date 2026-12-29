@@ -6,7 +6,7 @@ take a single step; the tools are there for the rest. The instructions are the
 sections of the guide that coding agents read too, so the rules are written
 down once.
 
-There are three sets of instructions, each with its tools. They come first in
+There are four sets of instructions, each with its tools. They come first in
 every request and never change within a set, or the provider's cache would not
 work.
 """
@@ -24,10 +24,15 @@ from pipeline.book.review import book_facts, is_cover, open_reasons, shape
 from store.book import kept_pages, read_book
 from store.issues import OPEN, WITH_AGENT, text_of, unsettled
 
-# The kinds of work whose cost is measured
-FLAGGED, CLEAN, TEXT, BOOK = KINDS = ("flagged", "clean", "text", "book")
-KIND_NAMES = {FLAGGED: "pages in Review", CLEAN: "pages looked over",
-              TEXT: "pages proofread", BOOK: "title and chapters"}
+# The kinds of work. The cost of all but the first is measured
+SETUP, FLAGGED, CLEAN, TEXT, BOOK = KINDS = (
+    "setup", "flagged", "clean", "text", "book")
+KIND_NAMES = {SETUP: "setting up the book", FLAGGED: "pages in Review",
+              CLEAN: "pages looked over", TEXT: "pages proofread",
+              BOOK: "title and chapters"}
+
+# In place of a step: pages that issues were raised about
+ISSUES = "issues"
 
 # How the journal, the issues and the corrections name it
 AGENT = "unshelve's agent"
@@ -37,7 +42,7 @@ AGENT = "unshelve's agent"
 _FULL, _HALF, _SMALL = 1754, 1200, 800
 
 # Steps after which a model has lost its way
-MOST_STEPS = {FLAGGED: 14, CLEAN: 12, TEXT: 16, BOOK: 40}
+MOST_STEPS = {SETUP: 24, FLAGGED: 14, CLEAN: 12, TEXT: 16, BOOK: 40}
 
 # A missing scan is raised on the last page before the gap, so the pages this
 # near may be flagged because of it
@@ -101,6 +106,18 @@ pages. Look at the title page, the page with the copyright and the contents \
 pages. Set what is missing or wrong, and leave alone what is right."""
 
 
+_SETUP = """\
+This job is about how the whole book is processed. unshelve's own tools do that \
+page by page, without a model; you choose the tools and settings they work \
+with. Either the book has not been processed yet, and you get a trial on sample \
+pages. Or it has been, the same thing had to be put right on several pages, and \
+you get those pages.
+
+Most books come out best with the standard, so change a step only for a fault \
+that you see on the pages. Your last call is finish_setup, also when nothing \
+is to be changed, unless you are told that the book was set up before."""
+
+
 def _guide_section(heading: str) -> str:
     guide = commands.guide()
     match = re.search(rf"^## {re.escape(heading)}\n.*?(?=^## |\Z)", guide,
@@ -123,6 +140,9 @@ class Family(NamedTuple):
 
 _c = commands
 FAMILIES = {
+    "setup": Family(_SETUP, ("Setting up a book",), (
+        _c.steps, _c.sample, _c.try_step, _c.set_step, _c.look, _c.sheet,
+        _c.close_issue, _c.report_fault, _c.finish_setup)),
     "pages": Family(_PAGES, (
         "Reasons for Review", "What you may decide",
         "Setting a crop by hand"), (
@@ -136,16 +156,19 @@ FAMILIES = {
         _c.structure, _c.look, _c.sheet, _c.read_text, _c.set_details,
         _c.set_outline, _c.correct_text, _c.raise_issue, _c.close_issue)),
 }
-FAMILY_OF = {FLAGGED: "pages", CLEAN: "pages", TEXT: "text", BOOK: "book"}
+FAMILY_OF = {SETUP: "setup", FLAGGED: "pages", CLEAN: "pages", TEXT: "text", BOOK: "book"}
 
 
 def fingerprint() -> str:
     """Changes with whatever makes a measured cost out of date: the
-    instructions, the tools and the size of the pictures."""
+    instructions, the tools and the size of the pictures. The setup of a book
+    is not measured."""
     from agent.toolbox import as_tool
     return _key([(family.instructions(), [as_tool(t) for t in family.tools])
-                 for family in FAMILIES.values()]
-                + [_FULL, _HALF, _SMALL, MOST_STEPS])
+                 for name, family in FAMILIES.items() if name != "setup"]
+                + [_FULL, _HALF, _SMALL,
+                   {kind: most for kind, most in MOST_STEPS.items()
+                    if kind != SETUP}])
 
 
 def _key(value) -> str:
@@ -234,6 +257,45 @@ def _shown(project: dict, position: int, view: str, size: int) -> list[Part]:
     except NoPicture as exc:
         return [f"p.{position}, {view}: {exc}"]
     return [f"p.{position}. {shows}", jpeg]
+
+
+def set_up(project: dict) -> Job:
+    """Choose the tools and settings before the book is processed."""
+    folder = project["input_dir"]
+    trial = commands.sample(folder)
+
+    def left() -> str | None:
+        return None if read_book(folder)["setup"] else \
+            "record with finish_setup what you have found."
+    return Job(SETUP, None, [
+        f"A book of {len(project['pages'])} scans is to be set up. Its steps, "
+        f"and what there is to choose:\n\n{commands.steps(folder)}\n\n"
+        f"Sample pages with these steps:\n{trial.text}", trial.jpeg], left)
+
+
+def recurring(project: dict, what: str, found: dict[int, str]) -> Job:
+    """The same thing had to be done on these pages (position -> what was said
+    about it): is that a matter for the whole book? *what* is a step, or
+    ISSUES."""
+    folder = project["input_dir"]
+    pages = list(found)[:commands._MOST_SHEET_PAGES]
+    sheet = commands.sheet(folder, ",".join(map(str, pages)), "before_crop"
+                           if what == "crop" else "finished")
+    told = "\n".join(f"p.{i}: {found[i]}" for i in pages)
+    did = "issues were raised about" if what == ISSUES else \
+        f"the step {what} was changed by hand on"
+    ends = "Close the issues that the change settles, once a trial has shown " \
+           "it." if what == ISSUES else \
+        "What was set by hand on these pages is then taken back."
+    return Job(SETUP, None, [
+        f"This book was set up before, and is processed. Since then {did} "
+        f"{len(found)} pages. Find out whether they have a fault in common.\n"
+        f"- If another tool or setting cures it, choose that with set_step. "
+        f"unshelve then processes every page again. {ends}\n"
+        f"- If none does, describe the fault with report_fault.\n"
+        f"- If the pages have nothing in common, use no tool and say so.\n\n"
+        f"What was done:\n{told}\n\nThe steps, and what there is to "
+        f"choose:\n\n{commands.steps(folder)}", sheet.text, sheet.jpeg])
 
 
 def review(project: dict, position: int) -> Job:

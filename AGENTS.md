@@ -33,7 +33,8 @@ for every book, not the one page.
   they name. `tests/compare_books.py` compares whole books that two versions processed.
   For the EPUB, `tests/check_epub.py` checks the file and `tests/compare_epubs.py` its words.
   `tests/compare_notes.py` compares the footnotes that two versions find.
-  `tests/check_queue.py` takes sample books through the queue with a scripted model, for free.
+  `tests/check_queue.py` takes sample books through the queue with a scripted model, for free, and
+  `tests/check_setup.py` a book through a run that begins with choosing its tools and settings.
 - Commit to `main` and push. The message says what changes in the output: `unshelve changes <book>`
   shows it to the user to decide which books to process again.
 - Commit before processing a book for real. Pages made by code with uncommitted changes are

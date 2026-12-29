@@ -19,6 +19,7 @@ SCAN, FINISHED, BEFORE_CROP = "scan", "finished", "before_crop"
 _RULER = 34             # width of the ruler, in pixels of the picture
 _TICK_GAP = 90          # fewest pixels between two numbers on it
 _BOX_COLOUR = (220, 30, 30)
+_TRIAL_COLOUR = (20, 90, 235)
 _FRAME = 3              # width of the frame around the crop box
 _SHEET_COLUMNS = 4
 _CELL = (380, 540)
@@ -63,14 +64,14 @@ def _crop_box(page: dict) -> list | None:
 
 
 def _frame(part: Image.Image, box: list, left: int, top: int,
-           scale: float) -> None:
+           scale: float, colour: tuple = _BOX_COLOUR) -> None:
     """Around the box rather than on its edge, where it would hide whether a
     letter is cut off."""
     x0, y0, x1, y1 = (round((v - o) * scale)
                       for v, o in zip(box, (left, top) * 2))
     ImageDraw.Draw(part).rectangle(
         (x0 - _FRAME, y0 - _FRAME, x1 + _FRAME - 1, y1 + _FRAME - 1),
-        outline=_BOX_COLOUR, width=_FRAME)
+        outline=colour, width=_FRAME)
 
 
 def line_picture(project: dict, page: dict, box) -> bytes:
@@ -116,6 +117,81 @@ def sheet(project: dict, pages: list[tuple[int, dict, str]],
             out.paste(image, (x + 5, y + 27))
         draw.text((x + 6, y + 3), f"p.{position}  {caption}", font=font,
                   fill=(255, 255, 140))
+    return _jpeg(out)
+
+
+# ── Pages that were only tried (pipeline.trial) ───────────────────────────────
+
+# The room for one picture where so many pages, or fewer, are shown together
+_TRIED_CELLS = {1: (1150, 1650), 2: (680, 980), 4: (620, 900), 6: (460, 660)}
+_TRIED_SMALL = (310, 450)
+MOST_COMPARED = 6           # pages in one comparison
+
+
+def tried_size(pages: int) -> tuple[int, int]:
+    return next((cell for most, cell in _TRIED_CELLS.items()
+                 if pages <= most), _TRIED_SMALL)
+
+
+def tried_sheet(tried: list[tuple[int, object]]) -> bytes:
+    """Every page twice: what the crop step gets with the crop box in red, and
+    the finished page. *tried*: (position from 1, trial.Tried)."""
+    cell = tried_size(len(tried))
+    tiles = []
+    for position, page in tried:
+        if page.now.uncropped is not None:
+            tiles.append((f"p.{position}  before the crop",
+                          _boxed(page.now.uncropped, page.scale,
+                                 (page.now.crop_box, _BOX_COLOUR))))
+        tiles.append((f"p.{position}  finished",
+                      Image.fromarray(page.now.finished)))
+    return _tiles(tiles, cell, 2 if len(tried) == 1 else
+                  4 if len(tried) <= 6 else 8)
+
+
+def comparison(tried: list[tuple[int, object]], step: str) -> bytes:
+    """What the trial changes on these pages. For the crop: both boxes on the
+    page. Otherwise now and trial side by side, as a close-up of the greatest
+    difference where the pages have the same size."""
+    cell = tried_size(len(tried))
+    tiles, close = [], False
+    for position, page in tried:
+        if step == "crop" and page.now.uncropped is not None:
+            tiles.append((f"p.{position}", _boxed(
+                page.now.uncropped, page.scale,
+                (page.now.crop_box, _BOX_COLOUR),
+                (page.trial.crop_box, _TRIAL_COLOUR))))
+            continue
+        close = close or page.close is not None
+        for name, image in zip(("now", "trial"), page.close or (
+                page.now.finished, page.trial.finished)):
+            tiles.append((f"p.{position}  {name}", Image.fromarray(image)))
+    if close:
+        cell = (570, 420) if len(tried) > 1 else (760, 560)
+    return _tiles(tiles, cell, 4 if len(tiles) > 2 else len(tiles))
+
+
+def _boxed(image: np.ndarray, scale: float, *boxes) -> Image.Image:
+    out = Image.fromarray(image).convert("RGB")
+    for box, colour in boxes:
+        if box:
+            _frame(out, box, 0, 0, scale, colour)
+    return out
+
+
+def _tiles(tiles: list[tuple[str, Image.Image]], cell: tuple[int, int],
+           columns: int) -> bytes:
+    """Pictures with their captions, side by side."""
+    cell_w, cell_h = cell[0] + 10, cell[1] + 32
+    out = Image.new("RGB", (min(len(tiles), columns) * cell_w,
+                            -(-len(tiles) // columns) * cell_h), (90, 90, 90))
+    draw, font = ImageDraw.Draw(out), ImageFont.load_default(18)
+    for k, (caption, image) in enumerate(tiles):
+        x, y = k % columns * cell_w, k // columns * cell_h
+        image = image.convert("RGB")
+        image.thumbnail(cell, Image.LANCZOS)
+        out.paste(image, (x + 5, y + 27))
+        draw.text((x + 6, y + 3), caption, font=font, fill=(255, 255, 140))
     return _jpeg(out)
 
 

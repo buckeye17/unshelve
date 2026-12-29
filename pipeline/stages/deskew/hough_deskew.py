@@ -15,12 +15,17 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Max skew angle (°)",
         "min": 1, "max": 20, "step": 1, "default": 10,
+        "about": "A page is never taken to lean more than this. Raise it "
+                 "when pages lie more slanted, lower it when slanted "
+                 "artwork misleads the step.",
     },
     {
         "name": "min_line_length_ratio",
         "type": "slider",
         "label": "Min line length (% of image width)",
         "min": 5, "max": 50, "step": 5, "default": 20,
+        "about": "How long a line must be to count. Lower it for narrow "
+                 "columns and verse.",
     },
 ]
 
@@ -101,6 +106,7 @@ TOOL: ToolSpec = {
     "stage": "deskew",
     "name": "hough_deskew",
     "display_name": "Hough Transform Deskew",
+    "about": "Levels the page by its lines of print. The standard.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

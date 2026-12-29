@@ -12,6 +12,7 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Max search angle (°)",
         "min": 1, "max": 20, "step": 1, "default": 10,
+        "about": "A page is never taken to lean more than this.",
     },
     {
         "name": "angle_step",
@@ -77,6 +78,9 @@ TOOL: ToolSpec = {
     "stage": "deskew",
     "name": "projection_profile_deskew",
     "display_name": "Projection Profile Deskew",
+    "about": "Levels the page by how full its rows are, to a fifth of a "
+             "degree. For print with hardly any straight lines, where "
+             "the standard tool finds nothing to go by.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

@@ -28,18 +28,26 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Max midtone pixels (%)",
         "min": 2, "max": 40, "step": 1, "default": 15,
+        "about": "A page with more grey than this stays as it is. Lower "
+                 "it when photographs come out black and white, raise it "
+                 "when plain pages of text stay grey.",
     },
     {
         "name": "window_size",
         "type": "slider",
         "label": "Window size (odd px)",
         "min": 11, "max": 101, "step": 10, "default": 41,
+        "about": "How far around a stroke its paper is judged by. Raise "
+                 "it, up to 101, when large or grey letters come out "
+                 "hollow; lower it when shadows turn black.",
     },
     {
         "name": "preserve_highlights",
         "type": "checkbox",
         "label": "Preserve yellow highlighting",
         "default": True,
+        "about": "Keep yellow marker yellow. Without it a marked page "
+                 "stays in colour as a whole.",
     },
 ]
 
@@ -198,6 +206,9 @@ TOOL: ToolSpec = {
     "stage": "binarize",
     "name": "auto_binarize",
     "display_name": "Auto Binarize",
+    "about": "Makes pages of text black on white and leaves pages with "
+             "photographs or colour as they are. Turn it off when greys "
+             "or colours matter throughout.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

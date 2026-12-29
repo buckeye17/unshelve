@@ -20,14 +20,18 @@ from agent.chat import Answer, Call, Tool
 _ANY_PAGE = {commands.raise_issue}
 
 
+# The book is filled in, and the user is not there to ask for anything
+_NOT_OFFERED = ("book", "asked")
+
+
 @lru_cache(maxsize=None)
 def _arguments(command):
-    """The command's arguments but the book, as a model that checks them."""
+    """The command's arguments, as a model that checks them."""
     fields = {
         p.name: (p.annotation,
                  ... if p.default is inspect.Parameter.empty else p.default)
         for p in inspect.signature(command, eval_str=True).parameters.values()
-        if p.name != "book"}
+        if p.name not in _NOT_OFFERED}
     return create_model(command.__name__, __config__=ConfigDict(
         extra="forbid", coerce_numbers_to_str=True), **fields)
 

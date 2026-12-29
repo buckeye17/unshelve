@@ -14,10 +14,12 @@ from __future__ import annotations
 import os
 import threading
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
 from config import (CACHE_DIR_NAME, DEFAULT_STAGE_CONFIGS, PROJECT_FILE_NAME,
                     STAGE_ORDER, SUPPORTED_EXTENSIONS, images_dir)
+from store import lock
 from store.cache import ImageCache
 from store.lock import BookBusy, book_lock
 from store.project import Page, Project, StageConfig, store_transforms
@@ -357,18 +359,98 @@ def _accept_reasons(page: dict, reasons: list[str]) -> None:
     page["reviewed_as"] = shape(page) if reasons else None
 
 
-def set_stage_enabled(input_dir, stage: str, enabled: bool) -> None:
-    with change(input_dir) as project:
-        find_stage(project, stage)["enabled"] = enabled
+def set_stage_enabled(input_dir, stage: str, enabled: bool,
+                      why: str = "") -> None:
+    set_stage(input_dir, stage, enabled=enabled, why=why)
 
 
-def set_stage_tool(input_dir, stage: str, tool_name: str) -> None:
-    """The tool the whole book uses for a stage. Values set by hand for the
-    whole book belonged to the earlier tool and go."""
+def set_stage_tool(input_dir, stage: str, tool_name: str,
+                   why: str = "") -> None:
+    set_stage(input_dir, stage, tool_name=tool_name, why=why)
+
+
+def set_stage(input_dir, stage: str, *, enabled: bool | None = None,
+              tool_name: str | None = None, settings: dict | None = None,
+              why: str = "", asked: bool = False) -> dict:
+    """How the whole book goes through a stage, and who has decided it.
+    *asked*: it is what the user wants, although an agent does it.
+    *settings* are changed, those not named stay; None as a value goes back to
+    the tool's own. With another tool the settings of the earlier one go, and
+    the values set by hand for the whole book. Returns the stage's settings."""
     with change(input_dir) as project:
         cfg = find_stage(project, stage)
-        if cfg["tool_name"] != tool_name:
-            cfg.update(tool_name=tool_name, manual_params={})
+        if tool_name is not None:
+            _use_tool(cfg, tool_name)
+        if settings is not None:
+            cfg["params"] = {name: value for name, value in
+                             {**cfg["params"], **settings}.items()
+                             if value is not None}
+        if enabled is not None:
+            cfg["enabled"] = enabled
+        cfg["choice"] = _choice(why, asked)
+        return cfg
+
+
+def _use_tool(cfg: dict, tool_name: str) -> None:
+    if cfg["tool_name"] != tool_name:
+        # The margins of the book are no setting of the tool
+        design = {name: value for name, value in cfg["params"].items()
+                  if name == "book_design"}
+        cfg.update(tool_name=tool_name, params=design, manual_params={})
+
+
+def standard_stage(input_dir, stage: str, why: str = "",
+                   asked: bool = False) -> dict:
+    """Back to how unshelve does the stage on any book. Whether the text is
+    read stays. Returns the stage's settings."""
+    standard = next(c for c in DEFAULT_STAGE_CONFIGS if c["stage"] == stage)
+    with change(input_dir) as project:
+        cfg = find_stage(project, stage)
+        design = {name: value for name, value in cfg["params"].items()
+                  if name == "book_design"}
+        cfg.update(tool_name=standard["tool_name"], params=design,
+                   manual_params={}, choice=_choice(why, asked))
+        if stage != "ocr":
+            cfg["enabled"] = standard["enabled"]
+        return cfg
+
+
+def _choice(why: str = "", asked: bool = False) -> dict:
+    return {"by": lock.holder_name,
+            "by_user": asked or lock.user_at_work(),
+            "at": _now(), "why": why.strip()}
+
+
+def _now() -> str:
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def set_setup(input_dir, filenames: list[str], why: str) -> None:
+    """The steps are chosen for the book as a whole, after a look at these
+    pages."""
+    from version import loaded_commit
+    with change(input_dir) as project:
+        for filename in filenames:
+            find_page(project, filename)
+        project["setup"] = {"by": lock.holder_name, "at": _now(),
+                            "commit": loaded_commit(), "why": why.strip(),
+                            "pages": filenames}
+
+
+def add_fault(input_dir, stage: str, filenames: list[str], saw: str) -> None:
+    """Note what a stage gets wrong on several pages (store.project.Fault). A
+    later note about the same stage and pages replaces the earlier one."""
+    from version import loaded_commit
+    with change(input_dir) as project:
+        find_stage(project, stage)
+        for filename in filenames:
+            find_page(project, filename)
+        project["faults"] = [
+            fault for fault in project["faults"]
+            if fault["step"] != stage or set(fault["pages"]) - set(filenames)
+        ] + [{"step": stage, "saw": saw.strip(), "pages": filenames,
+              "by": lock.holder_name, "at": _now(),
+              "commit": loaded_commit()}]
 
 
 def set_stages(input_dir, tools: dict[str, str],
@@ -378,8 +460,11 @@ def set_stages(input_dir, tools: dict[str, str],
     settings."""
     with change(input_dir) as project:
         for cfg in project["stage_configs"]:
-            cfg["tool_name"] = tools.get(cfg["stage"]) or cfg["tool_name"]
+            before = cfg["tool_name"], cfg["manual_params"]
+            _use_tool(cfg, tools.get(cfg["stage"]) or cfg["tool_name"])
             cfg["manual_params"] = manual_params.get(cfg["stage"], {})
+            if before != (cfg["tool_name"], cfg["manual_params"]):
+                cfg["choice"] = _choice()
         return project["stage_configs"]
 
 

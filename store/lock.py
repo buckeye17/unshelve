@@ -22,6 +22,14 @@ LOCK_FILE_NAME = "book.lock"
 # How this process is named to the others; the web app sets its own.
 holder_name = "another unshelve process"
 
+# The names of a process in which the user acts, not an agent
+THE_USER = ("the web app", "the command line")
+
+
+def user_at_work() -> bool:
+    return holder_name in THE_USER
+
+
 # Seconds to wait for a book that is in use, unless the caller says otherwise
 DEFAULT_WAIT = 5.0
 

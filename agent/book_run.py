@@ -1,7 +1,8 @@
 """The built-in agent takes a whole book through its jobs.
 
-    process -> pages in Review -> a look at every other page -> (process again
-    if a crop has changed) -> proofreading -> title and chapters -> export
+    set up on sample pages -> process -> pages in Review -> a look at every
+    other page -> (process again if a crop has changed) -> proofreading ->
+    title and chapters -> export
 
 What it does to the book it does with the tools of agent.commands, so the
 journal and the issues are the same as with a coding agent. Which pages are
@@ -18,20 +19,23 @@ from typing import Callable, NamedTuple
 
 import version
 from agent import commands, costs, jobs, second_reading
-from agent.chat import ModelError, open_chat
+from agent.chat import ModelError, Tokens, open_chat
 from agent.conversation import FINISHED, Outcome, converse
 from agent.costs import CostError, Limit, OverLimit, Spending
-from agent.jobs import (BOOK, CLEAN, FLAGGED, KIND_NAMES, KINDS, TEXT, Job,
-                        agent_name)
+from agent.jobs import (BOOK, CLEAN, FLAGGED, ISSUES, KIND_NAMES, KINDS,
+                        SETUP, TEXT, Job, agent_name)
 from agent.toolbox import Toolbox
+from pipeline import recipe
 from store import lock
-from store.book import find_stage, kept_pages, open_book, read_book
+from store.book import (find_stage, kept_pages, open_book, read_book,
+                        set_setup)
 from store.cache import ImageCache
 from store.files import replace_file
-from store.issues import WITH_AGENT, Reading, hand_back, unsettled
+from store.issues import OPEN, WITH_AGENT, Reading, hand_back, unsettled
 from store.issues import second_reading as settle_line
 from store.issues import second_reading_of_correction as check_line
-from store.journal import record
+from store.journal import entries, record
+from store.project import page_overrides
 
 DONE_FILE_NAME = "agent.unshelve.json"
 
@@ -57,6 +61,17 @@ _UNMEASURED = 1.0
 # How many pages of a book are in Review before anybody has looked: 159 of 2,519
 # in the first nine books
 _SHARE_IN_REVIEW = 0.06
+
+# A book of fewer scans is not worth setting up: looking at every page costs
+# less than that
+_LEAST_FOR_SETUP = 24
+# What setting up a book takes, as counted on paper: about six steps with a
+# picture each. Not measured
+_SETUP_TOKENS = Tokens(written=35_000, read=150_000, output=8_000)
+# So many pages with the same step changed by hand, or with an issue, may have
+# a fault in common that can be cured for the whole book. The agent is asked
+# again when there are so many times as many, and then no more
+_RECURRING, _MANY_MORE, _MOST_ASKED = 4, 3, 2
 
 # What the limit for all books of a month is called
 MONTH = "this month"
@@ -103,14 +118,18 @@ def choose(model: str | None, effort: str,
            ) -> dict[str, Engine]:
     """The engine for each kind of work: *models* has the (model, effort) of
     those that differ from *model* and *effort*. Without a *model* it is the
-    default one, with another for the pages in Review. Raises CostError for a
-    model without a price."""
+    default one, with another for the pages in Review. That one also sets up
+    the book, unless *models* says otherwise. Raises CostError for a model
+    without a price."""
+    models = dict(models or {})
     if model is None:
         model = DEFAULT_MODEL
-        models = {FLAGGED: (DEFAULT_FOR_REVIEW, effort), **(models or {})}
+        models.setdefault(FLAGGED, (DEFAULT_FOR_REVIEW, effort))
+    if FLAGGED in models:
+        models.setdefault(SETUP, models[FLAGGED])
     chosen = {}
     for kind in KINDS:
-        name, how = (models or {}).get(kind, (model, effort))
+        name, how = models.get(kind, (model, effort))
         chosen[kind] = Engine(costs.price_of(name), how, measured(name, how))
     return chosen
 
@@ -189,6 +208,12 @@ def cost_of_second(engines: dict[str, Engine], lines: int,
         if reader else 0.0
 
 
+def cost_of_setup(engines: dict[str, Engine], scans: int) -> float:
+    """About what choosing the tools and settings of a book costs."""
+    return engines[SETUP].price.cost(_SETUP_TOKENS) \
+        if scans >= _LEAST_FOR_SETUP else 0.0
+
+
 def forecast(scans: int, engines: dict[str, Engine], proofread: bool,
              epub: bool) -> float | None:
     """About what a book of so many scans costs, before it is processed and
@@ -199,7 +224,8 @@ def forecast(scans: int, engines: dict[str, Engine], proofread: bool,
     cost = estimate_cost(measured_together(engines), {
         FLAGGED: range(flagged), CLEAN: range(scans - flagged),
         TEXT: range(read), BOOK: [0] if epub else []})
-    return None if cost is None else cost + cost_of_second(engines, 0, read)
+    return None if cost is None else cost + cost_of_setup(engines, scans) \
+        + cost_of_second(engines, 0, read)
 
 
 # ── Following a run ───────────────────────────────────────────────────────────
@@ -227,6 +253,8 @@ class Follow:
 
 # ── What is done ──────────────────────────────────────────────────────────────
 
+_RECIPE = "recipe"      # in Done: the steps that all pages were processed with
+
 class Done:
     """Which pages have been looked over and proofread, each with the state
     of the page that this holds good for."""
@@ -240,6 +268,13 @@ class Done:
 
     def has(self, kind: str, name: str, key: str) -> bool:
         return self._keys.get(kind, {}).get(name) == key
+
+    def is_empty(self) -> bool:
+        """Whether the agent has looked at none of the pages yet."""
+        return not set(self._keys) - {_RECIPE}
+
+    def names(self, kind: str) -> dict[str, str]:
+        return dict(self._keys.get(kind, {}))
 
     def add(self, kind: str, name: str, key: str) -> None:
         self._keys.setdefault(kind, {})[name] = key
@@ -331,6 +366,8 @@ class Worker:
                         for error in toolbox.broken]
         if outcome.ended == FINISHED:
             return outcome
+        if job.kind == SETUP:       # the standard steps will do
+            return outcome._replace(text=f"Not finished, as {outcome.ended}.")
         raised = self._put_to_user(job, outcome.ended)
         return outcome._replace(text=f"Not finished, as {outcome.ended}. " + (
             "It is raised as an issue." if raised else
@@ -443,9 +480,11 @@ def run_book(folder: str, model: str | None = None,
     is spent."""
     engines, epub = choose(model, effort, models), "epub" in export
     needed = needed_kinds(proofread, epub)
+    to_set_up = _is_to_be_set_up(folder, renew)
     # Now, not after processing: is there an estimate to come, is there a
     # sign-in, and are the models known?
-    used = {str(engines[kind]): engines[kind] for kind in needed}
+    used = {str(engines[kind]): engines[kind]
+            for kind in (*needed, *([SETUP] if to_set_up else []))}
     if limit is None and (engine := not_measured(engines, needed)):
         raise CostError(
             f"{engine.price.model} has not been measured with effort "
@@ -458,8 +497,28 @@ def run_book(folder: str, model: str | None = None,
     result = measured_together(engines)
     names = dict.fromkeys(engine.price.model for engine in used.values())
     with costs.only_run(), _named(agent_name(", ".join(names))):
-        project = _prepare(folder, renew, say, follow)
+        # What the work costs is known once the book is processed
+        run_limit = Limit("this run", limit if limit is not None else
+                          max(spare, _UNMEASURED))
+        limits = [run_limit]
+        if (month := costs.month_limit()) is not None:
+            limits.append(Limit(MONTH, month, costs.spent_in_month()))
+        spending = {}
+        for kind in (*needed, SETUP):
+            engine = engines[kind]
+            spending.setdefault(str(engine), Spending(
+                engine.price, engine.effort, limits))
+        worker = Worker(folder, {kind: spending[str(engines[kind])]
+                                 for kind in (*needed, SETUP)},
+                        page_limits(result), say, opener, follow)
         done = Done(folder)
+        try:
+            if to_set_up:
+                _set_up(worker, done)
+        except (OverLimit, ModelError) as exc:
+            say(f"Paused: {exc} Nothing is processed yet.")
+            return Result(worker.spent, None, worker.done, str(exc), exc)
+        project = _prepare(folder, renew, say, follow, done)
         layout = layout_of(project) if epub and not proofread else None
         work = work_left(project, done, proofread, epub, layout)
         estimate = estimate_cost(result, work)
@@ -468,26 +527,22 @@ def run_book(folder: str, model: str | None = None,
         again = cost_of_second(engines, lines, len(work[TEXT]))
         if estimate is not None:
             estimate += again
+        begun = worker.spent
         if limit is None and estimate is None:
             raise CostError("Part of this work has not been measured. "
                             "Calibrate again, or give a --limit.")
+        say(describe_work(work, engines, estimate, again))
+        if estimate is not None:
+            estimate += begun
         follow.estimated(estimate)
         # A few lines alone would not have room for a single request
-        most = limit if limit is not None else max(
-            _ROOM * estimate, spare,
-            second_reading.MOST_FOR_LINES if lines else 0.0)
-        say(describe_work(work, engines, estimate, again))
+        run_limit.amount = limit if limit is not None else max(
+            begun + _ROOM * (estimate - begun), spare,
+            begun + second_reading.MOST_FOR_LINES if lines else 0.0)
         for warning in warnings(engines, work):
             say(warning)
-        say(f"Limit for this run: ${most:.2f}")
-        limits = [Limit("this run", most)]
-        if (month := costs.month_limit()) is not None:
-            limits.append(Limit(MONTH, month, costs.spent_in_month()))
-        spending = {name: Spending(engine.price, engine.effort, limits)
-                    for name, engine in used.items()}
-        worker = Worker(folder, {kind: spending[str(engines[kind])]
-                                 for kind in needed},
-                        page_limits(result), say, opener, follow)
+        say(f"Limit for this run: ${run_limit.amount:.2f}"
+            + (f", of which the setup took ${begun:.2f}" if begun else ""))
         cause, files, refused = None, [], []
         try:
             _pages(worker, done)
@@ -551,7 +606,63 @@ def _named(name: str):
         lock.holder_name = before
 
 
-def _prepare(folder: str, renew: bool, say, follow: Follow) -> dict:
+# ── Setting up the book ───────────────────────────────────────────────────────
+
+def _is_to_be_set_up(folder: str, renew: bool) -> bool:
+    """Once per book, before it is processed as a whole: when the agent begins
+    with it, or when every page is made anew. Not where the user has gone over
+    the pages as they are."""
+    project = open_book(folder)
+    if project["setup"] or len(kept_pages(project)) < _LEAST_FOR_SETUP:
+        return False
+    if renew and _made_by_older_code(project):
+        return True
+    return _unfinished(project) and Done(folder).is_empty() \
+        and not any(page.get("reviewed") for page in project["pages"])
+
+
+def _set_up(worker: Worker, done: Done) -> None:
+    """Raises OverLimit for the limit of the month, ModelError and Stopped:
+    then the next run tries again. If it does not get done for another reason,
+    the book is processed as it is, and not set up again."""
+    worker.follow.progress("Choosing the tools and settings", worker.spent)
+    worker.say("Setting up the book: trying the steps on sample pages")
+    if not done.names(_RECIPE):     # what is processed, if anything is
+        done.add(_RECIPE, "", _recipe_key(worker.folder))
+    try:
+        outcome = worker.do(jobs.set_up(open_book(worker.folder)))
+        words = f"{_words(outcome)}  (${outcome.cost:.3f})"
+    except OverLimit as exc:
+        if exc.limit.name == MONTH:
+            raise
+        words = f"Not finished: {exc}"
+    worker.say(f"Setup: {words}")
+    worker.follow.progress("Processing the book", worker.spent)
+    if not open_book(worker.folder)["setup"]:
+        with _named(agent_name(worker.spending[SETUP].price.model)):
+            set_setup(worker.folder, [], "The setup did not get done. Steps "
+                      "without a reason are as for any book.")
+
+
+def _recipe_key(folder: str) -> str:
+    return jobs._key(recipe.signature(open_book(folder)))
+
+
+def _process_if_changed(folder: str, say, follow: Follow, done: Done) -> bool:
+    """Process every page if the steps are not those that the pages were
+    processed with. Known only for books that were set up. A run that was cut
+    off here does it again."""
+    key = _recipe_key(folder)
+    if not done.names(_RECIPE) or done.has(_RECIPE, "", key):
+        return False
+    say("The steps have been changed for the whole book")
+    process(folder, say, follow, every_page=True)
+    done.add(_RECIPE, "", key)
+    return True
+
+
+def _prepare(folder: str, renew: bool, say, follow: Follow,
+             done: Done) -> dict:
     """The book, processed and with its text read."""
     project = open_book(folder)
     if not find_stage(project, "ocr").get("enabled", True):
@@ -559,7 +670,9 @@ def _prepare(folder: str, renew: bool, say, follow: Follow) -> dict:
                           "the text, and the files made of the book need it")
     project = open_book(folder)
     old = _made_by_older_code(project)
-    if old and renew:
+    if _process_if_changed(folder, say, follow, done):
+        old = 0
+    elif old and renew:
         say(f"Older code of unshelve made {old} page(s), so every page is "
             f"processed again")
         process(folder, say, follow, every_page=True)
@@ -623,10 +736,16 @@ def _wait(follow: Follow) -> str:
 
 
 def _pages(worker: Worker, done: Done) -> None:
-    for _ in range(_MOST_ROUNDS):
+    rounds = 0
+    while rounds < _MOST_ROUNDS:
         before = _shapes(worker.folder)
-        _review(worker, done)
-        _look_over(worker, done)
+        if _review(worker, done) or _look_over(worker, done):
+            # Another tool or setting for the whole book: begin again with
+            # what that makes of the pages. This can't go on for ever, as the
+            # agent is asked about a step only so often
+            _process_if_changed(worker.folder, worker.say, worker.follow, done)
+            continue
+        rounds += 1
         # A page that turned out blank changes nothing about the others
         changed = any(before.get(name, key) != key
                       for name, key in _shapes(worker.folder).items())
@@ -641,7 +760,9 @@ def _shapes(folder: str) -> dict[str, str]:
             if not page.get("is_blank")}
 
 
-def _review(worker: Worker, done: Done) -> None:
+def _review(worker: Worker, done: Done) -> bool:
+    """Whether the steps were changed for the whole book, which leaves the
+    rest for later. The same goes for _look_over."""
     pages = jobs.pages_in_review(open_book(worker.folder))
     for count, position in enumerate(pages, 1):
         _progress(worker, "Checking the pages in Review", count, len(pages))
@@ -652,17 +773,121 @@ def _review(worker: Worker, done: Done) -> None:
         outcome = worker.do(jobs.review(project, position))
         _say_outcome(worker, position, outcome)
         _looked_at(worker.folder, done, position)
+        if _recurs(worker, done, project, position):
+            return True
+    return False
 
 
-def _look_over(worker: Worker, done: Done) -> None:
+def _look_over(worker: Worker, done: Done) -> bool:
     project = open_book(worker.folder)
     pages = work_left(project, done, False, False)[CLEAN]
     for count, position in enumerate(pages, 1):
         _progress(worker, "Looking over the pages", count, len(pages))
-        outcome = worker.do(jobs.look_over(open_book(worker.folder), position))
+        project = open_book(worker.folder)
+        outcome = worker.do(jobs.look_over(project, position))
         _say_outcome(worker, position, outcome)
         _looked_at(worker.folder, done, position)
         _say_count(worker, "Looked over", count, len(pages))
+        if _recurs(worker, done, project, position):
+            return True
+    return False
+
+
+# ── The same fault on several pages ───────────────────────────────────────────
+
+def _recurs(worker: Worker, done: Done, before: dict, position: int) -> bool:
+    """After a job about a page: note what it changed there by hand, and once
+    the same step was changed on several pages, have it seen to for the whole
+    book. *before*: the project as it was before the job. Returns whether the
+    steps are others now."""
+    page = before["pages"][position - 1]
+    name = page["filename"]
+    project = open_book(worker.folder)
+    then = page_overrides(page.get("transforms"))
+    for step, entry in page_overrides(
+            project["pages"][position - 1].get("transforms")).items():
+        if _by_hand(entry) != _by_hand(then.get(step)):
+            done.add(f"changed {step}", name, _by_hand(entry))
+    known = {issue["id"] for issue in before["issues"]}
+    for issue in project["issues"]:
+        if issue["id"] not in known and issue["kind"] == "page":
+            done.add(f"changed {ISSUES}", issue["page"], str(issue["id"]))
+    return any(_see_to(worker, done, what) for what in (
+        *(cfg["stage"] for cfg in project["stage_configs"]
+          if not recipe.is_users(cfg)), ISSUES))
+
+
+def _by_hand(entry: dict | None) -> str:
+    return jobs._key([entry["tool"], entry["params"]] if entry else None)
+
+
+def _see_to(worker: Worker, done: Done, what: str) -> bool:
+    project = open_book(worker.folder)
+    found = _changed_pages(project, done, what)
+    asked = list(map(int, done.names(f"asked {what}")))
+    if len(asked) >= _MOST_ASKED or len(found) < max(
+            [_RECURRING, *(_MANY_MORE * count for count in asked)]):
+        return False
+    before = _recipe_key(worker.folder)
+    about = ISSUES if what == ISSUES else f"step {what}"
+    worker.say(f"{len(found)} pages needed the same "
+               + ("kind of issue" if what == ISSUES else f"step, {what}, "
+                  "changed by hand") + ": looking for a common cause")
+    if not done.names(_RECIPE):
+        done.add(_RECIPE, "", before)
+    outcome = worker.do(jobs.recurring(project, what, {
+        position: _reason(project, position, what) for position in found}))
+    done.add(f"asked {what}", str(len(found)), before)
+    worker.say(f"Common cause, {about}: {_words(outcome)}  "
+               f"(${outcome.cost:.3f})")
+    if _recipe_key(worker.folder) == before:
+        return False
+    if what in _other_steps(project, worker.folder):
+        cfg = find_stage(open_book(worker.folder), what)
+        with _named(agent_name(worker.spending[SETUP].price.model)):
+            for position in found if cfg["enabled"] else ():
+                own = page_overrides(project["pages"][position - 1][
+                    "transforms"])[what]
+                commands.change_step(
+                    worker.folder, str(position), what,
+                    **({"tool": cfg["tool_name"]} if own["tool_override"]
+                       else {"automatic": True}),
+                    why="The step has been changed for the whole book")
+    return True
+
+
+def _changed_pages(project: dict, done: Done, what: str) -> list[int]:
+    """Where what the agent did still stands, and nobody has changed it."""
+    noted, found = done.names(f"changed {what}"), []
+    waiting = {str(issue["id"]) for issue in project["issues"]
+               if issue["state"] == OPEN}
+    for position, page in enumerate(project["pages"], 1):
+        key = noted.get(page["filename"])
+        if key is None or page.get("is_blank") or page.get("left_out"):
+            continue
+        entry = None if what == ISSUES else \
+            page_overrides(page.get("transforms")).get(what)
+        if key in waiting if what == ISSUES else key == _by_hand(entry):
+            found.append(position)
+    return found
+
+
+def _reason(project: dict, position: int, what: str) -> str:
+    name = project["pages"][position - 1]["filename"]
+    if what == ISSUES:
+        return " ".join(commands._issue_line(project, issue)
+                        for issue in project["issues"]
+                        if issue["page"] == name and issue["state"] == OPEN)
+    return next((f"{entry['did']}. Why: {entry.get('why', '')}"
+                 for entry in reversed(entries(project["input_dir"]))
+                 if name in entry.get("pages", [])
+                 and f", {what}: " in entry["did"]), "")
+
+
+def _other_steps(before: dict, folder: str) -> set[str]:
+    """The steps that work differently now."""
+    now = {row[0]: row for row in recipe.signature(open_book(folder))}
+    return {row[0] for row in recipe.signature(before) if now[row[0]] != row}
 
 
 def _looked_at(folder: str, done: Done, position: int) -> None:

@@ -19,11 +19,12 @@ from typing import Literal, NamedTuple
 
 from agent import preferences
 from agent.pictures import NoPicture
+from pipeline import recipe
 from pipeline.edits import EditRefused
-from store.book import (BookError, find_page, find_stage, kept_pages,
-                        open_book, read_book, set_blank, set_line_roles,
-                        set_reviewed, set_stage_enabled, set_stage_tool,
-                        unprocessed_pages)
+from store.book import (BookError, add_fault, find_page, find_stage,
+                        kept_pages, open_book, read_book, set_blank,
+                        set_line_roles, set_reviewed, set_setup, set_stage,
+                        standard_stage, unprocessed_pages)
 from store.book import set_details as store_details
 from store.book import set_outline as store_outline
 from store.book import set_pictures as store_pictures
@@ -31,7 +32,7 @@ from store.issues import (SETTLED, WITH_AGENT, close, correct_line, find_issue,
                           held_back, text_of, unsettled)
 from store.issues import raise_issue as put_to_user
 from store.journal import entries, record
-from store.lock import BookBusy, acquire
+from store.lock import BookBusy, acquire, user_at_work
 
 
 class Refused(Exception):
@@ -40,10 +41,12 @@ class Refused(Exception):
 
 
 # Not crashes: the text tells the caller what is wrong
-EXPECTED = (Refused, BookError, BookBusy, EditRefused, NoPicture)
+EXPECTED = (Refused, BookError, BookBusy, EditRefused, NoPicture,
+            recipe.NotForBooks)
 
 _MOST_TEXT_PAGES = 20
 _MOST_SHEET_PAGES = 12
+_MOST_TRIED_PAGES = 12
 
 # What this process started last, "processing" or "export"
 _last_job: str | None = None
@@ -77,6 +80,12 @@ def status(book: str) -> str:
         lines.append(f"Last complete run: {run['at']}, commit "
                      f"{run.get('commit') or 'unknown'}")
     lines += [_steps_line(project), _text_line(project)]
+    setup = project["setup"]
+    lines.append(f"Set up by {setup['by']} on {len(setup['pages'])} sample "
+                 f"page(s): {setup['why']}" if setup else
+                 "Not set up: nobody has tried the steps on sample pages")
+    lines += [f"Fault of the step {_fault_line(project, fault)}"
+              for fault in project["faults"]]
     busy = _busy(project["input_dir"])
     if busy:
         lines.append(busy)
@@ -847,30 +856,192 @@ def close_issue(book: str, issue: int, *, why: str) -> str:
     return f"Issue #{issue} is closed."
 
 
-def set_step(book: str, step: str, *, why: str,
-             enabled: bool | None = None, tool: str | None = None) -> str:
-    """Turn a step on or off for the whole book, or choose its tool. Turning
-    ocr on is needed for text, EPUB and a PDF that can be searched. For any
-    other step, process every page afterwards. *why* goes into the journal."""
-    _need_reason(why)
-    if enabled is None and tool is None:
-        raise Refused("Say whether to turn the step on or off, or which tool "
-                      "to use.")
+# ── How the book is processed ─────────────────────────────────────────────────
+
+def steps(book: str) -> str:
+    """How the whole book is processed: for each step its tool and settings,
+    who chose them and why, and which other tools and settings there are and
+    what they are good for."""
     project = open_book(_folder(book))
-    find_stage(project, step)
-    did = []
-    if tool is not None:
-        _check_tool(step, tool)
-        set_stage_tool(project["input_dir"], step, tool)
-        did.append(f"tool {tool}")
-    if enabled is not None:
-        set_stage_enabled(project["input_dir"], step, enabled)
-        did.append("on" if enabled else "off")
-    record(project["input_dir"],
-                   f"Whole book, {step}: {', '.join(did)}", why)
+    lines = []
+    for cfg, shown in zip(project["stage_configs"],
+                          recipe.describe(project)):
+        lines.append(f"{shown['stage']}: {_step_text(cfg)}"
+                     + (" (as for any book)" if shown["standard"] else ""))
+        if shown["by_hand"]:
+            lines.append("  Fixed by the user on every page: " + ", ".join(
+                f"{one['name']}={_short(one['value'])}"
+                for one in shown["by_hand"]))
+        choice = shown["choice"]
+        if choice:
+            lines.append(f"  Chosen by {choice['by']}, {choice['at'][:10]}"
+                         + (f": {choice['why']}" if choice["why"] else ""))
+        if recipe.is_users(cfg):
+            lines.append("  The user wants it so: leave it.")
+        for tool in recipe.tools_for(shown["stage"]):
+            lines.append(f"  - {tool['name']}: {tool['about']}")
+            for spec in recipe.settings_for(tool):
+                lines.append(f"      {spec['name']}, {recipe.values(spec)}, "
+                             f"usually {_short(spec['default'])}: "
+                             f"{spec['about']}")
+    lines += [f"Fault of the step {_fault_line(project, fault)}"
+              for fault in project["faults"]]
+    return "\n".join(lines)
+
+
+def sample(book: str, pages: str | None = None) -> Picture:
+    """How pages come out with the steps as they are now, without processing
+    the book: each page before the crop, with the crop box in red, and
+    finished. Without *pages* it picks about a dozen that differ: openings of
+    chapters, contents, index, footnotes, pictures, ordinary text. Up to 12
+    positions such as 9,63 or 12-15; the fewer, the larger they are shown.
+    Nothing is saved."""
+    from agent.pictures import tried_sheet, tried_size
+    from pipeline import trial
+    project = open_book(_folder(book))
+    looks: dict[int, str] = {}
+    if pages is None:
+        from pipeline.book.samples import pick
+        looks = dict(pick(project))
+        if not looks:
+            raise Refused("The book has no pages to try the steps on.")
+        pages = ",".join(map(str, looks))
+    chosen = _to_try(project, pages)
+    tried = trial.run(project, [p for _, p in chosen],
+                      tried_size(len(chosen)))
+    lines = []
+    for (position, _), page in zip(chosen, tried):
+        lines.append(f"p.{position}" + (
+            f", {looks[position]}" if position in looks else "")
+            + (f": crop box {[int(v) for v in page.now.crop_box]}"
+               if page.now.crop_box else "")
+            + "".join(f". FAILED: {what}" for what in page.now.failed))
+    return Picture("\n".join(lines), tried_sheet(
+        [(i, page) for (i, _), page in zip(chosen, tried)]))
+
+
+def try_step(book: str, pages: str, step: str, *,
+             tool: str | None = None, settings: dict | None = None,
+             enabled: bool | None = None) -> Picture:
+    """What another tool or other settings for one step would change, on up to
+    12 pages. Nothing is saved. *settings* are added to those the step has;
+    null gives one its usual value. The picture has the pages with the
+    greatest differences: for the crop the present box in red and the one tried
+    in blue, for other steps the page now and with the trial. The ocr step
+    can't be tried."""
+    from agent.pictures import MOST_COMPARED, comparison, tried_size
+    from pipeline import trial
+    project = open_book(_folder(book))
+    chosen = _to_try(project, pages)
+    if step == "ocr":
+        raise Refused("The text recognition can't be tried here. Process the "
+                      "book and look at read_text.")
+    wanted = _wanted(find_stage(project, step), tool, settings, enabled)
+    tried = trial.run(project, [p for _, p in chosen],
+                      tried_size(min(len(chosen), MOST_COMPARED)),
+                      wanted, step)
+    lines = [f"{step}, now {_step_text(find_stage(project, step))}; "
+             f"trial {_step_text(wanted)}"]
+    differ = []
+    for (position, _), page in zip(chosen, tried):
+        apart = _apart(page, step)
+        lines.append(f"p.{position}: " + (
+            _difference(page, step) if apart else "no difference")
+            + "".join(f". FAILED now: {what}" for what in page.now.failed)
+            + "".join(f". FAILED in the trial: {what}"
+                      for what in page.trial.failed))
+        if apart:
+            differ.append((apart, position, page))
+    shown = sorted(sorted(differ, key=lambda one: -one[0])[:MOST_COMPARED],
+                   key=lambda one: one[1])
+    if len(shown) < len(differ):
+        lines.append(f"The picture has the {len(shown)} that differ most.")
+    if not shown:
+        lines.append("The picture has the first page, which stays the same.")
+        shown = [(0, chosen[0][0], tried[0])]
+    return Picture("\n".join(lines), comparison(
+        [(position, page) for _, position, page in shown], step))
+
+
+def set_step(book: str, step: str, *, why: str,
+             enabled: bool | None = None, tool: str | None = None,
+             settings: dict | None = None, standard: bool = False,
+             asked: bool = False) -> str:
+    """Set how a step works on the whole book: turn it on or off, choose its
+    *tool*, change its *settings* (steps lists both; null gives a setting its
+    usual value), or with *standard* go back to what unshelve does on any book.
+    Turning ocr on is needed for text, EPUB and a PDF that can be searched. For
+    any other step, process every page afterwards. *why* goes into the journal
+    and into the account of how the book was processed: say what you saw on
+    which pages. What the user has chosen stays, unless they *asked* for the
+    change."""
+    _need_reason(why)
+    if standard and (tool, settings, enabled) != (None, None, None):
+        raise Refused("With standard there is nothing else to give.")
+    if not standard and (tool, settings, enabled) == (None, None, None):
+        raise Refused("Say whether to turn the step on or off, or which tool "
+                      "or settings to use.")
+    project = open_book(_folder(book))
+    folder, cfg = project["input_dir"], find_stage(project, step)
+    only_reading = step == "ocr" and tool is None and settings is None \
+        and not standard
+    if recipe.is_users(cfg) and not (only_reading or asked or user_at_work()):
+        raise Refused(f"The user has chosen how the step {step} works. Leave "
+                      f"it, or ask them.")
+    if standard:
+        standard_stage(folder, step, why, asked)
+        did = ["back to the standard"]
+    else:
+        wanted = _wanted(cfg, tool, settings, enabled)
+        set_stage(folder, step, enabled=enabled, tool_name=tool,
+                  settings=settings, why=why, asked=asked)
+        did = [f"tool {tool}"] if tool is not None else []
+        did += [f"{name} {'as usual' if value is None else _short(value)}"
+                for name, value in (settings or {}).items()]
+        did += [] if enabled is None else ["on" if enabled else "off"]
+        if recipe.settings_of(wanted) == recipe.settings_of(cfg) \
+                and wanted["tool_name"] == cfg["tool_name"] \
+                and wanted["enabled"] == cfg["enabled"]:
+            did.append("as it was")
+    record(folder, f"Whole book, {step}: {', '.join(did)}", why)
     after = "Process the book to read the text." if step == "ocr" else \
         "Process every page for this to take effect."
     return f"{step}: {', '.join(did)}. {after}"
+
+
+def finish_setup(book: str, pages: str, *, why: str) -> str:
+    """Record that the steps have been chosen for this book, also when all of
+    them stay as for any book. *pages* are those you tried them on. *why* is
+    for the user: in one or two plain sentences, what is special about this
+    book's pages and what follows for its processing. The reason for each
+    changed step belongs into set_step."""
+    _need_reason(why)
+    project = open_book(_folder(book))
+    chosen = _pages(project, pages)
+    listed = ", ".join(f"p.{i}" for i, _ in chosen)
+    names = [page["filename"] for _, page in chosen]
+    set_setup(project["input_dir"], names, why)
+    record(project["input_dir"], f"Set up the steps for this book on {listed}",
+           why, names)
+    return "Recorded."
+
+
+def report_fault(book: str, step: str, pages: str, *, saw: str) -> str:
+    """Record what a step gets wrong on several pages of this book when no
+    tool and no setting cures it, so that unshelve itself can be repaired. For
+    a single page use raise_issue. *saw* says what goes wrong and what the
+    pages have in common, for somebody who will look for the cause."""
+    if not saw.strip():
+        raise Refused("Say what goes wrong.")
+    project = open_book(_folder(book))
+    find_stage(project, step)
+    chosen = _pages(project, pages)
+    names = [page["filename"] for _, page in chosen]
+    add_fault(project["input_dir"], step, names, saw)
+    listed = ", ".join(f"p.{i}" for i, _ in chosen)
+    record(project["input_dir"], f"Reported a fault of the step {step} on "
+                                 f"{listed}", saw, names)
+    return "Recorded for the user."
 
 
 # ── History ───────────────────────────────────────────────────────────────────
@@ -923,15 +1094,17 @@ def guide() -> str:
 
 
 # In the order they are listed
-TOOLS = (guide, status, process, page_info, look, sheet, read_text,
+TOOLS = (guide, status, steps, sample, try_step, set_step, finish_setup,
+         process, page_info, look, sheet, read_text,
          change_step, reset_page, mark_blank, accept, correct_text,
          structure, set_outline, set_details, set_lines, set_pictures,
-         raise_issue, issues, close_issue, set_step, export, journal, changes)
+         raise_issue, issues, close_issue, report_fault, export, journal,
+         changes)
 # These follow a job of the process they run in, which the command line
 # itself does until the job ends
 JOB_TOOLS = (progress, stop)
-READ_ONLY = {guide, status, page_info, look, sheet, structure, issues,
-             journal, changes, progress}
+READ_ONLY = {guide, status, steps, sample, try_step, page_info, look, sheet,
+             structure, issues, journal, changes, progress}
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -976,6 +1149,62 @@ def _pages(project: dict, pages: str, most: int | None = None,
     if most and len(chosen) > most:
         raise Refused(f"That is {len(chosen)} pages; at most {most} at a time.")
     return sorted(chosen.items())
+
+
+def _to_try(project: dict, pages: str) -> list[tuple[int, dict]]:
+    chosen = [(i, page) for i, page
+              in _pages(project, pages, _MOST_TRIED_PAGES)
+              if not page.get("is_blank")]
+    if not chosen:
+        raise Refused("These pages are marked as blank.")
+    return chosen
+
+
+def _wanted(cfg: dict, tool: str | None, settings: dict | None,
+            enabled: bool | None) -> dict:
+    """The step with these changes (an entry of stage_configs)."""
+    if (tool, settings, enabled) == (None, None, None):
+        raise Refused("Give a tool, settings, or whether the step is on.")
+    name = tool or cfg["tool_name"]
+    if tool is not None or settings is not None:
+        recipe.check(cfg["stage"], name, settings or {})
+    same = name == cfg["tool_name"]
+    design = {k: v for k, v in cfg["params"].items() if k == "book_design"}
+    return {**cfg, "tool_name": name,
+            "enabled": cfg.get("enabled", True) if enabled is None
+            else enabled,
+            "manual_params": cfg.get("manual_params") or {} if same else {},
+            "params": {k: v for k, v in
+                       {**(cfg["params"] if same else design),
+                        **(settings or {})}.items() if v is not None}}
+
+
+def _apart(page, step: str) -> float:
+    """How much a trial changes on a page; 0: nothing to be seen."""
+    now, new = page.now, page.trial
+    if step == "crop" and now.crop_box and new.crop_box:
+        return float(max(abs(a - b)
+                         for a, b in zip(now.crop_box, new.crop_box)))
+    return page.changed or float(now.failed != new.failed)
+
+
+def _difference(page, step: str) -> str:
+    before = page.now.values.get(step) or {}
+    after = page.trial.values.get(step) or {}
+
+    def shown(value) -> bool:
+        return not isinstance(value, dict) and (
+            not isinstance(value, (list, tuple))
+            or all(map(_is_number, value)))
+    parts = [f"{name} {_short(before.get(name))} -> {_short(after.get(name))}"
+             for name in dict.fromkeys([*before, *after])
+             if before.get(name) != after.get(name)
+             and shown(before.get(name)) and shown(after.get(name))]
+    if step != "crop":
+        parts.append("another size of page" if page.close is None else
+                     f"{max(0.1, 100 * page.changed):.1f}% of the page "
+                     f"differs")
+    return ", ".join(parts) or "differs"
 
 
 def _in_review(project: dict, only: dict | None = None,
@@ -1147,13 +1376,26 @@ def _not_ready(project: dict) -> str | None:
 
 
 def _steps_line(project: dict) -> str:
-    on, off = [], []
-    for cfg in project["stage_configs"]:
-        if cfg.get("enabled", True):
-            on.append(f"{cfg['stage']} ({cfg['tool_name']})")
-        else:
-            off.append(cfg["stage"])
+    on = [f"{cfg['stage']} ({_step_text(cfg)})"
+          for cfg in project["stage_configs"] if cfg.get("enabled", True)]
+    off = [cfg["stage"] for cfg in project["stage_configs"]
+           if not cfg.get("enabled", True)]
     return f"Steps on: {', '.join(on)}" + (f"; off: {', '.join(off)}" if off else "")
+
+
+def _step_text(cfg: dict) -> str:
+    text = cfg["tool_name"] + "".join(
+        f", {name}={_short(value)}"
+        for name, value in recipe.settings_of(cfg).items())
+    return text if cfg.get("enabled", True) else f"off ({text})"
+
+
+def _fault_line(project: dict, fault: dict) -> str:
+    positions = {page["filename"]: i
+                 for i, page in enumerate(project["pages"], 1)}
+    listed = ", ".join(f"p.{positions[name]}" for name in fault["pages"]
+                       if name in positions)
+    return f"{fault['step']} on {listed}: {fault['saw']}"
 
 
 def _text_line(project: dict) -> str:

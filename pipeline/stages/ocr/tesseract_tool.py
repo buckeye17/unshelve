@@ -12,6 +12,7 @@ PARAMETER_SCHEMA: list[dict] = [
         "label": "Language",
         "options": ["eng", "fra", "deu", "spa", "ita", "por", "nld"],
         "default": "eng",
+        "about": "The language of the book.",
     },
     {
         "name": "psm",
@@ -93,6 +94,8 @@ TOOL: ToolSpec = {
     "stage": "ocr",
     "name": "tesseract_tool",
     "display_name": "Tesseract OCR",
+    "about": "Needs the program Tesseract on this computer. Another "
+             "reading for books that the standard tool reads badly.",
     "parameter_schema": PARAMETER_SCHEMA,
     "compute": compute,
     "apply": apply,

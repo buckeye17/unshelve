@@ -84,6 +84,7 @@ TOOL: ToolSpec = {
     "stage": "scale",
     "name": "uniform_scale",
     "display_name": "Uniform Scale",
+    "about": "Brings all pages to the size of a sheet at 300 dpi.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

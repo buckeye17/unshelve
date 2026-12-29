@@ -49,7 +49,12 @@ class ToolSpec(TypedDict):
     stage: str
     name: str
     display_name: str
-    parameter_schema: list[dict]      # JSON-schema-like form descriptors
+    # What the tool is good for, for whoever chooses one for a whole book. A tool
+    # without it is not for whole books: a stand-in, or made for single pages
+    about: NotRequired[str]
+    # JSON-schema-like form descriptors. Those with "about" can be set for a
+    # whole book (pipeline.recipe); the others do too little to be worth it
+    parameter_schema: list[dict]
     compute: Callable[[np.ndarray, dict], ToolResult]
     apply:   Callable[[np.ndarray, ToolResult], np.ndarray]
     # OCR stage only: reads the finished page. Raises on failure, because

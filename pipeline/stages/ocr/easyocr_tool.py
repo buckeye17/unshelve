@@ -11,6 +11,7 @@ PARAMETER_SCHEMA: list[dict] = [
         "label": "Language",
         "options": ["en", "fr", "de", "es", "it", "pt", "nl", "ch_sim", "ch_tra", "ja", "ko"],
         "default": "en",
+        "about": "The language of the book.",
     },
     {
         "name": "paragraph",
@@ -94,6 +95,8 @@ TOOL: ToolSpec = {
     "stage": "ocr",
     "name": "easyocr_tool",
     "display_name": "EasyOCR",
+    "about": "Less exact than the standard. For Korean, or where the "
+             "standard tool reads a book badly.",
     "parameter_schema": PARAMETER_SCHEMA,
     "compute": compute,
     "apply": apply,

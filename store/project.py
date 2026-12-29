@@ -183,14 +183,49 @@ class Issue(BaseModel):
     scans: Optional[int] = None
 
 
+class Choice(BaseModel):
+    """Who decided how a step works on this book, and why."""
+    by: str = ""
+    # In the web app or at the command line: no agent changes it unasked
+    by_user: bool = False
+    at: str = ""
+    why: str = ""
+
+
 class StageConfig(BaseModel):
     stage: str
     tool_name: str
+    # The settings the tool works with on every page, by the names in its
+    # parameter_schema (see pipeline.recipe); what is not here is as the tool
+    # has it. The margin step also keeps the "book_design" here that a run found
     params: dict = Field(default_factory=dict)
     # Project-wide manual values (from the Settings panel) merged over the
     # tool's computed values on every page; empty = fully automatic.
     manual_params: dict = Field(default_factory=dict)
     enabled: bool = True
+    # None: as unshelve does it for any book
+    choice: Optional[Choice] = None
+
+
+class Setup(BaseModel):
+    """The steps were tried on sample pages before the whole book was
+    processed. What came of it is in the stage_configs."""
+    by: str = ""
+    at: str = ""
+    commit: Optional[str] = None
+    why: str = ""                       # about the book as a whole
+    pages: list[str] = Field(default_factory=list)      # the samples
+
+
+class Fault(BaseModel):
+    """What a step gets wrong on several pages, and no tool or setting cures:
+    a defect of unshelve."""
+    step: str
+    saw: str
+    pages: list[str] = Field(default_factory=list)
+    by: str = ""
+    at: str = ""
+    commit: Optional[str] = None        # the code that had it
 
 
 class PdfExportSettings(BaseModel):
@@ -246,6 +281,8 @@ class Project(BaseModel):
     stage_configs: list[StageConfig] = Field(default_factory=list)
     export_settings: ExportSettings = Field(default_factory=ExportSettings)
     processed: Optional[RunRecord] = None
+    setup: Optional[Setup] = None
+    faults: list[Fault] = Field(default_factory=list)
     issues: list[Issue] = Field(default_factory=list)
     # The chapters as set by hand; None: as the book's contents page and its
     # pages show them (see pipeline.book.outline)

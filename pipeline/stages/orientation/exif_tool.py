@@ -79,6 +79,7 @@ TOOL: ToolSpec = {
     "stage": "orientation",
     "name": "exif_tool",
     "display_name": "EXIF Orientation",
+    "about": "Turns the scan the way the camera noted. The standard.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

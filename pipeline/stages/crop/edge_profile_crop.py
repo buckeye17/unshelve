@@ -17,12 +17,15 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Padding (px)",
         "min": 0, "max": 60, "step": 2, "default": 10,
+        "about": "Pixels to leave around the edges found.",
     },
     {
         "name": "min_fill",
         "type": "slider",
         "label": "Min page fill per row/col (%)",
         "min": 10, "max": 90, "step": 5, "default": 40,
+        "about": "How much of a row or column must be paper to count as "
+                 "the page.",
     },
 ]
 
@@ -138,6 +141,10 @@ TOOL: ToolSpec = {
     "stage": "crop",
     "name": "edge_profile_crop",
     "display_name": "Edge Profile Crop",
+    "about": "Cuts along the edges of the paper and keeps the page as it "
+             "is, with its own margins. For picture books, whose pages "
+             "have no block of text, lying straight on a dark "
+             "background. Turn the step margin off with it.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

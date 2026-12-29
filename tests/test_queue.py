@@ -17,7 +17,7 @@ from agent import book_queue as queue
 from agent import book_run, commands, costs, queue_worker, work_copy
 from agent.book_queue import ASKS, DONE, PAUSED, WAITING, WORKING
 from agent.chat import ModelError
-from agent.jobs import BOOK, CLEAN, FLAGGED, TEXT
+from agent.jobs import BOOK, CLEAN, FLAGGED, SETUP, TEXT
 from pipeline.book import text
 from store import book as books
 from store import issues, lock
@@ -470,8 +470,9 @@ def test_the_price_is_told_before(two):
 def test_every_mix_names_models_with_a_price():
     for mix in queue.MIXES:
         engines = queue.engines_of(_options(mix=mix))
-        assert set(engines) == {FLAGGED, CLEAN, TEXT, BOOK}
+        assert set(engines) == {SETUP, FLAGGED, CLEAN, TEXT, BOOK}
         assert engines[FLAGGED].price.model == OPUS
+        assert engines[SETUP].price.model == OPUS
 
 
 # ── Copies ────────────────────────────────────────────────────────────────────

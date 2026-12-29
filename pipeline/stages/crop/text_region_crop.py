@@ -18,12 +18,15 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Margin around content (px)",
         "min": 0, "max": 100, "step": 5, "default": 25,
+        "about": "Paper to leave around the print, in pixels of the "
+                 "scan.",
     },
     {
         "name": "min_blob_area_px",
         "type": "slider",
         "label": "Ignore blobs smaller than (px²)",
         "min": 10, "max": 500, "step": 10, "default": 80,
+        "about": "Specks smaller than this are no print.",
     },
 ]
 
@@ -126,6 +129,9 @@ TOOL: ToolSpec = {
     "stage": "crop",
     "name": "text_region_crop",
     "display_name": "Text Region Crop",
+    "about": "Cuts around everything that is printed, without telling "
+             "hands and the edges of the paper from it. For clean scans "
+             "whose drawings or marks the standard tool leaves out.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

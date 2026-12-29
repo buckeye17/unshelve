@@ -15,6 +15,7 @@ import multiprocessing
 import os
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 _SAY_EVERY = 15     # seconds between lines about a job that goes on
@@ -61,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(run=command)
         for p in inspect.signature(command, eval_str=True).parameters.values():
             _add_argument(sub, p)
-        if command.__name__ in ("look", "sheet"):
+        if command.__name__ in ("look", "sheet", "sample", "try_step"):
             sub.add_argument("--out", type=Path, help="where to save the "
                              "picture (default: in the book's .unshelve "
                              "folder)")
@@ -117,7 +118,8 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(result, bool):    # it has said all there is to say
             return 0 if result else 1
         if isinstance(result, commands.Picture):
-            result = f"{result.text}\nPicture: {_save(result, arguments, out)}"
+            path = _save(result, command.__name__, arguments, out)
+            result = f"{result.text}\nPicture: {path}"
         print(result, flush=True)
         if command in (commands.process, commands.export):
             return _follow()
@@ -142,12 +144,14 @@ def _who() -> str:
     return f"a coding agent ({agent})" if agent else "the command line"
 
 
-def _save(result, arguments: dict, out: Path | None) -> Path:
+def _save(result, command: str, arguments: dict, out: Path | None) -> Path:
     if out is None:
         from agent.commands import _folder
         name = "_".join(str(arguments[key]) for key in
                         ("page", "view", "pages", "region")
-                        if arguments.get(key))
+                        if arguments.get(key)) or command
+        if command in ("sample", "try_step"):   # one after the other
+            name = f"{command}_{datetime.now():%H%M%S}"
         name = "".join(c if c.isalnum() or c in "-." else "_" for c in name)
         out = Path(_folder(arguments["book"])) / ".unshelve" / "views" \
             / f"{name}.jpg"

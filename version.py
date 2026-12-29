@@ -17,7 +17,8 @@ _PACKAGES = ("agent", "callbacks", "components", "exporters", "pipeline",
 _PAGE_CODE = ("config.py", "pipeline", *(
     f":(exclude)pipeline/book/{name}.py" for name in (
         "blocks", "corrections", "layout", "notation", "outline", "page_marks",
-        "review")))
+        "review", "samples")),
+    ":(exclude)pipeline/recipe.py", ":(exclude)pipeline/trial.py")
 
 
 def current_commit() -> str | None:

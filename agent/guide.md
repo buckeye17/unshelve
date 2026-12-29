@@ -13,6 +13,10 @@ The names below are those of the MCP tools. On the command line they are written
 a tool can't do without comes first, and the rest are options:
 
     unshelve set-step "C:\Books\My Book" ocr --enabled --why "The PDF should be searchable"
+    unshelve sample "C:\Books\My Book" --pages 9,63
+    unshelve try-step "C:\Books\My Book" 9,63,87 binarize --settings window_size=101
+    unshelve set-step "C:\Books\My Book" binarize --settings window_size=101 --why "..."
+    unshelve finish-setup "C:\Books\My Book" 9,63,87 --why "..."
     unshelve look "C:\Books\My Book" 12 --view before_crop --region 0,0,900,700
     unshelve change-step "C:\Books\My Book" 12 crop --values crop_box=197,590,1530,1884 --why "..."
     unshelve change-step "C:\Books\My Book" 12 crop --automatic --why "..."
@@ -32,13 +36,16 @@ a tool can't do without comes first, and the rest are options:
 
 1. `status`: what is done, what is waiting. If issues are left to you, do those first: the user
    has answered them. Then `close_issue`.
-2. `set_step`: turn the step `ocr` on, unless the user wants a PDF without text.
+2. `set_step`: turn the step `ocr` on, unless the user wants a PDF without text. If `status` says that
+   the book is not set up, do that before you process it: see below.
 3. `process`. A book of 280 pages takes some minutes. If it stops halfway, process again: finished
    pages are kept.
 4. Go through the pages in Review, using `page_info` and `look`. Fix each one, accept it or raise an issue.
 5. Look over the whole book with `sheet`, 12 pages at a time, for faults nobody flagged: a cut-off
    line, a missing page number, a tilted page, a finger or part of the next page, a page that is
-   too dark or washed out. Use `look` where something seems wrong. Print that lies wholly outside
+   too dark or washed out. If the same thing is wrong on several pages, don't put each one right:
+   find the tool or setting that cures it for the book, as when setting it up, and process every page
+   again. Use `look` where something seems wrong. Print that lies wholly outside
    the crop is not flagged: on pages with an unusual layout (title pages, contents, tables, index)
    use `look` with view `before_crop` and check that nothing is left out beside the red frame.
 6. If you changed a crop, `process` again: the margins of other pages may follow, and it names those
@@ -49,6 +56,27 @@ a tool can't do without comes first, and the rest are options:
    is not settled.
 10. Report: the files, what you changed, and what waits for the user. `journal` and `issues` have the
    lists. When the user has settled the issues, go on from step 1.
+
+## Setting up a book
+
+unshelve's own tools process every page in the same way. Before that, find out on about a dozen
+pages whether the standard tools and settings suit this book.
+
+1. `sample` picks pages that differ and shows each with its crop box and as it comes out. If a kind of
+   page is missing that the book has, such as openings of chapters with large or grey numbers, tables,
+   pictures or an index, name some with `pages`. Name two or fewer to see them large.
+2. Look for faults that would come back on other pages: print outside the box or shaved by it, letters
+   that are broken, hollow or thin, dirt or the other side of the paper showing, photographs turned
+   black and white, a page left grey, slanted or lying on its side.
+3. For each fault, `steps` says which tools and settings there are and what they are good for. Try the
+   likeliest with `try_step`, on the pages with the fault and on some ordinary ones: a cure must not
+   spoil the others. If it helps, `set_step` with the reason: what you saw, on which pages, and what
+   the change does. The user reads it as the account of how the book was processed.
+4. `finish_setup`, also if everything stays as it is.
+
+A fault on a single page is put right on that page later. Leave a step alone that the user has chosen.
+If the same thing goes wrong on several pages and nothing cures it, `report_fault`: it is a defect of
+unshelve. If you can change unshelve's code and the user wants that, repair it instead.
 
 ## Reasons for Review
 

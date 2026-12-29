@@ -18,7 +18,7 @@ from agent.book_run import (DEFAULT_MODEL, Done, choose, estimate_cost,
 from agent.chat import (CALLS, CUT_OFF, DONE, REFUSED, Answer, Call,
                         ModelError, Reply, Tokens, open_chat)
 from agent.costs import CostError, Limit, OverLimit, Spending
-from agent.jobs import BOOK, CLEAN, FLAGGED, TEXT
+from agent.jobs import BOOK, CLEAN, FLAGGED, SETUP, TEXT
 from agent.toolbox import Toolbox, as_tool
 from store import issues, journal, lock
 from store import book as books
@@ -365,7 +365,7 @@ def test_a_run_settles_every_page_and_then_has_nothing_left(read):
     result, said = _run(read, model, chats, limit=5, proofread=True)
     assert result.paused is None
     assert {kind: len(costs) for kind, costs in result.by_kind.items()} \
-        == {FLAGGED: 1, CLEAN: 2, TEXT: 3, BOOK: 0}
+        == {SETUP: 0, FLAGGED: 1, CLEAN: 2, TEXT: 3, BOOK: 0}
     project = books.read_book(read)
     assert project["pages"][1]["reviewed"] == ["order unconfirmed"]
     assert all(len(p["corrections"]) == 1 for p in project["pages"])
@@ -507,14 +507,15 @@ def _chosen(model, models=None, effort="medium") -> dict:
 
 def test_without_a_model_the_pages_in_review_get_a_better_one():
     cheap = (DEFAULT_MODEL, "medium")
-    assert _chosen(None) == {FLAGGED: (OPUS, "medium"), CLEAN: cheap,
-                             TEXT: cheap, BOOK: cheap}
+    assert _chosen(None) == {
+        SETUP: (OPUS, "medium"), FLAGGED: (OPUS, "medium"), CLEAN: cheap,
+        TEXT: cheap, BOOK: cheap}
     assert set(_chosen(None, effort="high").values()) \
         == {(OPUS, "high"), (DEFAULT_MODEL, "high")}
     # Naming some kinds of work leaves the others at the default
     assert _chosen(None, {TEXT: (SONNET, "high")}) == {
-        FLAGGED: (OPUS, "medium"), CLEAN: cheap, TEXT: (SONNET, "high"),
-        BOOK: cheap}
+        SETUP: (OPUS, "medium"), FLAGGED: (OPUS, "medium"), CLEAN: cheap,
+        TEXT: (SONNET, "high"), BOOK: cheap}
     assert _chosen(None, {FLAGGED: (SONNET, "medium")})[FLAGGED] \
         == (SONNET, "medium")
 

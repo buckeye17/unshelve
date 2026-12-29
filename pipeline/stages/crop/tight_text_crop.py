@@ -22,12 +22,18 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Margin around content (px)",
         "min": 0, "max": 60, "step": 2, "default": 0,
+        "about": "Paper to leave around the print, in pixels of the "
+                 "scan. A few keep pale or worn letters at the edge from "
+                 "being shaved.",
     },
     {
         "name": "min_blob_area_px",
         "type": "slider",
         "label": "Ignore blobs smaller than (px²)",
         "min": 10, "max": 500, "step": 10, "default": 80,
+        "about": "Specks smaller than this are no print. Raise it for "
+                 "dirty paper, lower it for print so small or pale that "
+                 "it falls apart.",
     },
 ]
 
@@ -129,6 +135,11 @@ _COLUMN_JUNK_MAX_SHARE = 0.15
 # contrast is told apart by shape: page-edge slivers are far narrower than a
 # digit, and speckle arcs and fingernail rims are a single sparse stroke.
 _PRINT_LOCAL_DELTA = 135
+# A blurred page number measures a little less, and so does dirt along the edge
+# of the paper. The number stands beside the first or last printed line; there
+# this is enough. Only there are pieces of marks put together, too (_HALVES_*).
+_PRINT_BESIDE_DELTA = 125
+_PRINT_BESIDE_MIN_WIDTH = 3.0       # of that line, in median line heights
 _PRINT_HEIGHT_RANGE = (0.3, 2.0)    # of the median text-line height
 _PRINT_MIN_WIDTH = 0.3              # of the median text-line height
 _PRINT_MIN_FILL = 0.2               # ink share of a single-stroke blob's box
@@ -139,6 +150,13 @@ _PRINT_MIN_FILL = 0.2               # ink share of a single-stroke blob's box
 _FURNITURE_MAX_WIDTH = 4.0          # of the median text-line height
 _FURNITURE_MAX_GAP_FRAC = 0.12      # of the scan width
 _FURNITURE_LEVEL_SLACK = 1.0        # of the median text-line height
+
+# A small digit can come apart where its stroke is thinnest: a "2" into its bow
+# and its foot, each too low to pass for print. Two narrow pieces, one right
+# above the other and together no higher than a line, are one mark.
+_HALVES_MIN_OVERLAP = 0.6           # of the narrower one's width
+_HALVES_MAX_GAP = 0.25              # of the median text-line height
+_HALVES_MAX_HEIGHT = 1.2            # likewise, of both together
 
 # A column of numbers beside the text, as on a contents page: it is part of the
 # text, for the crop and for the margins. No other rule can tell: the numbers
@@ -179,6 +197,22 @@ _EDGE_CUT_PX = 3
 _RULE_MIN_ASPECT = 15
 _RULE_MIN_INSIDE = 0.5
 _RULE_MIN_WIDTH = 0.8               # of the box
+
+# Large grey print above or below the text: the number of a chapter, "Part I".
+# The threshold for ink sees strokes that are darker than what is right around
+# them, and in letters this large only finds scraps of their outline. They are
+# looked for by their tone instead: evenly grey, and with an edge as sharp for
+# their depth as that of black print. What shows through from the other side,
+# skin and the shadow of the paper's edge are blurred (_GREY_MIN_SHARP).
+_GREY_REACH_FRAC = 0.12             # of the scan height, from the text
+_GREY_SOFT_DELTA = 14               # darker than the paper around it
+_GREY_DEPTH_RANGE = (22, 100)       # the median of the letter
+_GREY_MAX_SPREAD = 10               # standard deviation within the letter
+_GREY_MIN_SHARP = 0.22              # steepest slope of the edge / depth
+_GREY_MAX_WARM = 30                 # R-B against the paper's
+_GREY_HEIGHT_RANGE = (1.3, 6.0)     # of the median text-line height
+_GREY_WIDTH_RANGE = (0.4, 6.0)      # likewise
+_GREY_FILL_RANGE = (0.2, 0.8)       # share of its box
 
 # The world outside the page — the scanner bed and the hand holding the
 # book — is always connected to the scan border through non-paper pixels:
@@ -674,6 +708,123 @@ def _number_columns(beside: list[dict], column: list[dict], line_h: float,
     return found
 
 
+def _join_halves(comps: list[dict], bits: list[dict], labels: np.ndarray,
+                 line_h: float, may_be_number) -> list[dict]:
+    """Make one blob of the two halves of a digit, in *labels* too, and return
+    the blobs that went into another. *bits*: pieces too small to be a blob by
+    themselves. *may_be_number* says of a box whether a page number may stand
+    there. See _HALVES_*."""
+    narrow = sorted((c for c in comps + bits
+                     if c["box"][3] - c["box"][1] < line_h
+                     and c["box"][2] - c["box"][0]
+                     <= _FURNITURE_MAX_WIDTH * line_h),
+                    key=lambda c: c["box"][1])
+    gone: list[dict] = []
+    for i, upper in enumerate(narrow):
+        if upper in gone:
+            continue
+        for lower in narrow[i + 1:]:
+            a, b = upper["box"], lower["box"]
+            gap = b[1] - a[3]
+            if b[1] - a[1] > line_h:
+                break
+            width = min(a[2] - a[0], b[2] - b[0])
+            if lower in gone or upper in bits and lower in bits \
+                    or not 0 <= gap <= _HALVES_MAX_GAP * line_h \
+                    or b[3] - a[1] > _HALVES_MAX_HEIGHT * line_h \
+                    or min(a[2], b[2]) - max(a[0], b[0]) \
+                    < _HALVES_MIN_OVERLAP * width \
+                    or not may_be_number(tuple(_union(list(a), b))):
+                continue
+            keep, other = (lower, upper) if upper in bits else (upper, lower)
+            x0, y0, x1, y1 = other["box"]
+            part = labels[y0:y1, x0:x1]
+            part[part == other["id"]] = keep["id"]
+            keep["box"] = tuple(_union(list(a), b))
+            keep["area"] += other["area"]
+            gone.append(other)
+            break
+    return gone
+
+
+def _grey_print(image: np.ndarray, gray: np.ndarray,
+                foreign: np.ndarray | None, box: list[int], line_h: float,
+                ) -> list[tuple]:
+    """The boxes of large grey letters that reach out above or below *box*.
+    See _GREY_*."""
+    h, w = gray.shape
+    reach = int(_GREY_REACH_FRAC * h)
+    inside = int(_GREY_HEIGHT_RANGE[1] * line_h)
+    slack = int(_COLUMN_SLACK_FRAC * w)
+    # The paper around it is needed too
+    x0, x1 = max(0, box[0] - 4 * slack), min(w, box[2] + 4 * slack)
+    found = []
+    for y0, y1 in ((box[1] - reach, box[1] + inside),
+                   (box[3] - inside, box[3] + reach)):
+        y0, y1 = max(0, y0), min(h, y1)
+        part = gray[y0:y1, x0:x1]
+        smooth = cv2.medianBlur(part, 5)
+        small = cv2.resize(smooth, None, fx=.125, fy=.125,
+                           interpolation=cv2.INTER_AREA)
+        # Wider than a stroke of such a letter
+        k = max(3, int(round(inside / 2 / 8))) | 1
+        paper = cv2.blur(cv2.morphologyEx(
+            small, cv2.MORPH_CLOSE, np.ones((k, k), np.uint8)), (k, k))
+        depth = cv2.resize(paper, (x1 - x0, y1 - y0)).astype(np.int16) - smooth
+        dark = depth > _GREY_SOFT_DELTA
+        if foreign is not None:
+            dark &= ~foreign[y0:y1, x0:x1]
+        n, labels, stats, _ = cv2.connectedComponentsWithStats(
+            dark.astype(np.uint8), connectivity=8)
+        for i in range(1, n):
+            x, y, bw, bh, area = (int(v) for v in stats[i])
+            whole = (x0 + x, y0 + y, x0 + x + bw, y0 + y + bh)
+            if not (_GREY_HEIGHT_RANGE[0] * line_h <= bh
+                    <= _GREY_HEIGHT_RANGE[1] * line_h
+                    and _GREY_WIDTH_RANGE[0] * line_h <= bw
+                    <= _GREY_WIDTH_RANGE[1] * line_h
+                    and _GREY_FILL_RANGE[0] <= area / (bw * bh)
+                    <= _GREY_FILL_RANGE[1]) \
+                    or whole[1] >= box[1] and whole[3] <= box[3] \
+                    or whole[0] < box[0] - slack or whole[2] > box[2] + slack \
+                    or min(x, y) <= 0 or y + bh >= y1 - y0 \
+                    or whole[1] <= 1 or whole[3] >= h - 1:
+                continue
+            at = np.s_[y - 1:y + bh + 1, max(0, x - 1):x + bw + 1]
+            letter = (labels[at] == i).astype(np.uint8)
+            core = cv2.erode(letter, np.ones((5, 5), np.uint8)) > 0
+            if core.sum() < 0.2 * area:
+                continue            # nothing but edge
+            tone = depth[at][core]
+            deep = float(np.median(tone))
+            if not _GREY_DEPTH_RANGE[0] <= deep <= _GREY_DEPTH_RANGE[1] \
+                    or float(tone.std()) > _GREY_MAX_SPREAD:
+                continue
+            if _edge_slope(part[at], letter) < _GREY_MIN_SHARP * deep:
+                continue
+            if image.ndim == 3:
+                rb = image[y0:y1, x0:x1][at].astype(np.int16)
+                rb = rb[..., 0] - rb[..., 2]
+                around = cv2.dilate(letter, np.ones((9, 9), np.uint8)) == 0
+                if float(np.median(rb[core])) - (
+                        float(np.median(rb[around])) if around.any() else 0.0
+                        ) > _GREY_MAX_WARM:
+                    continue
+            found.append(whole)
+    return found
+
+
+def _edge_slope(gray: np.ndarray, letter: np.ndarray) -> float:
+    """How steep the edge of *letter* (a mask) typically is, in grey levels
+    per pixel."""
+    soft = cv2.GaussianBlur(gray, (0, 0), 1)
+    slope = np.hypot(cv2.Sobel(soft, cv2.CV_32F, 1, 0),
+                     cv2.Sobel(soft, cv2.CV_32F, 0, 1)) / 8
+    kernel = np.ones((5, 5), np.uint8)
+    edge = cv2.morphologyEx(letter, cv2.MORPH_GRADIENT, kernel) > 0
+    return float(np.median(cv2.dilate(slope, kernel)[edge]))
+
+
 def _crosses(inner: tuple, box: list[int]) -> bool:
     """*inner* lies partly inside and partly outside *box*."""
     l, t, r, b = inner
@@ -838,11 +989,12 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
                              cv2.getStructuringElement(cv2.MORPH_RECT, (wk, 1)))
 
     n, labels, stats, _ = cv2.connectedComponentsWithStats(lines, connectivity=8)
-    comps = []
+    comps, bits = [], []
     for i in range(1, n):
         x, y, bw, bh, area = (int(stats[i, j]) for j in range(5))
-        if area >= min_blob:
-            comps.append({"id": i, "box": (x, y, x + bw, y + bh), "area": area})
+        if area >= min_blob / 4:
+            (comps if area >= min_blob else bits).append(
+                {"id": i, "box": (x, y, x + bw, y + bh), "area": area})
 
     if not comps:
         if paperish:
@@ -914,6 +1066,22 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     line_h = float(np.median(
         [c["box"][3] - c["box"][1] for c in comps
          if c["box"][2] - c["box"][0] >= _COLUMN_MIN_WIDTH_FRAC * max_width]))
+    printed = [c["box"] for c in comps
+               if c["box"][3] - c["box"][1] <= _PRINT_HEIGHT_RANGE[1] * line_h
+               and c["box"][2] - c["box"][0]
+               >= _PRINT_BESIDE_MIN_WIDTH * line_h]
+    outer = [min(printed, key=lambda box: box[1]),
+             max(printed, key=lambda box: box[3])] if printed else []
+
+    def _beside_line(box: tuple) -> bool:
+        centre = (box[1] + box[3]) / 2.0
+        return any(top <= centre <= bottom and box != (x0, top, x1, bottom)
+                   for x0, top, x1, bottom in outer)
+
+    gone = _join_halves(comps, bits, labels, line_h, _beside_line)
+    if gone:
+        comps = [c for c in comps if c not in gone]
+        found = [c for c in found if c not in gone]
 
     def _is_print(c: dict) -> bool:
         """See _PRINT_* above."""
@@ -928,7 +1096,8 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         around = gray[max(0, y0 - 8):y1 + 8, max(0, x0 - 8):x1 + 8]
         delta = float(np.percentile(around, 85)) \
             - float(np.percentile(gray[y0:y1, x0:x1][sel], 25))
-        if delta < _PRINT_LOCAL_DELTA:
+        if delta < _PRINT_BESIDE_DELTA or \
+                delta < _PRINT_LOCAL_DELTA and not _beside_line(c["box"]):
             return False
         if float(sel.mean()) >= _PRINT_MIN_FILL:
             return True
@@ -1050,6 +1219,10 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         for c in cut_off:
             box = _union(box, c["box"])
 
+    if paperish:
+        for letter in _grey_print(image, gray, foreign, box, line_h):
+            box = _union(box, letter)
+
     kept_share = sum(c["area"] for c in comps) / float(total_ink_all)
     confidence = round(min(1.0, kept_share), 3)
     if area_ratio < 0.05:
@@ -1170,6 +1343,9 @@ TOOL: ToolSpec = {
     "stage": "crop",
     "name": "tight_text_crop",
     "display_name": "Tight Text Crop",
+    "about": "Cuts close to the print and leaves out hands, the scanner "
+             "bed and the edges of the paper. The margins are made anew "
+             "afterwards. The standard.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

@@ -11,6 +11,9 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Clip limit",
         "min": 1, "max": 10, "step": 1, "default": 2,
+        "about": "How much contrast may be added. Raise it for pale "
+                 "print; above 4 the other side of the paper starts to "
+                 "show.",
     },
     {
         "name": "tile_grid_size",
@@ -67,6 +70,7 @@ TOOL: ToolSpec = {
     "stage": "enhance",
     "name": "clahe_enhance",
     "display_name": "CLAHE Enhancement",
+    "about": "Evens out light and contrast. The standard.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

@@ -77,6 +77,10 @@ TOOL: ToolSpec = {
     "stage": "orientation",
     "name": "cv_orientation_tool",
     "display_name": "CV Orientation (Projection Profile)",
+    "about": "Turns the scan so that the lines of print run level. For "
+             "scans that lie on their side without a note from the "
+             "camera. It can take a page for one that is upside down, so "
+             "look at every page.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

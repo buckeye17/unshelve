@@ -182,6 +182,9 @@ TOOL: ToolSpec = {
     "stage": "margin",
     "name": "reconstruct_margins",
     "display_name": "Reconstruct Margins",
+    "about": "Gives all pages of the book the same size and margins. "
+             "Turn it off only when the crop keeps the margins of the "
+             "paper.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

@@ -17,12 +17,14 @@ PARAMETER_SCHEMA: list[dict] = [
         "type": "slider",
         "label": "Padding (px)",
         "min": 0, "max": 60, "step": 2, "default": 5,
+        "about": "Pixels to leave around the edges found.",
     },
     {
         "name": "min_area_ratio",
         "type": "slider",
         "label": "Min page area (% of image)",
         "min": 10, "max": 90, "step": 5, "default": 30,
+        "about": "The least part of the scan that the page takes up.",
     },
 ]
 
@@ -148,6 +150,9 @@ TOOL: ToolSpec = {
     "stage": "crop",
     "name": "page_quad_crop",
     "display_name": "Page Outline Crop (perspective)",
+    "about": "Finds the four corners of the paper and pulls the page "
+             "straight. For pages photographed at an angle on a dark "
+             "background. Turn the step margin off with it.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

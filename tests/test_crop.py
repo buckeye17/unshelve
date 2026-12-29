@@ -754,3 +754,69 @@ def test_notes_in_the_margin_are_no_column_of_numbers():
         _digits(page, 860, y, 8 if y != 380 else 3)
     column = _tight(page)[0]["params"]["column_x"]
     assert abs(column[0] - body[0]) <= 4 and abs(column[1] - body[2]) <= 4
+
+
+def _opening(ink: int, blur: int = 0, warm: int = 0) -> np.ndarray:
+    """A page of text whose chapter number, a large 7, stands above it."""
+    import cv2
+    page = np.full((1600, 1100, 3), 230, np.uint8)
+    for y in range(500, 1400, 40):
+        _digits(page, 150, y, 40)
+        page[y:y + 18, 150:950] = np.minimum(
+            page[y:y + 18, 150:950], 60)[:, :]
+        page[y:y + 18, 150:950:20] = 230
+    number = np.full((160, 160), 230, np.uint8)
+    number[30:66, 30:130] = ink
+    cv2.fillPoly(number, [np.array([[84, 66], [130, 66], [86, 130],
+                                    [40, 130]], np.int32)], ink)
+    if blur:
+        number = cv2.GaussianBlur(number, (0, 0), blur)
+    colour = np.dstack([number, number, number.astype(int) - (
+        warm * (number < 225))]).clip(0, 255).astype(np.uint8)
+    page[340:500, 780:940] = colour
+    return page
+
+
+def test_tight_text_crop_keeps_a_large_grey_chapter_number():
+    """Only scraps of it are darker than their surroundings."""
+    from pipeline.stages.crop import tight_text_crop
+    for ink in (150, 185, 200):
+        box = tight_text_crop.compute(_opening(ink), {})["params"]["crop_box"]
+        assert 360 <= box[1] <= 372, (ink, box)
+
+
+def test_tight_text_crop_leaves_out_what_shows_through():
+    """The other side's heading is as grey, but soft; a stain has a colour."""
+    from pipeline.stages.crop import tight_text_crop
+    for page in (_opening(195, blur=3), _opening(195, warm=60)):
+        box = tight_text_crop.compute(page, {})["params"]["crop_box"]
+        assert box[1] >= 490, box
+
+
+def _two(page: np.ndarray, x: int, y: int) -> None:
+    """A small 2 that has come apart into its bow and its foot."""
+    page[y:y + 9, x + 3:x + 21] = 25
+    page[y + 16:y + 25, x:x + 24] = 25
+
+
+def _text_with_header() -> np.ndarray:
+    page = np.full((1600, 1100, 3), 230, np.uint8)
+    for y in range(140, 1400, 70):
+        page[y:y + 34, 200:950] = 40
+        page[y:y + 34, 200:950:20] = 230
+    return page
+
+
+def test_tight_text_crop_puts_a_broken_page_number_together():
+    """Beside the header, where a page number stands. Two specks beside the
+    text are dirt along the edge of the paper."""
+    from pipeline.stages.crop import tight_text_crop
+    plain = _text_with_header()
+    left = tight_text_crop.compute(plain, {})["params"]["crop_box"][0]
+    assert left >= 195
+    number = plain.copy()
+    _two(number, 130, 144)
+    assert tight_text_crop.compute(number, {})["params"]["crop_box"][0] <= 132
+    dirt = plain.copy()
+    _two(dirt, 130, 700)
+    assert tight_text_crop.compute(dirt, {})["params"]["crop_box"][0] == left

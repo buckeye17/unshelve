@@ -20,6 +20,8 @@ PARAMETER_SCHEMA: list[dict] = [
         "min": 1, "max": 5, "step": 1, "default": 2,
         "scale": 0.05,
         "display_scale": True,
+        "about": "How much darker than the paper print must be. Lower "
+                 "keeps paler strokes, and more dirt.",
     },
 ]
 
@@ -68,6 +70,9 @@ TOOL: ToolSpec = {
     "stage": "enhance",
     "name": "adaptive_threshold",
     "display_name": "Adaptive Threshold (Sauvola)",
+    "about": "Makes everything black and white here already, photographs "
+             "too. Only for books without pictures whose pages the step "
+             "binarize leaves grey.",
     "parameter_schema": PARAMETER_SCHEMA,
     "result_schema": RESULT_SCHEMA,
     "compute": compute,

@@ -33,9 +33,9 @@ FORMATS = {"pdf": ".pdf", "epub": ".epub", "text": ".txt"}
 # What the web app offers besides a single model for everything: its name, and
 # *model* and *models* as own.run takes them
 MIXES = {
-    "default": ("GLM-5.3 Flash, with Claude Opus for the pages in Review",
+    "default": ("GLM-5.3 Flash, with Claude Opus for the setup and Review",
                 None, {}),
-    "claude": ("Claude Sonnet, with Opus for the pages in Review",
+    "claude": ("Claude Sonnet, with Opus for the setup and Review",
                "claude-sonnet-5-6", {"review": "claude-opus-5-6",
                                      "proofread": "claude-sonnet-5-6:high"}),
 }

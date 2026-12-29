@@ -133,6 +133,8 @@ TOOL: ToolSpec = {
     "stage": "ocr",
     "name": "ppocr_tool",
     "display_name": "PP-OCRv6",
+    "about": "Reads Latin script in about 45 languages, Chinese and "
+             "Japanese. The standard.",
     "parameter_schema": PARAMETER_SCHEMA,
     "compute": compute,
     "apply": apply,

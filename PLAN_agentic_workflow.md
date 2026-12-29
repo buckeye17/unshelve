@@ -1,8 +1,8 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** all seven steps of the order of work are built. The queue was tried with a scripted model
-only, not yet with a paid one. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
+**Status:** all nine steps of the order of work are built. The queue and the setup of a book were tried
+with a scripted model only, not yet with a paid one. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
 measured, Gemini Helium, and seven cheaper models on American hosts. A whole book with Opus cost 19% less
 than its estimate.
 
@@ -14,6 +14,7 @@ text files, and raises in the web app what it can't settle itself.
 | Topic | Decision |
 |---|---|
 | Starting a run | From the web app, or from a coding agent through a CLI or MCP server |
+| Image work | Since 2026-12-29: it stays with unshelve's own tools on this computer, and the agent directs it. Before a book is processed, it tries the tools on sample pages, chooses tools and settings for the whole book, and says why: see "Built in step 9" |
 | Models | Claude, Gemini, or an open-weight model on any American host with an OpenAI-style API |
 | Jobs | Resolve pages in Review, catch defects nobody flagged, structure the book, proofread the text |
 | Sent to the model | Page images and text |
@@ -518,9 +519,84 @@ meanwhile, and the first one after the answer. The model follows a script, so it
 Limits: the order of the books can't be changed, and a finished book is processed again only when you
 add it again, or press "Process it again" on its screen.
 
+### Built in step 9
+
+Before a book is processed as a whole, the agent tries the local tools on about a dozen pages that
+differ, chooses the tools and settings for the book, and records why. The tools then process every page
+that way, without a model.
+
+| Module | What it does |
+|---|---|
+| `pipeline/recipe.py` | What can be chosen for a whole book, what is chosen, and `describe`, which gives it for people to read |
+| `pipeline/book/samples.py` | Picks the sample pages by a small copy of each scan: openings of chapters, contents, index, footnotes, pictures, odd ones, and ordinary pages. About 3 seconds a book |
+| `pipeline/trial.py` | Takes pages through the steps in memory, as they are and with a change. Saves nothing |
+| `agent/commands.py` | `steps`, `sample`, `try_step`, `finish_setup` and `report_fault` are new, and `set_step` takes settings. Coding agents have them through the MCP server and the command line, and the guide says how to use them |
+| `agent/jobs.py`, `agent/book_run.py` | The job `setup` of the built-in agent, and when it runs |
+
+**What can be chosen.** A fixed value such as one crop box is rarely right for all pages, so it is not
+offered. A setting is, where one value suits a whole book: how far around a stroke its paper is judged by,
+how much grey a page of text may have, how much contrast is added, how much paper stays around the print,
+which specks are no print, how far a page may lean. The tools say in `about` what they and their settings
+are good for; those without it are stand-ins or made for single pages, and are refused for a book. The
+margins have no settings, because they are worked out from the whole book.
+
+**How it is stored.** In `project.unshelve.json`, for the web app to show as "How this book was
+processed". `pipeline.recipe.describe(project)` gives the same per step with the names for people.
+
+    stage_configs[i]
+      stage, tool_name, enabled
+      params          the tool's settings for the whole book, {name: value}. What is not there is as the
+                      tool has it. The margin step also keeps "book_design" here, which is computed
+      manual_params   results fixed on every page, in place of what the tool finds. Only in
+                      books from the time when the web app had a Settings panel
+      choice          null: as for any book, and nobody chose it. Otherwise
+        by            who: "the web app", "a coding agent (…)", "unshelve's agent (<model>)"
+        by_user       the user decided it, so no agent changes it unasked
+        at            when
+        why           the reason, in words for the user
+    setup             null, or the steps were tried on sample pages:
+      by, at, commit, pages (file names)
+      why             what is special about this book, in a sentence or two
+    faults[]          what a step gets wrong on several pages and no tool or setting cures:
+      step, saw, pages, by, at, commit
+
+A step can have a choice and still be the standard: somebody went back to it, and said why.
+
+**What the user has set stays.** What is changed in the web app or typed at the command line counts as the
+user's. An agent is refused such a step, unless a coding agent says that the user asked for the change. The
+built-in agent can't say that. In a book from before this was recorded, every step that differs from the
+standard counts as the user's. Turning text recognition on or off is no such choice.
+
+**When the built-in agent does it.** Once per book: when it begins with a book whose pages or text are still
+to be made and nobody has gone over the pages in Review, or when a book is made anew because the code has
+changed. Not for books of fewer than 24 scans, where looking at each page costs less. If the setup doesn't get done, the book is processed as it is, says so, and is not set up again. When the provider
+fails, the next run tries again. If a step was changed, every page is processed, also when the run was cut
+off in between.
+
+**The same fault on several pages.** The run notes what the agent changes by hand, page by page. Once
+4 pages have the same step changed, or an issue about how they look, it gets these pages together with the
+reasons, and can choose another tool or setting for the book or report a fault of unshelve. After a change it
+takes back its own repairs of that step and processes every page. It is asked about a step at most twice,
+the second time at three times as many pages. After a change of the crop many pages look new and are looked
+over again, which costs what it did the first time.
+
+**What it costs is not measured.** Counted on paper it is about $0.40 a book with Claude Opus, which does
+it unless another model is named; it can't cost more than $1. The forecast of the queue includes the $0.40.
+The estimate that sets the limit of a book includes what the setup did cost. The measured costs of the other
+work hold: their instructions, tools and pictures are the same.
+
+**Tests:** `tests/test_setup.py`, and `tests/check_setup.py`, which takes 24 pages of a book through a whole
+run with a scripted model, for nothing.
+
+**The first case.** In "Excusing Sinners and Blaming God" the crop cut off the large grey chapter numbers.
+That was a defect, now repaired for every book, as was a page number beside the running header that was left
+out when it was blurred or a digit had come apart. The numbers also came out hollow; there a setting helps
+(`binarize`, `window_size` 101), and `sample` and `try_step` show it.
+
 ## How the built-in agent works
 
-- The pipeline runs first, without a model. The agent only does what needs judgement.
+- The agent chooses the tools and settings, and the pipeline runs without a model. After that the agent
+  only does what needs judgement.
 - Each page or job gets its own short conversation, never one for the whole book. A model is
   sent the whole conversation again on every step, so a long one would pay for old page
   images over and over.
@@ -603,7 +679,7 @@ before any limit is set.
 | Limit | Set to | When it is reached |
 |---|---|---|
 | Per page | 1.5 × the cost of the most expensive 5% of its kind, and at least $0.03, as pages full of Greek or German cost a cheap model several times the usual (since 2026-12-29) | The page is raised as an issue and the agent moves on |
-| Per book | 1.5 × that book's own estimate, over all its runs. A run for the last few pages gets what is left of it, and one with lines for the second reading at least $0.10 | The run pauses and asks you. Finished work is kept |
+| Per book | 1.5 × that book's own estimate, over all its runs. What the setup did cost comes on top. A run for the last few pages gets what is left of it, and one with lines for the second reading at least $0.10 | The run pauses and asks you. Finished work is kept |
 | Per month | An amount you choose | The queue stops |
 
 - Before each call, the agent adds the most that call could cost to what is already spent. If
@@ -636,6 +712,7 @@ report, and set limits there.
 | 6 (built) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 (built) | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 | 8 (built) | The web app made anew around the agent's work (PRD.MD, sections 7 and 8) | You answer all questions of a book without looking for them |
+| 9 (built) | Choosing the tools and settings of a book on sample pages | A scripted run sets up a book, processes it that way, and does not do it again |
 
 With a coding agent instead of the built-in one: start it in this repository and give it the folder of
 a book.
