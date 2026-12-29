@@ -150,6 +150,7 @@ p .quiet, td .quiet, li .quiet { padding: 2px 0; text-decoration: underline; tex
 .table tbody tr:last-child > * { border-bottom: 0; }
 .table.small { font-size: 15px; }
 .table.narrow { min-width: 0; }
+.faults li + li { margin-top: 12px; }
 
 /* ── The scale ───────────────────────────────────────────────────────────── */
 

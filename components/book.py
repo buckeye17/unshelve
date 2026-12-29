@@ -15,6 +15,7 @@ from components.ui import (count, dollars, excerpt, heading, key, keys, link,
                            marked, quiet, scale, sheet, soft, table, title,
                            typed)
 from config import PROJECT_FILE_NAME
+from pipeline import recipe
 from pipeline.book.corrections import word_changes
 from store import changes
 from store.book import kept_pages, open_book, unprocessed_pages
@@ -301,20 +302,70 @@ def _change(change, number: int, place: int | None):
 # ── How it was processed ──────────────────────────────────────────────────────
 
 def _recipe(number: int, project: dict, book: dict | None):
-    from pipeline.registry import REGISTRY
-    names = {tool["name"]: tool["display_name"] for tools in REGISTRY.values()
-             for tool in tools}
-    rows = [html.Tr([html.Th(STEPS[c["stage"]], scope="row"),
-                     html.Td([html.Div(names.get(c["tool_name"],
-                                                 c["tool_name"])),
-                              html.Div(_differently(project, c),
-                                       className="soft small")])])
-            for c in project["stage_configs"] if c.get("enabled", True)]
+    """The steps with their tools and settings. Where somebody has chosen
+    them for this book: why."""
+    rows = [_step(project, step) for step in recipe.describe(project)
+            if step["on"] or step["choice"] or not step["standard"]]
     return sheet([
         title("How this book was processed"),
+        *_setup(project),
         table([("Step", "38%"), ("Tool", "62%")], rows, "narrow"),
+        *_faults(number, project),
         html.Div(_again(project, book), id="again"),
     ], "How this book was processed")
+
+
+def _setup(project: dict) -> list:
+    """What was found on the sample pages, before the whole book was
+    processed."""
+    setup = project.get("setup")
+    if not setup:
+        return []
+    tried = f"The steps were tried on {count(len(setup['pages']), 'page')} " \
+            f"first." if setup["pages"] else ""
+    return [html.P(setup["why"]), soft(tried)]
+
+
+def _step(project: dict, step: dict):
+    choice = step["choice"] or {}
+    config = next(c for c in project["stage_configs"]
+                  if c["stage"] == step["stage"])
+    small = [f"{value['label']}: {_in_words(value['value'])}"
+             for value in step["settings"] + step["by_hand"]]
+    small += [choice.get("by_user") and "Chosen by you", choice.get("why"),
+              step["on"] and _differently(project, config)]
+    return html.Tr([
+        html.Th(STEPS[step["stage"]], scope="row"),
+        html.Td([html.Div(step["tool"] if step["on"] else "Left out"),
+                 *(html.Div(line, className="soft small")
+                   for line in small if line)])])
+
+
+def _in_words(value) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, (list, tuple)):
+        return ", ".join(map(str, value))
+    return str(value)
+
+
+def _faults(number: int, project: dict) -> list:
+    """What the agent found that no tool and no setting cures."""
+    if not project.get("faults"):
+        return []
+    places = {p["filename"]: i for i, p in enumerate(project["pages"], 1)}
+    shown = []
+    for fault in project["faults"]:
+        pages = [places[name] for name in fault["pages"] if name in places]
+        links = [part for place in pages for part in (
+            ", ", link(place, f"/book/{number}/page/{place}"))][1:]
+        shown.append(html.Li([
+            html.Div(f"{STEPS[fault['step']]}: {fault['saw']}"),
+            html.Div(["Page " if len(pages) == 1 else "Pages ", *links],
+                     className="soft small") if pages else None]))
+    return [html.P("The agent found faults of unshelve itself, which no "
+                   "tool or setting cures:"),
+            html.Ul(shown, className="faults")]
 
 
 def _differently(project: dict, config: dict) -> str | None:

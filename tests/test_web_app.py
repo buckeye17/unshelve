@@ -23,7 +23,7 @@ from callbacks import settings as settings_do
 from components import book as book_screen
 from components import questions as question_screen
 from store import book as books
-from store import changes, issues, journal, questions
+from store import changes, issues, journal, lock, questions
 from tests.test_corrections import LINES
 from tests.test_issues import _again, book  # noqa: F401
 from tests.test_own_agent import OPUS, _measure
@@ -322,6 +322,26 @@ def test_every_change_is_shown_with_its_reason_and_taken_back(book, number,  # n
         changes.take_back(book, found[-1].key if found[-1].sort == changes.TEXT
                           else next(c.key for c in found
                                     if c.sort == changes.TEXT))
+
+
+def test_how_a_book_was_processed_is_shown_with_the_reasons(  # noqa: F811
+        book, number, monkeypatch):
+    at = f"/book/{number}"
+    plain = _screen(at)
+    assert "tried on" not in plain and "faults" not in plain
+    monkeypatch.setattr(lock, "holder_name", "a coding agent (Test)")
+    path = str(book)
+    commands.set_step(path, "binarize", settings={
+        "window_size": 101}, why="The large numbers came out hollow")
+    commands.set_step(path, "enhance", enabled=False, why="Even light")
+    commands.finish_setup(path, "1-3", why="Its chapter numbers are grey")
+    commands.report_fault(path, "crop", "2", saw="A stamp is cut off")
+    shown = _screen(at)
+    for words in ("Its chapter numbers are grey", "tried on 3 pages first",
+                  "Window size (odd px): 101", "came out hollow", "Left out",
+                  "Even light", "Crop: A stamp is cut off", f"{at}/page/2"):
+        assert words in shown, words
+    assert "Chosen by you" not in shown
 
 
 def test_details_are_kept(book, number, press):  # noqa: F811

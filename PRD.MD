@@ -189,7 +189,7 @@ An old typewriter, in black, white and gray: sheets that are typed on, and round
 |---|---|---|
 | `/` | **Books** | Books with questions; the book being worked on, with what the agent does typed line by line; adding books with their price; finished books with their files |
 | `/book/<n>/questions` | **Questions** | One at a time, the next one follows by itself. Alike ones are on one sheet and settled together, except those unticked. An answer can be taken back |
-| `/book/<n>` | **Book** | Its files, title and author; a summary of what the agent did, then every change with its reason and "Take back"; the tools it was processed with; processing it again |
+| `/book/<n>` | **Book** | Its files, title and author; a summary of what the agent did, then every change with its reason and "Take back"; the tools and settings it was processed with, why they were chosen, and faults the agent found; processing it again |
 | `/book/<n>/page/<p>` | **Page** | The finished page, the scan or the text; what was changed on it; repairs; a note to the agent |
 | `/settings` | **Settings** | How files are made; the most to spend in a month; version |
 
