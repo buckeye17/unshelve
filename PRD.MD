@@ -104,6 +104,7 @@ unshelve/
 │   ├── editor_panel.py      # Single-page editing view
 │   ├── pipeline_panel.py    # Per-stage tool selector + parameters
 │   ├── issues_panel.py      # List of issues, and the panel to settle one
+│   ├── queue_panel.py       # The window of the queue
 │   └── export_panel.py      # Output format options & export button
 ├── callbacks/               # All Dash callback registrations
 │   ├── project_callbacks.py # Load, save, init
@@ -293,6 +294,20 @@ Selecting an issue shows its page, with a panel above it that says what is wrong
 recommended and which answers there are. For text, the panel shows the printed line, what was read,
 the recommended correction and a field for the user's own. **Export** is refused while an issue is
 not settled.
+
+#### Queue
+
+The button "Queue" in the top nav opens the list of books that unshelve's own agent takes through
+their work, one after the other. It counts the books that need the user.
+
+- **Add books**: one or more folders, or a folder that holds several books; the files to make, the
+  model, whether to proofread, and the most a book may cost. The expected cost is shown before
+  anything is added
+- **Start** and **Stop**: the page being worked on is finished first, and nothing done is lost
+- **Each book** says how far it is, what it has cost, and what it waits for. **Answer** opens it at its
+  first question; once all are answered it goes on by itself
+- **Most per month**: a limit for all books together
+- The work is done while the app runs, and goes on when it is started again
 
 ### 7.7 Export Modal
 

@@ -166,6 +166,10 @@ def month_limit() -> float | None:
     return load("settings").get("month_limit")
 
 
+def set_month_limit(dollars: float | None) -> None:
+    save("settings", {**load("settings"), "month_limit": dollars})
+
+
 # ── Limits ────────────────────────────────────────────────────────────────────
 
 @dataclass
@@ -242,6 +246,10 @@ class Spending:
             limit.spent += cost
 
 
+class AtWork(CostError):
+    """Another run is under way."""
+
+
 @contextmanager
 def only_run():
     """One run at a time on this computer: two would not see what the other
@@ -249,8 +257,8 @@ def only_run():
     try:
         lock = acquire(home(), "running the agent", wait=0)
     except BookBusy as exc:
-        raise CostError("The built-in agent is at work already. It does one "
-                        "run at a time, so that the limits hold.") from exc
+        raise AtWork("The built-in agent is at work already. It does one "
+                     "run at a time, so that the limits hold.") from exc
     try:
         yield
     finally:

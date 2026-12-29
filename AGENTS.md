@@ -20,7 +20,7 @@ pages are kept either way.
 
 The commands `run`, `estimate`, `calibrate` and `spending` are for unshelve's own agent, which does the
 same work with a model of its own. `run` and `calibrate` spend the user's money: only start them when
-the user asks for it.
+the user asks for it. The same goes for the queue in the web app, once it is started.
 
 ## Changing unshelve
 
@@ -33,6 +33,7 @@ for every book, not the one page.
   they name. `tests/compare_books.py` compares whole books that two versions processed.
   For the EPUB, `tests/check_epub.py` checks the file and `tests/compare_epubs.py` its words.
   `tests/compare_notes.py` compares the footnotes that two versions find.
+  `tests/check_queue.py` takes sample books through the queue with a scripted model, for free.
 - Commit to `main` and push. The message says what changes in the output: `unshelve changes <book>`
   shows it to the user to decide which books to process again.
 - Commit before processing a book for real. Pages made by code with uncommitted changes are

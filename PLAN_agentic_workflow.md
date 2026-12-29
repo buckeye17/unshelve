@@ -1,7 +1,8 @@
 # Plan: agent-run book processing
 
 **Date:** 2026-12-27
-**Status:** steps 1 to 6 of the order of work are done. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
+**Status:** all seven steps of the order of work are built. The queue was tried with a scripted model
+only, not yet with a paid one. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
 measured, Gemini Helium, and seven cheaper models on American hosts. A whole book with Opus cost 19% less
 than its estimate.
 
@@ -130,8 +131,8 @@ Of an agent's, 5 would be asked about in each.
 Limits: corrections need text with a place for each line, so they don't work with the OCR tool
 Docling; the export says so. A line that the OCR missed entirely can't be added.
 
-Copying a book from the library and the finished files back is up to the agent for now; the queue
-of step 7 will do it.
+A coding agent copies a book from the library, and the finished files back, itself. The queue of step 7
+does it for unshelve's own agent.
 
 ### Built in step 4
 
@@ -477,6 +478,40 @@ US dollars per million tokens, checked on 2026-12-28.
 **Not measured:** Carbon, Neon and 3.5 Flash-Lite. With as many tokens as Helium, Flash-Lite would cost
 about $3.40 per average book. The key is read from `UNSHELVE_GEMINI_API_KEY`.
 
+### Built in step 7
+
+| Module | What it does |
+|---|---|
+| `agent/book_queue.py` | The queue: the books with their options, how far each is, and what is next. A file in `.unshelve` in your home folder |
+| `agent/queue_worker.py` | The process that works on the books, one by one, and the part of the web app that starts it when it is needed |
+| `agent/work_copy.py` | Copies a book from a network drive to this computer, and the finished files back |
+| `components/queue_panel.py`, `callbacks/queue_callbacks.py` | The window "Queue" in the web app |
+
+How it works:
+
+- **You see about what the books cost before you add them,** and nothing is spent until you press Start.
+  The forecast assumes that 6% of the pages are in Review. The sound estimate follows once a book is
+  processed, and sets its limit.
+- **A book with questions is passed over.** Once you have answered the last one, it goes on by itself.
+- **What stops a book, and what stops the queue:** a book that reaches its limit is paused, and the next
+  one is worked on. The limit of the month stops the queue. When a provider fails, the book is tried
+  again after 1, 5, 15 and 30 minutes, and then left to you.
+- **The work ends with the web app,** so that nothing spends money unseen. If the queue was not stopped,
+  it goes on when the app is started again.
+- **Copies** are in the folder `Unshelve books` in your home folder, or where `UNSHELVE_BOOKS` says. Books
+  on a disk of this computer are worked on where they are. A copy is kept, and used again when the
+  book is added again.
+- **A file in the library is never replaced** unless you choose "Replace earlier files".
+- **Windows stays awake** while a book is being worked on.
+- **Changed code** is used from the next book on.
+
+**The test:** `tests/check_queue.py` takes a few pages each of three sample books, treated as if they were
+on a network drive, through the whole queue. One gets a question, the other two are finished
+meanwhile, and the first one after the answer. The model follows a script, so it costs nothing.
+
+Limits: the order of the books can't be changed, and a book is not processed again just because
+unshelve has improved.
+
 ## How the built-in agent works
 
 - The pipeline runs first, without a model. The agent only does what needs judgement.
@@ -593,10 +628,10 @@ report, and set limits there.
 | 4 | EPUB structure (built) | A sample book has its real chapters and working footnotes |
 | 5 (built) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
 | 6 (built) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
-| 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
+| 7 (built) | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 
-You can already try the workflow with a coding agent: start it in this repository and give it the
-folder of a book.
+With a coding agent instead of the built-in one: start it in this repository and give it the folder of
+a book.
 
 ## To check when the work gets there
 

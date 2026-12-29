@@ -45,6 +45,13 @@ _ROOM_FOR_BOOK_JOB = 3.0
 # The most for one page while the model has not been measured
 _UNMEASURED = 1.0
 
+# How many pages of a book are in Review before anybody has looked: 159 of 2,519
+# in the first nine books
+_SHARE_IN_REVIEW = 0.06
+
+# What the limit for all books of a month is called
+MONTH = "this month"
+
 # Changed crops change the margins of other pages, which may then be flagged
 _MOST_ROUNDS = 3
 _SAY_EVERY = 20     # pages
@@ -133,6 +140,51 @@ def estimate_cost(result: dict | None, work: dict[str, list]) -> float | None:
                for kind, count in needed.items())
 
 
+def needed_kinds(proofread: bool, epub: bool) -> list[str]:
+    return [FLAGGED, CLEAN, *([TEXT] if proofread or epub else []),
+            *([BOOK] if epub else [])]
+
+
+def not_measured(engines: dict[str, Engine], needed: list[str]) -> Engine | None:
+    """One that is needed, and that no estimate can be made for."""
+    return next((engines[kind] for kind in needed
+                 if engines[kind].result is None), None)
+
+
+def forecast(scans: int, engines: dict[str, Engine], proofread: bool,
+             epub: bool) -> float | None:
+    """About what a book of so many scans costs, before it is processed and
+    its pages in Review are known. None when it has not been measured."""
+    flagged = round(scans * _SHARE_IN_REVIEW)
+    return estimate_cost(measured_together(engines), {
+        FLAGGED: range(flagged), CLEAN: range(scans - flagged),
+        # Otherwise only the few pages where a footnote lacks its mark
+        TEXT: range(scans if proofread else 0), BOOK: [0] if epub else []})
+
+
+# ── Following a run ───────────────────────────────────────────────────────────
+
+class Stopped(Exception):
+    """The user has stopped the run."""
+
+    def __init__(self) -> None:
+        super().__init__("You stopped it.")
+
+
+class Follow:
+    """How somebody follows a run closely, and stops it. The queue
+    (agent.queue_worker) has its own; this one does nothing."""
+
+    def progress(self, text: str, spent: float | None = None) -> None:
+        """What is being done just now, and what the run has cost so far."""
+
+    def estimated(self, dollars: float | None) -> None:
+        """Known once the book is processed."""
+
+    def stopped(self) -> bool:
+        return False
+
+
 # ── What is done ──────────────────────────────────────────────────────────────
 
 class Done:
@@ -199,9 +251,9 @@ class Worker:
 
     def __init__(self, folder: str, spending: dict[str, Spending],
                  limits: dict[str, float], say: Callable[[str], None],
-                 opener=open_chat) -> None:
+                 opener=open_chat, follow: Follow = Follow()) -> None:
         self.folder, self.spending, self.limits = folder, spending, limits
-        self.say, self._open = say, opener
+        self.say, self._open, self.follow = say, opener, follow
         self.done: dict[str, list[float]] = {kind: [] for kind in KINDS}
         self.broken: list[str] = []
 
@@ -210,8 +262,10 @@ class Worker:
         return sum({id(s): s.total for s in self.spending.values()}.values())
 
     def do(self, job: Job) -> Outcome:
-        """Raises OverLimit when a limit of the run is reached, and
-        ModelError."""
+        """Raises OverLimit when a limit of the run is reached, ModelError,
+        and Stopped."""
+        if self.follow.stopped():
+            raise Stopped
         with _named(agent_name(self.spending[job.kind].price.model)):
             return self._do(job)
 
@@ -278,6 +332,9 @@ class Result(NamedTuple):
     estimate: float | None
     by_kind: dict[str, list[float]]     # what each job cost
     paused: str | None                  # why it stopped before the end
+    cause: Exception | None = None      # the same, to tell the reasons apart
+    files: tuple[str, ...] = ()         # what it exported
+    refused: tuple[str, ...] = ()       # why it did not export the others
 
 
 def run_book(folder: str, model: str | None = None,
@@ -285,32 +342,31 @@ def run_book(folder: str, model: str | None = None,
              models: dict[str, tuple[str, str]] | None = None,
              proofread: bool = False, export: tuple[str, ...] = (),
              overwrite: bool = False, limit: float | None = None,
-             say: Callable[[str], None] = print, opener=open_chat) -> Result:
+             say: Callable[[str], None] = print, opener=open_chat,
+             follow: Follow = Follow()) -> Result:
     """*models*: the (model, effort) for kinds of work that are not done with
     *model* and *effort*; see choose() for the defaults.
     *limit*: for this run, in dollars, instead of the one that follows from
-    the estimate. Raises CostError, and what agent.commands raises, before
-    anything is spent."""
+    the estimate. Raises CostError, Stopped, and what agent.commands raises,
+    before anything is spent."""
     engines, epub = choose(model, effort, models), "epub" in export
-    needed = [FLAGGED, CLEAN, *([TEXT] if proofread or epub else []),
-              *([BOOK] if epub else [])]
+    needed = needed_kinds(proofread, epub)
     # Now, not after processing: is there an estimate to come, is there a
     # sign-in, and are the models known?
     used = {str(engines[kind]): engines[kind] for kind in needed}
-    for engine in used.values():
-        if engine.result is None and limit is None:
-            raise CostError(
-                f"{engine.price.model} has not been measured with effort "
-                f"{engine.effort}, so there is no estimate to set a limit by. "
-                f"Run calibrate first, or give the most this run may cost "
-                f"with --limit.")
+    if limit is None and (engine := not_measured(engines, needed)):
+        raise CostError(
+            f"{engine.price.model} has not been measured with effort "
+            f"{engine.effort}, so there is no estimate to set a limit by. "
+            f"Run calibrate first, or give the most this run may cost "
+            f"with --limit.")
     for engine in used.values():
         opener(engine.price.provider, engine.price.model, engine.effort,
                "Test", [], ["Test"]).count()
     result = measured_together(engines)
     names = dict.fromkeys(engine.price.model for engine in used.values())
     with costs.only_run(), _named(agent_name(", ".join(names))):
-        project = _prepare(folder, say)
+        project = _prepare(folder, say, follow)
         done = Done(folder)
         layout = layout_of(project) if epub and not proofread else None
         work = work_left(project, done, proofread, epub, layout)
@@ -318,6 +374,7 @@ def run_book(folder: str, model: str | None = None,
         if limit is None and estimate is None:
             raise CostError("Part of this work has not been measured. "
                             "Calibrate again, or give a --limit.")
+        follow.estimated(estimate)
         most = limit if limit is not None else _ROOM * estimate
         say(describe_work(work, engines, estimate))
         for warning in warnings(engines, work):
@@ -325,32 +382,34 @@ def run_book(folder: str, model: str | None = None,
         say(f"Limit for this run: ${most:.2f}")
         limits = [Limit("this run", most)]
         if (month := costs.month_limit()) is not None:
-            limits.append(Limit("this month", month, costs.spent_in_month()))
+            limits.append(Limit(MONTH, month, costs.spent_in_month()))
         spending = {name: Spending(engine.price, engine.effort, limits)
                     for name, engine in used.items()}
         worker = Worker(folder, {kind: spending[str(engines[kind])]
                                  for kind in needed},
-                        page_limits(result), say, opener)
-        paused = None
+                        page_limits(result), say, opener, follow)
+        cause, files, refused = None, [], []
         try:
             _pages(worker, done)
             if proofread or epub:
                 _texts(worker, done, proofread, epub)
             if epub:
                 _book(worker, done)
-        except (OverLimit, ModelError, *commands.EXPECTED) as exc:
-            paused = str(exc)       # or the book is in use, say
+        except (OverLimit, ModelError, Stopped, *commands.EXPECTED) as exc:
+            cause = exc             # or the book is in use, say
         for error in worker.broken:
             say(f"Error in unshelve, {error}")
-        if paused:
-            say(f"Paused: {paused} What is finished is kept, and the next run "
+        if cause:
+            say(f"Paused: {cause} What is finished is kept, and the next run "
                 f"goes on from there.")
         else:
-            _export(folder, export, overwrite, say)
+            files, refused = _export(folder, export, overwrite, say, follow)
         spent = worker.spent
         say(f"Spent: ${spent:.2f}"
             + (f", estimated ${estimate:.2f}" if estimate is not None else ""))
-        return Result(spent, estimate, worker.done, paused)
+        return Result(spent, estimate, worker.done,
+                      str(cause) if cause else None, cause, tuple(files),
+                      tuple(refused))
 
 
 def describe_work(work: dict[str, list[int]], engines: dict[str, Engine],
@@ -390,14 +449,14 @@ def _named(name: str):
         lock.holder_name = before
 
 
-def _prepare(folder: str, say) -> dict:
+def _prepare(folder: str, say, follow: Follow) -> dict:
     """The book, processed and with its text read."""
     project = open_book(folder)
     if not find_stage(project, "ocr").get("enabled", True):
         commands.set_step(folder, "ocr", enabled=True, why="The agent reads "
                           "the text, and the files made of the book need it")
     if _unfinished(open_book(folder)):
-        process(folder, say)
+        process(folder, say, follow)
     return open_book(folder)
 
 
@@ -409,21 +468,28 @@ def _unfinished(project: dict) -> bool:
                for page in kept_pages(project) if not page.get("is_blank"))
 
 
-def process(folder: str, say) -> None:
+def process(folder: str, say, follow: Follow = Follow()) -> None:
     commands.process(folder)
     say("Processing the book")
-    say(_wait())
+    said = _wait(follow)
+    say(said)
+    if follow.stopped():
+        raise Stopped
 
 
-def _wait() -> str:
-    """Until the processing or export has ended. Ctrl+C stops the processing,
-    which keeps the finished pages, and then the run."""
+def _wait(follow: Follow) -> str:
+    """Until the processing or export has ended. Who follows the run, or
+    Ctrl+C, stops the processing, which keeps the finished pages. An export is
+    finished first."""
     import runtime
     try:
         while True:
             running, text = commands.job()
             if not running:
                 return text
+            follow.progress(text)
+            if follow.stopped():
+                runtime.cancel_pipeline()
             time.sleep(0.2)
     except KeyboardInterrupt:
         runtime.cancel_pipeline()
@@ -442,7 +508,7 @@ def _pages(worker: Worker, done: Done) -> None:
                       for name, key in _shapes(worker.folder).items())
         if not changed and not _unfinished(open_book(worker.folder)):
             return
-        process(worker.folder, worker.say)
+        process(worker.folder, worker.say, worker.follow)
 
 
 def _shapes(folder: str) -> dict[str, str]:
@@ -452,7 +518,9 @@ def _shapes(folder: str) -> dict[str, str]:
 
 
 def _review(worker: Worker, done: Done) -> None:
-    for position in jobs.pages_in_review(open_book(worker.folder)):
+    pages = jobs.pages_in_review(open_book(worker.folder))
+    for count, position in enumerate(pages, 1):
+        _progress(worker, "Checking the pages in Review", count, len(pages))
         project = open_book(worker.folder)
         # An issue about another page may have settled it
         if not jobs.open_points(project, position):
@@ -466,6 +534,7 @@ def _look_over(worker: Worker, done: Done) -> None:
     project = open_book(worker.folder)
     pages = work_left(project, done, False, False)[CLEAN]
     for count, position in enumerate(pages, 1):
+        _progress(worker, "Looking over the pages", count, len(pages))
         outcome = worker.do(jobs.look_over(open_book(worker.folder), position))
         _say_outcome(worker, position, outcome)
         _looked_at(worker.folder, done, position)
@@ -482,6 +551,7 @@ def _texts(worker: Worker, done: Done, proofread: bool, epub: bool) -> None:
     layout = layout_of(project)
     pages = work_left(project, done, proofread, epub, layout)[TEXT]
     for count, position in enumerate(pages, 1):
+        _progress(worker, "Proofreading", count, len(pages))
         project = open_book(worker.folder)
         outcome = worker.do(jobs.proofread(project, layout, position))
         _say_outcome(worker, position, outcome)
@@ -494,6 +564,7 @@ def _book(worker: Worker, done: Done) -> None:
     project = open_book(worker.folder)
     if done.has(BOOK, "", jobs.book_key(project)):
         return
+    worker.follow.progress("Checking the title and the chapters", worker.spent)
     outcome = worker.do(jobs.structure(project))
     worker.say(f"Title and chapters: {_words(outcome)}  "
                f"(${outcome.cost:.3f})")
@@ -510,17 +581,30 @@ def _say_outcome(worker: Worker, position: int, outcome: Outcome) -> None:
         worker.say(f"p.{position}: {words}  (${outcome.cost:.3f})")
 
 
+def _progress(worker: Worker, what: str, count: int, total: int) -> None:
+    worker.follow.progress(f"{what}: {count} of {total}", worker.spent)
+
+
 def _say_count(worker: Worker, what: str, count: int, total: int) -> None:
     if count % _SAY_EVERY == 0 or count == total:
         worker.say(f"{what}: {count} of {total} pages, "
                    f"${worker.spent:.2f} spent so far")
 
 
-def _export(folder: str, formats, overwrite: bool, say) -> None:
+def _export(folder: str, formats, overwrite: bool, say, follow: Follow,
+            ) -> tuple[list[str], list[str]]:
+    """The files it wrote, and why it did not write the others."""
+    import runtime
+    files, refused = [], []
     for format in formats:
         try:
             commands.export(folder, format, overwrite=overwrite)
         except commands.EXPECTED as exc:
             say(str(exc))
+            refused.append(str(exc))
             continue
-        say(_wait())
+        said = _wait(follow)
+        say(said)
+        path = runtime.poll_export().get("output_path")
+        (files if path else refused).append(path or said)
+    return files, refused

@@ -87,6 +87,12 @@ def cb_toggle_open_dialog(open_clicks, cancel_clicks):
     prevent_initial_call=True,
 )
 def cb_load_project(n_clicks, n_submit=None, dir_path=None):
+    return load_book(dir_path)
+
+
+def load_book(dir_path: str | None) -> tuple:
+    """Open the book in this folder: the values for cb_load_project's outputs.
+    The last one says why it was not opened."""
     # Windows' "Copy as path" puts quotes around the path
     dir_path = (dir_path or "").strip().strip('"\'').strip()
     if not dir_path:

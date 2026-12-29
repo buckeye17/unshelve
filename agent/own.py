@@ -25,7 +25,7 @@ WORK = {"review": FLAGGED, "look-over": CLEAN, "proofread": TEXT,
         "chapters": BOOK}
 
 
-def _by_kind(models: dict | None, effort: str) -> dict[str, tuple[str, str]]:
+def by_kind(models: dict | None, effort: str) -> dict[str, tuple[str, str]]:
     """*models* as given on the command line: the kind of work, and its model
     or model:effort. *effort* is for those that name none."""
     found = {}
@@ -62,7 +62,7 @@ def run(book: str, *, model: str | None = None,
         raise commands.Refused(f"There is no format {', '.join(unknown)}. "
                                f"There are: pdf, epub, text.")
     return run_book(commands._folder(book), model, effort,
-                    models=_by_kind(models, effort), proofread=proofread,
+                    models=by_kind(models, effort), proofread=proofread,
                     export=formats, overwrite=overwrite, limit=limit,
                     say=_say).paused is None
 
@@ -78,7 +78,7 @@ def estimate(book: str, *, model: str | None = None,
         raise commands.Refused(f"{missing} page(s) are still to be processed, "
                                f"and only then it is known which need work. "
                                f"Processing costs nothing.")
-    engines = choose(model, effort, _by_kind(models, effort))
+    engines = choose(model, effort, by_kind(models, effort))
     epub = "epub" in (export or ())
     work = work_left(project, Done(project["input_dir"]), proofread, epub,
                      layout_of(project) if epub and not proofread else None)
@@ -116,8 +116,7 @@ def spending(*, month: str | None = None, limit: float | None = None,
     if limit is not None and limit < 0:
         raise commands.Refused("A limit can't be below 0.")
     if limit is not None or no_limit:
-        costs.save("settings", {**costs.load("settings"),
-                                "month_limit": limit})
+        costs.set_month_limit(limit)
     month = month or costs.this_month()
     entries = [e for e in costs.logged() if e["at"].startswith(month)]
     lines = [f"{month}: ${sum(map(costs.spent, entries)):.2f} in "

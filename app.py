@@ -25,6 +25,7 @@ from components.pipeline_panel import build_pipeline_layout
 from components.export_panel import build_export_modal
 from components.settings_panel import build_settings_modal
 from components.progress_modal import build_progress_modal
+from components.queue_panel import build_queue_modal
 
 # ── Create Dash app ───────────────────────────────────────────────────────────
 app = Dash(
@@ -61,6 +62,8 @@ def build_navbar() -> html.Div:
         html.Span("", id="navbar-path", className="navbar-path"),
         html.Button("Open…", id="btn-open",   className="btn btn-sm", n_clicks=0),
         html.Button("Save",  id="btn-save",   className="btn btn-sm", n_clicks=0),
+        html.Button("Queue", id="btn-queue",   className="btn btn-sm", n_clicks=0,
+                    title="Let unshelve's agent work on books by itself"),
         html.Button("Settings", id="btn-settings", className="btn btn-sm", n_clicks=0),
         html.Button("Export ↗", id="btn-export", className="btn btn-sm btn-accent", n_clicks=0),
     ], className="navbar")
@@ -128,6 +131,10 @@ app.layout = dmc.MantineProvider(
         # [book folder, how often others changed it, announce it], as last shown
         dcc.Store(id="store-outside-changes", data=None, storage_type="memory"),
 
+        # The queue's window: what it shows, and that a click changed something
+        dcc.Store(id="store-queue-shown", data=None, storage_type="memory"),
+        dcc.Store(id="store-queue-touched", data=None, storage_type="memory"),
+
         # ── Polling intervals ─────────────────────────────────────────────────
         dcc.Interval(id="interval-pipeline",  interval=PIPELINE_POLL_MS, disabled=True, n_intervals=0),
         dcc.Interval(id="interval-export",    interval=EXPORT_POLL_MS,   disabled=True, n_intervals=0),
@@ -152,6 +159,9 @@ app.layout = dmc.MantineProvider(
 
         # ── Settings modal ────────────────────────────────────────────────────
         build_settings_modal(),
+
+        # ── Queue modal ───────────────────────────────────────────────────────
+        build_queue_modal(),
 
         # ── Pipeline progress modal ───────────────────────────────────────────
         build_progress_modal(),
@@ -182,6 +192,7 @@ import callbacks.pipeline_callbacks    # noqa: E402, F401
 import callbacks.poll_callbacks        # noqa: E402, F401
 import callbacks.export_callbacks      # noqa: E402, F401
 import callbacks.settings_callbacks    # noqa: E402, F401
+import callbacks.queue_callbacks       # noqa: E402, F401
 import callbacks.watch_callbacks       # noqa: E402, F401
 callbacks.watch_callbacks.started_with = STARTED_WITH
 
@@ -202,4 +213,7 @@ def cb_update_navbar_path(project):
 if __name__ == "__main__":
     # Required on Windows for ProcessPoolExecutor in spawned processes
     multiprocessing.freeze_support()
+    # The books of the queue are worked on for as long as the app runs
+    from agent.queue_worker import Keeper
+    Keeper().start()
     app.run(debug=DEBUG, port=PORT, use_reloader=False)
