@@ -2,7 +2,8 @@
 
 **Date:** 2026-12-27
 **Status:** steps 1 to 5 of the order of work are done. Claude Opus 5.6, Sonnet 5.6 and Haiku 5.5 are
-measured. A whole book with Opus cost 19% less than its estimate.
+measured, and seven cheaper models on American hosts. A whole book with Opus cost 19% less than its
+estimate.
 
 You give an agent a folder of scans. It uses unshelve's tools to produce the PDF, EPUB and
 text files, and raises in the web app what it can't settle itself.
@@ -331,43 +332,84 @@ So the mix holds for the EPUB as well as for a PDF or a text file.
 
 The runs are kept in the folder `.unshelve\kept runs`, and `tests/compare_models.py` compares them.
 
-### Open-weight models (step 6, begun)
+### Open-weight models (step 6)
 
 `agent/openai_style.py` is the adapter for American hosts with an OpenAI-style API: Fireworks AI and
-Together AI. It has passed tests against a mock server only. No model has been measured yet.
+Together AI. Decided on 2026-12-28:
 
-Decided on 2026-12-28:
-
-- **Hosts:** an American company is enough. The servers need not be in the US.
 - **"Open-weight"** here means a model whose maker adds little or nothing to the price. Whether its
   weights can be downloaded does not matter.
+- **Hosts:** an American company is enough. The servers need not be in the US.
 - **Makers:** any, also Chinese ones, as the pages only go to the American host.
 - **Quality:** slightly worse than the mix of Claude models is fine for a large saving, such as a few
   more misreadings missed. A model must never introduce wrong letters.
-- **Budget:** $25 for the whole test: about five models with two runs each, then one whole book with
-  the best.
+- **Budget:** $25 for the whole test. $9.86 of it was used.
 
-The candidates, with what an average book would cost if they used as many tokens as Sonnet at medium.
-They will not, as each counts pictures and thinks in its own way. For comparison: Haiku $0.55, the mix
-of Claude models $11.20.
+Measured on 2026-12-28 on the same test pages as Claude's models, at effort medium unless it says high.
+"/" separates the runs. Verdicts are as the test counts them, of 55.
 
-| Model | Host | Input / cached / output, per million tokens | Average book, rough guess |
+| Model | Average book | Verdicts right | Latin script: corrected, of 54 | Letters introduced | Unfinished jobs |
+|---|---|---|---|---|---|
+| GLM-5.3 Flash | $0.84 / $0.70 / $0.89 | 51 / 50 / 50 | 16 / 17 / 16 | 0 / 0 / 0 | 0 / 0 / 0 |
+| GLM-5.3 Flash, high | $0.92 / $0.96 | 50 / 47 | 15 / 13 | 0 / 0 | 0 / 0 |
+| Inkling 2 Small | $2.69 / $3.11 | 49 / 45 | 18 / 21 | 0 / 0 | 4 / 2 |
+| Nemotron 3.5 Super VL | $3.19 | 47 | 14 | 21 | 3 |
+| Step 5 | $5.07 | 45 | 12 | 17 | 1 |
+| GLM-5.4 | $7.14 / $7.35 | 49 / 49 | 16 / 20 | 0 / 1 | 0 / 0 |
+| Qwen4 Max | $10.32 | 51 | 23 | 0 | 0 |
+| Muse Spark Open | $12.16 | 50 | 21 | 2 | 0 |
+| *Claude Sonnet 5.6, for comparison* | *$9.40* | *51 / 52* | *23 / 26* | *0 / 0* | *0 / 0* |
+
+- **Only GLM-5.3 Flash is worth using.** Inkling and GLM-5.4 are no better and cost 3 to 9 times as
+  much. Qwen4 Max does as well as Sonnet and costs as much.
+- **Step 5 and Nemotron change the print.** Most of the letters they introduced correct the book's own
+  spelling "Pharoah". Nemotron also changed a page number.
+- **Every one of them missed the tilted page** (planted, 1.5 degrees), and nearly always the blurred
+  scan. GLM-5.3 Flash at medium repaired all three pages that were cut off, in every run.
+- **High effort** made GLM-5.3 Flash no better, and it then missed the cut-off header.
+- **Next to Haiku 5.5** ($0.55 to $0.69), GLM-5.3 Flash costs about the same. Its verdicts are a little
+  better, its proofreading is about the same as Haiku's at high.
+- **Two passes of proofreading** by GLM-5.3 Flash would leave 14 to 21 of the 54 letters wrong instead
+  of 24 to 31, if all that either raises is accepted. Sonnet leaves 6 to 13. unshelve can't do two yet.
+
+**A whole book with GLM-5.3 Flash** (Elect in the Son, 242 pages), next to the runs with Claude:
+
+| | Opus alone | The mix | GLM-5.3 Flash |
 |---|---|---|---|
-| Nemotron 3.5 Super VL | Together | $0.15 / $0.02 / $0.50 | $0.60 |
-| GLM-5.3 Flash | Fireworks | $0.15 / $0.03 / $0.50 | $0.70 |
-| Inkling 2 Small | Fireworks | $0.30 / $0.03 / $1.00 | $1.20 |
-| Step 5 | Together | $1.00 / $0.10 / $2.70 | $3.75 |
-| Muse Spark Open | Fireworks | $1.25 / $0.15 / $4.25 | $5 |
-| Qwen4 Max | Fireworks | $1.50 / $0.075 / $4.50 | $5.30 |
-| GLM-5.4 | Fireworks | $1.40 / $0.26 / $4.40 | $6 |
+| Cost (estimate) | $13.75 ($16.93) | $8.91 ($10.33) | $0.62 ($0.80) |
+| Questions to the user | 49 | 38 | 27 |
+| Pages left in another state than by both others | 2 | 0 | 8 |
+| Lines of text corrected, more than spaces | 120 | 116 | 80 |
 
-Left out: Kimi K3.1 Pro (about $9, little saving).
+- **Misreadings left:** 47 lines that the mix corrected or raised were left as they were, against 4 the
+  other way round. Most are stray dots, omission marks and quotation marks. A few are words, such as
+  "eality" and "rédemptive".
+- **Introduced:** two marks, both from specks of dirt: "particulâr" for what was read as "particulr",
+  and "2:" for "2.".
+- **Wrong proposals:** 3 of its 25 corrections put to the user would drop or double words (p.32, p.78,
+  p.85). They must not be accepted unread.
+- **Pages:** it kept a former owner's address sticker on p.3 and p.242, which both others cropped off.
+  The other crops that differ are only a little wider.
+- **Title:** it entered the ISBN as printed, which has only nine digits.
+- The lines that differ were judged by the scans where that was in doubt. What all three did alike was
+  not checked. The runs with Claude were made with slightly older code.
+
+Recommended where the price matters: GLM-5.3 Flash for all but the pages in Review, which are few and
+are where it is weakest. An average book would cost about $1.55 that way, against $11.20 for the mix.
+This combination has not been run as a whole.
+
+    --model accounts/fireworks/models/glm-5p3-flash --models review=claude-opus-5-6
+
+Where the text has to be as good as it can be, let Sonnet proofread as well, with
+`proofread=claude-sonnet-5-6:high`: about $8.75.
 
 - **Keys:** `UNSHELVE_FIREWORKS_API_KEY` and `UNSHELVE_TOGETHER_API_KEY`.
 - **Data:** Fireworks says it does not store prompts to open models. Together starts new organizations
   with zero data retention, and with training on their data off.
-- **To check with the first real calls:** whether Fireworks reports cached tokens (if not, unshelve
-  counts too much, never too little), and whether every model accepts the setting for effort.
+- **Cached tokens** are reported by Fireworks for its GLM, Inkling and Muse models. Nemotron and Qwen4
+  Max reported none in the first check.
+- `tests/check_model_hosts.py` tries a model with a few real calls, `tests/calibrate_models.py` measures
+  several at once, and `tests/compare_book_runs.py` compares whole books.
 
 ## How the built-in agent works
 
@@ -483,7 +525,7 @@ report, and set limits there.
 | 3 (built) | Issues and the review list in the web app, text corrections | You can settle every kind of issue, and reprocessing keeps your answers |
 | 4 | EPUB structure (built) | A sample book has its real chapters and working footnotes |
 | 5 (built) | Built-in agent with Claude, cost log, limits, `calibrate` | One model is measured, and a book finishes within 25% of its estimate |
-| 6 (begun) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
+| 6 (Gemini is left) | Gemini and OpenAI-style hosts | Each passes the same test, with its results next to Claude's |
 | 7 | Starting runs and the queue in the web app | Several books run unattended, and only their issues wait for you |
 
 You can already try the workflow with a coding agent: start it in this repository and give it the
