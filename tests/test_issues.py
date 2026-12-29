@@ -124,6 +124,25 @@ def test_the_place_must_be_clear(book, wrong, line, says):
     assert _page(book)["corrections"] == []
 
 
+@pytest.mark.parametrize("wrong, right", [
+    ("tbe", "the elect"),               # goes on into the next word
+    ("tbe", "of the"),                  # begins with the word before
+    ("tbe ", "the elect"),
+    (" tbe", "of the"),
+])
+def test_words_beside_the_wrong_ones_are_not_doubled(book, wrong, right):
+    with pytest.raises(commands.Refused, match="twice"):
+        commands.correct_text(str(book), "1", wrong, right, why="It is an h")
+    assert _page(book)["corrections"] == [] \
+        and not books.read_book(book)["issues"]
+
+
+def test_a_word_printed_twice_can_be_put_right(book):
+    commands.correct_text(str(book), "1", "tbe elect", "the elect elect",
+                          why="The print has it twice")
+    assert _issue(book)["text"] == "The doctrine of the elect elect has been"
+
+
 def test_exports_have_the_corrected_text(book):
     commands.correct_text(str(book), "1", "tbe", "the", why="It is an h")
     text = export_book(book, "text").path.read_text("utf-8")

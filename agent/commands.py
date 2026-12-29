@@ -489,6 +489,7 @@ def correct_text(book: str, page: str, wrong: str, right: str, *, why: str,
                       "if one is missing.")
     at = _find(text.lines, wrong, line)
     before = text.lines[at]
+    _refuse_doubling(before, wrong, right)
     after = " ".join(before.replace(wrong, right, 1).split())
     if after == before:
         raise Refused("That changes nothing.")
@@ -1022,6 +1023,26 @@ def _find(lines: list[str], wrong: str, line: int | None) -> int:
         raise Refused(f"\u201c{wrong}\u201d is in line {found[0] + 1} more than "
                       f"once. Give more of the words around it.")
     return found[0]
+
+
+def _refuse_doubling(line: str, wrong: str, right: str) -> None:
+    """*right* sometimes goes on into the words beside *wrong*, which would
+    then be in the line twice."""
+    before, after = line.split(wrong, 1)
+    old, new = wrong.split(), right.split()
+    if not new:
+        return
+    beside = []
+    if after[:1].isspace() or wrong[-1:].isspace():
+        beside.append((after.split()[:1], old[-1:], new[-1:]))
+    if before[-1:].isspace() or wrong[:1].isspace():
+        beside.append((before.split()[-1:], old[:1], new[:1]))
+    for word, was, becomes in beside:
+        if word == becomes != was and any(map(str.isalnum, word[0])):
+            raise Refused(f"The line would then have \u201c{word[0]}\u201d "
+                          f"twice, as it stands beside \u201c{wrong}\u201d "
+                          f"already. Leave it out of what is right, or if the "
+                          f"print has it twice, put it into what is wrong too.")
 
 
 def _raise(project: dict, page: dict, kind: str, saw: str, recommends: str,
