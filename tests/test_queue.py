@@ -165,6 +165,21 @@ def test_a_book_at_its_limit_is_paused_and_the_next_goes_on(two):
     assert first["spent"] <= 0.16 and first["spent"] > 0.08
 
 
+def test_after_the_answers_a_book_has_what_is_left_of_its_limit(
+        read, monkeypatch):
+    _add(read)
+    queue.update(1, estimate=2.0, spent=1.0, renewed=True)
+    got = {}
+    real = queue_worker.run_book
+
+    def run(*args, **options):
+        got.update(options)
+        return real(*args, **options)
+    monkeypatch.setattr(queue_worker, "run_book", run)
+    _work()
+    assert got["limit"] is None and got["spare"] == pytest.approx(2.0)
+
+
 def test_the_limit_of_the_user_covers_all_runs_of_a_book(read):
     commands.raise_issue(str(read), "2", "page", saw="x", recommends="y")
     _add(read, limit=5, proofread=True)
@@ -359,10 +374,14 @@ def test_the_process_ends_with_the_web_app(raw):  # noqa: F811
     process = subprocess.Popen(
         [sys.executable, "-c", script, str(app.pid), str(raw)], cwd=ROOT,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    hung = threading.Timer(60, process.kill)
+    # With its helpers: one that is left holds the pipe, and readline() waits
+    # for ever. It takes minutes while a book is processed at the same time
+    hung = threading.Timer(240, _end_all, [process])
     hung.start()
-    helper = int(process.stdout.readline())
+    helper = process.stdout.readline()
     hung.cancel()
+    assert helper, "it took too long, or failed"
+    helper = int(helper)
     assert not books.unprocessed_pages(books.open_book(raw))
     assert _runs(helper) and process.poll() is None
     app.kill()
@@ -371,6 +390,14 @@ def test_the_process_ends_with_the_web_app(raw):  # noqa: F811
     while _runs(helper) and time.monotonic() < end:
         time.sleep(0.2)
     assert not _runs(helper)
+
+
+def _end_all(process: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                       capture_output=True)
+    else:
+        process.kill()
 
 
 def _runs(pid: int) -> bool:

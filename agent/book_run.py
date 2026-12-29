@@ -43,6 +43,10 @@ DEFAULT_EFFORT = "medium"
 _ROOM = 1.5
 # The whole-book job is measured on very few books
 _ROOM_FOR_BOOK_JOB = 3.0
+# A page may always cost this much. With a cheap model the limit would be less
+# than a cent, and a page full of Greek or German would never be finished. The
+# limit of the run holds all the same
+_LEAST_FOR_PAGE = 0.03
 # The most for one page while the model has not been measured
 _UNMEASURED = 1.0
 
@@ -127,8 +131,9 @@ def warnings(engines: dict[str, Engine], work: dict[str, list]) -> list[str]:
 def page_limits(result: dict | None) -> dict[str, float]:
     if not result:
         return dict.fromkeys(KINDS, _UNMEASURED)
-    return {kind: (_ROOM_FOR_BOOK_JOB if kind == BOOK else _ROOM)
-            * result["kinds"][kind]["p95"]
+    return {kind: max(_LEAST_FOR_PAGE,
+                      (_ROOM_FOR_BOOK_JOB if kind == BOOK else _ROOM)
+                      * result["kinds"][kind]["p95"])
             if kind in result["kinds"] else _UNMEASURED for kind in KINDS}
 
 
@@ -150,6 +155,11 @@ def not_measured(engines: dict[str, Engine], needed: list[str]) -> Engine | None
     """One that is needed, and that no estimate can be made for."""
     return next((engines[kind] for kind in needed
                  if engines[kind].result is None), None)
+
+
+def spare_of(estimate: float | None, spent: float) -> float:
+    """What is left of the limit of a book that was estimated and begun."""
+    return max(0.0, _ROOM * (estimate or 0.0) - spent)
 
 
 def forecast(scans: int, engines: dict[str, Engine], proofread: bool,
@@ -343,13 +353,15 @@ def run_book(folder: str, model: str | None = None,
              models: dict[str, tuple[str, str]] | None = None,
              proofread: bool = False, export: tuple[str, ...] = (),
              overwrite: bool = False, limit: float | None = None,
-             renew: bool = False,
+             renew: bool = False, spare: float = 0.0,
              say: Callable[[str], None] = print, opener=open_chat,
              follow: Follow = Follow()) -> Result:
     """*models*: the (model, effort) for kinds of work that are not done with
     *model* and *effort*; see choose() for the defaults.
     *limit*: for this run, in dollars, instead of the one that follows from
     the estimate.
+    *spare*: what earlier runs have left of the limit of the book. The few
+    pages that are left would otherwise have to do with a few cents.
     *renew*: first process every page again if older code made any of them.
     What was decided about the book stays.
     Raises CostError, Stopped, and what agent.commands raises, before anything
@@ -380,7 +392,7 @@ def run_book(folder: str, model: str | None = None,
             raise CostError("Part of this work has not been measured. "
                             "Calibrate again, or give a --limit.")
         follow.estimated(estimate)
-        most = limit if limit is not None else _ROOM * estimate
+        most = limit if limit is not None else max(_ROOM * estimate, spare)
         say(describe_work(work, engines, estimate))
         for warning in warnings(engines, work):
             say(warning)

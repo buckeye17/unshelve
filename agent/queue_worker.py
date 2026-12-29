@@ -18,7 +18,8 @@ from pathlib import Path
 from agent import book_queue as queue
 from agent import commands, costs
 from agent.book_queue import ASKS, DONE, PAUSED, WAITING
-from agent.book_run import MONTH, Follow, Result, Stopped, run_book
+from agent.book_run import (MONTH, Follow, Result, Stopped, run_book,
+                            spare_of)
 from agent.chat import ModelError, open_chat
 from agent.costs import AtWork, CostError, OverLimit
 from agent.own import DEFAULT_EFFORT
@@ -123,6 +124,7 @@ def _run(book: dict, follow: _Noted, opener) -> Result:
         # Once, when its turn comes: after the user's answers it goes on with
         # the pages that they were about
         renew=not book.get("renewed"),
+        spare=spare_of(book["estimate"], book["spent"]),
         opener=opener, follow=follow)
 
 

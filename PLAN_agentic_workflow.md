@@ -599,8 +599,8 @@ before any limit is set.
 
 | Limit | Set to | When it is reached |
 |---|---|---|
-| Per page | 1.5 × the cost of the most expensive 5% of its kind | The page is raised as an issue and the agent moves on |
-| Per book | 1.5 × that book's own estimate | The run pauses and asks you. Finished work is kept |
+| Per page | 1.5 × the cost of the most expensive 5% of its kind, and at least $0.03, as pages full of Greek or German cost a cheap model several times the usual (since 2026-12-29) | The page is raised as an issue and the agent moves on |
+| Per book | 1.5 × that book's own estimate, over all its runs. A run for the last few pages gets what is left of it | The run pauses and asks you. Finished work is kept |
 | Per month | An amount you choose | The queue stops |
 
 - Before each call, the agent adds the most that call could cost to what is already spent. If

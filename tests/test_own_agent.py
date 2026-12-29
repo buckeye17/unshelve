@@ -12,7 +12,8 @@ from PIL import Image
 
 from agent import claude, commands, conversation, costs, jobs, own
 from agent.book_run import (DEFAULT_MODEL, Done, choose, estimate_cost,
-                            measured, page_limits, run_book, work_left)
+                            measured, page_limits, run_book, spare_of,
+                            work_left)
 from agent.chat import (CALLS, CUT_OFF, DONE, REFUSED, Answer, Call,
                         ModelError, Reply, Tokens, open_chat)
 from agent.costs import CostError, Limit, OverLimit, Spending
@@ -441,6 +442,21 @@ def test_the_estimate_sets_the_limit(read):
     limits = page_limits(measured(OPUS, "medium"))
     assert limits[CLEAN] == pytest.approx(0.12)
     assert limits[BOOK] == pytest.approx(1.2)
+
+
+def test_a_cheap_model_can_finish_a_page_that_is_full(read):
+    _measure(flagged=0.1, clean=0.001, text=0.002, book=0.004)
+    limits = page_limits(measured(OPUS, "medium"))
+    assert limits[CLEAN] == limits[TEXT] == limits[BOOK] == 0.03
+    assert limits[FLAGGED] == pytest.approx(0.3)
+
+
+def test_the_few_pages_that_are_left_can_use_what_the_book_has_left(read):
+    _measure(flagged=0.1, clean=0.04, text=0.1, book=0.2)
+    assert spare_of(1.0, 0.9) == pytest.approx(0.6)
+    assert spare_of(1.0, 2.0) == spare_of(None, 0.0) == 0
+    _, said = _run(read, lambda chat: "Fine.", spare=0.6)
+    assert "Limit for this run: $0.60" in said
 
 
 def _accept(chat):
