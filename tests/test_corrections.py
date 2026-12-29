@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from pipeline.book.corrections import corrected, is_small_fix, page_text
+from pipeline.book.corrections import (corrected, is_small_fix,
+                                       note_numbers_added, page_text)
 from pipeline.stages.ocr.text_layout import layout_text
 
 LINES = ["The doctrine of tbe elect has been",
@@ -171,3 +172,20 @@ def test_an_engine_without_lines_is_left_alone():
 ])
 def test_small_fixes(before, after, small):
     assert is_small_fix(before, after) is small
+
+
+@pytest.mark.parametrize("before, after, added", [
+    ("his own mind. Although", "his own mind.\"20 Although", ("20", False)),
+    ("semi-Pelagianism!\"\u00aa\u00ae He", "semi-Pelagianism!\u201d48 He",
+     ("48", False)),
+    ("compel o choosing", "compel or choosing.156", ("156", False)),
+    ("in Rom. 12:32 and", "in Rom. 12:32\u00b2\u00b9\u00b9 and", ("211", False)),
+    ("Ibid., p. 192.", "135 Ibid., p. 192.", ("135", True)),
+    ("\u201cIbid., p. 192.", "135Ibid., p. 192.", ("135", True)),
+    ("the saints", "the holy saints.12", None),     # a word more
+    ("the elect of God", "the saints12 of God", None),
+    ("see page", "see page 127", None),             # a number of the text
+    ("in 12:32 and", "in 12:32127 and", None),
+])
+def test_numbers_of_footnotes_are_told_from_other_changes(before, after, added):
+    assert note_numbers_added(before, after) == ([added] if added else [])

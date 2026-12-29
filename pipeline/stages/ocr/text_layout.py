@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from typing import NamedTuple
 
 from pipeline.stages.tool_spec import TextBlock, Word
 
@@ -17,6 +18,12 @@ _SPLIT_WORD = re.compile(r"[^\W\d_]-$")
 
 # A gutter needs this many rows with print on both sides of it.
 _MIN_COLUMN_ROWS = 8
+# Columns side by side are about as wide as each other: the narrower one at
+# least this part of the wider
+_SAME_WIDTH = 0.6
+# So are the gaps between them, unlike the spaces between words that happen to
+# stand below one another
+_SAME_GAP = 0.5
 
 
 def _height(box) -> float:
@@ -85,18 +92,70 @@ def _gutter(words: list[dict], rows: list[list[dict]]) -> float | None:
 def order_lines(words: list[dict]) -> list[list[list[dict]]]:
     """Lines in reading order, grouped into columns: a list of columns, each a
     list of lines, each a list of words."""
-    if not words:
-        return []
-    rows = _rows(words)
-    x = _gutter(words, rows)
+    return _in_columns(words, _gutters(words)) if words else []
+
+
+class _Gutter(NamedTuple):
+    x: float
+    left: _Gutter | None        # the next one on that side of it
+    right: _Gutter | None
+
+
+def _gutters(words: list[dict]) -> _Gutter | None:
+    """The gaps between the columns of a page: none, one, or more where a side
+    has columns of its own, as an index in three columns has."""
+    x = _gutter(words, _rows(words))
     if x is None:
+        return None
+    sides = _beside(words, x)
+    further = [_gutters(side) for side in sides]
+    for k, (side, gutter) in enumerate(zip(sides, further)):
+        if gutter is None:
+            continue
+        widths = [*map(_width, _beside(side, gutter.x))]
+        if further[1 - k] is None:
+            widths.append(_width(sides[1 - k]))
+        if min(widths) < _SAME_WIDTH * max(widths) \
+                or _gap(side, gutter.x) < _SAME_GAP * _gap(words, x):
+            further[k] = None
+    return _Gutter(x, *further)
+
+
+def _beside(words: list[dict], x: float) -> tuple[list[dict], list[dict]]:
+    return ([w for w in words if w["bbox"][2] <= x],
+            [w for w in words if w["bbox"][0] >= x])
+
+
+def _gap(words: list[dict], x: float) -> float:
+    """How wide the gap at *x* is where the lines come closest to it, but for
+    a few that reach into it."""
+    gaps = sorted(right[0]["bbox"][0] - left[-1]["bbox"][2]
+                  for left, right in (_beside(row, x) for row in _rows(words))
+                  if left and right)
+    return gaps[len(gaps) // 10]
+
+
+def _width(words: list[dict]) -> float:
+    """From the usual left edge of the lines to where the longer ones end."""
+    rows = _rows(words)
+    return statistics.quantiles([r[-1]["bbox"][2] for r in rows], n=10)[-1] \
+        - statistics.median(r[0]["bbox"][0] for r in rows)
+
+
+def _in_columns(words: list[dict],
+                gutter: _Gutter | None) -> list[list[list[dict]]]:
+    rows = _rows(words)
+    if gutter is None:
         return [rows]
+    x = gutter.x
     columns: list[list[list[dict]]] = []
     left: list[dict] = []
     right: list[dict] = []
 
     def flush():
-        columns.extend(_rows(side) for side in (left, right) if side)
+        for side, further in ((left, gutter.left), (right, gutter.right)):
+            if side:
+                columns.extend(_in_columns(side, further))
         left.clear()
         right.clear()
 

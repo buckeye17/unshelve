@@ -790,6 +790,11 @@ def _refs_to(sheet: Sheet, mark: str, most: int = 9) -> list[tuple]:
             for doubt, span in [found] if doubt <= most]
 
 
+def refers_to(sheet: Sheet, mark: str) -> bool:
+    """Whether a word of the page's text most likely refers to note *mark*."""
+    return bool(_refs_to(sheet, mark, most=1))
+
+
 def _mark_in(text: str, mark: str, words: list[dict],
              k: int) -> tuple[int, tuple[int, int]] | None:
     """(how doubtful, where) *mark* stands raised at the end of a word. Its

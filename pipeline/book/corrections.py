@@ -76,6 +76,32 @@ def is_small_fix(before: str, after: str) -> bool:
                for was, becomes in pairs)
 
 
+_RAISED = str.maketrans("\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079", "0123456789")
+_QUOTES = str.maketrans("\u201c\u201d\u201e\u2018\u2019", "\"\"\"''")
+# What raised numbers are mostly misread as, at the end of a word
+_MARK_LIKE = re.compile(r"[\u00aa\u00ba\u00ae\u00b0\u00b9\u00b2\u00b3\u00ab\u00bb]+(?=\s|$)")
+
+
+def note_numbers_added(before: str, after: str) -> list[tuple[str, bool]]:
+    """The numbers of footnotes that *after* may have more than *before*, when
+    nothing else changes but a letter or two at a place: each as (number,
+    whether it begins the line, as before the footnote itself)."""
+    before = _MARK_LIKE.sub("", before.translate(_QUOTES))
+    after = after.translate(_QUOTES)
+    found = []
+    start = re.match(r"(\d{1,3}) ?(?=[^\W\d_]|[\"'])", after.translate(_RAISED))
+    if start and is_small_fix(before, after[start.end():]):
+        found.append((start[1], True))
+    words = after.split()
+    for k, word in enumerate(words):
+        end = re.fullmatch(r"(.*[^\W\d_]\D*)(\d{1,3})", word) \
+            or re.fullmatch(r"(.+?)([\u2070\u00b9\u00b2\u00b3\u2074-\u2079]{1,3})", word)
+        if end and is_small_fix(
+                before, " ".join([*words[:k], end[1], *words[k + 1:]])):
+            found.append((end[2].translate(_RAISED), False))
+    return found
+
+
 def find_line(raw: list[str], read: str, text: str | None,
               line: int | None) -> int | None:
     """Which of the lines *raw* is the one that was read as *read* and says

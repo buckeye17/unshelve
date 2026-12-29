@@ -18,7 +18,7 @@ text files, and raises in the web app what it can't settle itself.
 | Jobs | Resolve pages in Review, catch defects nobody flagged, structure the book, proofread the text |
 | Sent to the model | Page images and text |
 | Autonomy | Make reversible fixes and log them. Raise doubts, and always raise missing or duplicate scans |
-| Proofreading | Apply character-level fixes. Raise larger ones with a recommended correction, which you accept or replace with your own |
+| Proofreading | Apply character-level fixes, and put in a missing footnote number where that footnote is on the page (since 2026-12-29). Raise larger ones with a recommended correction, which you accept or replace with your own |
 | Exports | None until every raised problem is settled |
 | Defects in unshelve itself | A coding agent may fix them and commit to main, once the checks below pass |
 | Checks before such a commit | All tests, and a before/after comparison on the sample books with no page getting worse |
@@ -168,7 +168,7 @@ How it works:
 `tests/compare_epubs.py` counts the words against the recognised text: what is missing is running
 headers, page numbers, lettering in pictures and the covers.
 
-Limits: an index in three columns is read across two of them. Endnotes without numbers get no
+Limits: endnotes without numbers get no
 links. The structure needs text with a place for each line, so with the OCR tool Docling the pages
 go in as Docling formats them.
 

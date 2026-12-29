@@ -91,9 +91,11 @@ spelling, odd grammar and the printer's own errors stay.
 
 1. `read_text` with `lines` gives every printed line with its number and its place.
 2. Where a line looks wrong, `look` at the page with that place as `region`, a little larger.
-3. `correct_text` with the misread words. A letter or two in a word, or a space, is changed at once.
-   A larger change becomes an issue with your correction as the recommendation. Use `ask` for a
-   small one that you can't make out for sure, above all in names, numbers and foreign words.
+3. `correct_text` with the misread words. A letter or two in a word, or a space, is changed at once,
+   and so is the number of a footnote that is on the page: first at the footnote itself, if it is
+   missing there too, then in the text. A larger change becomes an issue with your correction as the
+   recommendation. Use `ask` for a small one that you can't make out for sure, above all in names,
+   numbers and foreign words.
 4. Where you can't tell what a line says, `raise_issue` with kind "text" and the `line`.
 
 Corrections are kept apart from the recognised text and outlive processing the page again. Where one

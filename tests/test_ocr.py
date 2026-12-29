@@ -159,6 +159,31 @@ def test_columns_read_one_after_the_other():
     assert [l.split()[0] for l in lines[1:]] == ["left"] * 10 + ["right"] * 10
 
 
+def test_three_columns_read_one_after_the_other():
+    words = _line("194 General Index", 50, 40)
+    for i in range(10):
+        for x, name in ((50, "left"), (400, "middle"), (750, "right")):
+            words += _line(f"{name} {'entry'[:1 + i % 5]} of {i}, 1{i}", x,
+                           120 + 44 * i)
+    text, _, _ = _layout(words, paragraphs=False)
+    lines = text.splitlines()
+    assert lines[0] == "194 General Index"
+    assert [l.split()[0] for l in lines[1:]] \
+        == ["left"] * 10 + ["middle"] * 10 + ["right"] * 10
+
+
+def test_a_column_with_a_gap_of_its_own_stays_whole():
+    """Such as names with something beside them, next to a column of text."""
+    words = []
+    for i in range(12):
+        words += _line(f"a {'line'[:1 + i % 4]} of text that is "
+                       f"{'wide'[:4 - i % 4]}", 50, 100 + 44 * i)
+        words += _line("name", 620, 100 + 44 * i)
+        words += _line("date", 760, 100 + 44 * i)
+    text, _, _ = _layout(words, paragraphs=False)
+    assert "name date" in text.splitlines()
+
+
 def test_contents_page_numbers_stay_with_their_titles():
     words = []
     for i in range(12):

@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
+import pytest
 
+from agent import commands
 from pipeline.book.page_marks import find_marks
+from store.book import read_book
 from tests.test_epub import LEFT, RIGHT, Page, fill, make_book, read
 
 LONG = 84           # letters in a full line of the smaller type of the notes
@@ -129,3 +132,44 @@ def test_the_lines_of_a_table_stay_part_of_its_picture():
     assert marks["rules"] == [] and len(marks["pictures"]) == 1
     box = marks["pictures"][0]
     assert box[0] <= 104 and box[1] <= 396 and box[2] >= 896 and box[3] >= 516
+
+
+# ── Numbers that were not read ────────────────────────────────────────────────
+
+@pytest.fixture
+def unread(tmp_path):
+    """A page with notes 11 to 13, where 12 has no mark in the text and 13 no
+    number of its own."""
+    return make_book(tmp_path / "B", [
+        noted(1, ["9", "10"], "9 Ibid., p. 5.", "10 Ibid., p. 6."),
+        noted(2, ["11", "", "13"], "11 Ibid., p. 7.", "12 Ibid., p. 8.",
+              "Ibid., p. 9.")])
+
+
+def _correct(folder, wrong, right, nth=0):
+    lines = [line.split("] ", 1) for line in commands.read_text(
+        str(folder), "2", lines=True).splitlines() if "] " in line]
+    at = [int(start.split()[0]) for start, text in lines if text == wrong][nth]
+    commands.correct_text(str(folder), "2", wrong, right, line=at, why="test")
+    project = read_book(folder)
+    return project["issues"], project["pages"][1]["corrections"]
+
+
+@pytest.mark.parametrize("wrong, right", [
+    ("as one can see.", "as one can see.\"12"),     # the one that lacks it
+    ("Ibid., p. 9.", "13Ibid., p. 9."),
+])
+def test_the_number_of_a_note_on_the_page_is_put_in(unread, wrong, right):
+    raised, made = _correct(unread, wrong, right)
+    assert not raised and [c["text"] for c in made] == [right]
+
+
+@pytest.mark.parametrize("wrong, right", [
+    ("as one can see.", "as one can see.\"11"),     # has its mark already
+    ("as one can see.", "as one can see.\"17"),     # no such note
+    ("as one can see.", "as one can clearly see.\"12"),
+    ("Ibid., p. 9.", "117Ibid., p. 9."),
+])
+def test_any_other_number_is_for_the_user(unread, wrong, right):
+    raised, made = _correct(unread, wrong, right)
+    assert [i["text"] for i in raised] == [right] and not made

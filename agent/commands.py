@@ -474,7 +474,8 @@ def correct_text(book: str, page: str, wrong: str, right: str, *, why: str,
     line as read_text gives it with lines, and *right* takes its place (empty:
     it is no print). When *wrong* is there more than once, give the number of
     the *line*. A change of a letter or two in a word, or of the spaces, is
-    made at once. A larger one, or with *ask* any that you are unsure of, is
+    made at once, and so is the number of a footnote that is on the page. A
+    larger one, or with *ask* any that you are unsure of, is
     put to the user as an issue with your correction as the recommendation.
     Putting the misread text back takes your correction back. *why* says what
     the print shows; the user reads it."""
@@ -497,7 +498,9 @@ def correct_text(book: str, page: str, wrong: str, right: str, *, why: str,
     if settled and settled["by_user"]:
         raise Refused(f"The user has settled line {at + 1}. It says: "
                       f"{settled['text']}")
-    if ask or not is_small_fix(text.raw[at], after):
+    if ask or not (is_small_fix(text.raw[at], after)
+                   or _is_note_number(project, position, at, text.raw[at],
+                                      after)):
         issue = _raise(project, entry, "text", why, "", line=at,
                        read=text.raw[at], text=after)
         return (f"Put to the user as issue #{issue['id']}, with your "
@@ -1023,6 +1026,39 @@ def _find(lines: list[str], wrong: str, line: int | None) -> int:
         raise Refused(f"\u201c{wrong}\u201d is in line {found[0] + 1} more than "
                       f"once. Give more of the words around it.")
     return found[0]
+
+
+def _is_note_number(project: dict, position: int, at: int, before: str,
+                    after: str) -> bool:
+    """Whether line *at* only gets the number of a footnote that is on the
+    page: in the text where nothing refers to that footnote yet, or at the
+    footnote itself, where the text or the footnote before it bears it out."""
+    from pipeline.book.corrections import note_numbers_added
+    from pipeline.book.layout import NOTE, book_layout, refers_to
+    from store.cache import ImageCache
+    added = note_numbers_added(before, after)
+    if not added:
+        return False
+    layout = book_layout(project, ImageCache(Path(project["input_dir"])
+                                             / ".unshelve"))
+    sheet = next((s for s in layout.sheets if s.position == position), None)
+    line = sheet and next((l for l in sheet.lines if l.n == at), None)
+    if line is None:
+        return False
+    here = [n for n in layout.notes if layout.sheets[n.sheet] is sheet]
+
+    def fits(number: str, starts: bool) -> bool:
+        note = next((n for n in here if n.mark == number), None)
+        if not starts:
+            return note is not None and note.ref is None and line.role != NOTE
+        if note:
+            return note.parts[0][1][0] is line
+        # The line was taken for a part of the footnote before, or for text
+        before = next((n for n in here for _, lines in n.parts
+                       if line in lines), None)
+        return refers_to(sheet, number) or bool(
+            before and before.mark == str(int(number) - 1))
+    return any(fits(*one) for one in added)
 
 
 def _refuse_doubling(line: str, wrong: str, right: str) -> None:
