@@ -177,6 +177,8 @@ def add(books: list[Path], options: dict) -> None:
                 "state": WAITING, "says": "", "estimate": None, "spent": 0.0,
                 "not_before": 0.0, "tries": 0, "crashes": 0,
                 "over_limit": False,
+                # Whether pages made by older code have been processed again
+                "renewed": False,
                 "added": datetime.now().astimezone().isoformat(
                     timespec="seconds")})
 

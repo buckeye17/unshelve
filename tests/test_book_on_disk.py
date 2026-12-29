@@ -246,6 +246,37 @@ def _run(folder, monkeypatch, cancel=None) -> list[dict]:
     return list(q.queue)
 
 
+def test_which_code_may_make_a_page_differently(tmp_path, monkeypatch):
+    import version
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t",
+                        *args], cwd=tmp_path, check=True, capture_output=True)
+
+    def commit(name) -> str:
+        file = tmp_path / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(f"# {name}")
+        git("add", ".")
+        git("commit", "-m", name)
+        return version.current_commit()
+    monkeypatch.setattr(version, "BASE_DIR", tmp_path)
+    assert not version.makes_pages_anew(None)       # no git: nobody can tell
+    git("init")
+    first = commit("config.py")
+    crop = commit("pipeline/stages/crop.py")
+    commit("pipeline/book/layout.py")               # worked out at each export
+    last = commit("agent/jobs.py")
+    assert version.makes_pages_anew(first)
+    assert not version.makes_pages_anew(crop)
+    assert not version.makes_pages_anew(last)
+    assert version.makes_pages_anew(None)           # before it was recorded
+    assert version.makes_pages_anew(f"{last}-dirty")
+    assert version.makes_pages_anew("0123456789ab")
+    (tmp_path / "pipeline/stages/crop.py").write_text("# not committed")
+    assert version.makes_pages_anew(last)
+
+
 def test_a_run_records_the_code_that_did_it(folder, monkeypatch):
     import version
     assert version.current_commit() and version.app_version()

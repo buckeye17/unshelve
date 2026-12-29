@@ -128,7 +128,11 @@ def fake_queue(monkeypatch):
         runtime._pipeline_state.update(runtime._fresh_state(
             running=True, scope="full_pipeline_all_pages", total=8,
             positions={i: i for i in range(8)}))
-    return q
+    yield q
+    # Later tests would wait for this run to end
+    with runtime._pipeline_state_lock:
+        runtime._pipeline_state.clear()
+        runtime._pipeline_state.update(runtime._fresh_state())
 
 
 def test_poll_pipeline_reports_absolute_progress(fake_queue):

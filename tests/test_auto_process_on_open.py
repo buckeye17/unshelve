@@ -37,7 +37,19 @@ def _drain_queue_until_done(q, timeout: float = 180.0) -> list[dict]:
     pytest.fail("timed out waiting for pipeline 'done' message")
 
 
-def test_open_directory_auto_processes_and_updates_thumbnails(scan_dir):
+@pytest.fixture
+def no_run_left():
+    """The test takes the messages of the run off the queue itself, so the
+    server never hears of its end, and later tests would wait for it."""
+    yield
+    import runtime
+    with runtime._pipeline_state_lock:
+        runtime._pipeline_state.clear()
+        runtime._pipeline_state.update(runtime._fresh_state())
+
+
+def test_open_directory_auto_processes_and_updates_thumbnails(
+        scan_dir, no_run_left):
     from callbacks.project_callbacks import cb_load_project, _thumb_done
     from runtime import get_pipeline_queue
 

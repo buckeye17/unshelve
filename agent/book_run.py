@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, NamedTuple
 
+import version
 from agent import commands, costs, jobs
 from agent.chat import ModelError, open_chat
 from agent.conversation import FINISHED, Outcome, converse
@@ -342,13 +343,17 @@ def run_book(folder: str, model: str | None = None,
              models: dict[str, tuple[str, str]] | None = None,
              proofread: bool = False, export: tuple[str, ...] = (),
              overwrite: bool = False, limit: float | None = None,
+             renew: bool = False,
              say: Callable[[str], None] = print, opener=open_chat,
              follow: Follow = Follow()) -> Result:
     """*models*: the (model, effort) for kinds of work that are not done with
     *model* and *effort*; see choose() for the defaults.
     *limit*: for this run, in dollars, instead of the one that follows from
-    the estimate. Raises CostError, Stopped, and what agent.commands raises,
-    before anything is spent."""
+    the estimate.
+    *renew*: first process every page again if older code made any of them.
+    What was decided about the book stays.
+    Raises CostError, Stopped, and what agent.commands raises, before anything
+    is spent."""
     engines, epub = choose(model, effort, models), "epub" in export
     needed = needed_kinds(proofread, epub)
     # Now, not after processing: is there an estimate to come, is there a
@@ -366,7 +371,7 @@ def run_book(folder: str, model: str | None = None,
     result = measured_together(engines)
     names = dict.fromkeys(engine.price.model for engine in used.values())
     with costs.only_run(), _named(agent_name(", ".join(names))):
-        project = _prepare(folder, say, follow)
+        project = _prepare(folder, renew, say, follow)
         done = Done(folder)
         layout = layout_of(project) if epub and not proofread else None
         work = work_left(project, done, proofread, epub, layout)
@@ -449,15 +454,36 @@ def _named(name: str):
         lock.holder_name = before
 
 
-def _prepare(folder: str, say, follow: Follow) -> dict:
+def _prepare(folder: str, renew: bool, say, follow: Follow) -> dict:
     """The book, processed and with its text read."""
     project = open_book(folder)
     if not find_stage(project, "ocr").get("enabled", True):
         commands.set_step(folder, "ocr", enabled=True, why="The agent reads "
                           "the text, and the files made of the book need it")
-    if _unfinished(open_book(folder)):
+    project = open_book(folder)
+    old = _made_by_older_code(project)
+    if old and renew:
+        say(f"Older code of unshelve made {old} page(s), so every page is "
+            f"processed again")
+        process(folder, say, follow, every_page=True)
+    elif _unfinished(project):
         process(folder, say, follow)
+    if old and not renew:
+        say(f"Older code of unshelve made {old} page(s). To have the "
+            f"improvements since, process every page again first.")
     return open_book(folder)
+
+
+def _made_by_older_code(project: dict) -> int:
+    """How many pages have an image that the present code may make
+    differently."""
+    cache = _cache(project)
+    commits = [page.get("commit") for page in kept_pages(project)
+               if not page.get("is_blank")
+               and cache.processed_path(page["filename"]).exists()]
+    outdated = {commit for commit in set(commits)
+                if version.makes_pages_anew(commit)}
+    return sum(commit in outdated for commit in commits)
 
 
 def _unfinished(project: dict) -> bool:
@@ -468,8 +494,9 @@ def _unfinished(project: dict) -> bool:
                for page in kept_pages(project) if not page.get("is_blank"))
 
 
-def process(folder: str, say, follow: Follow = Follow()) -> None:
-    commands.process(folder)
+def process(folder: str, say, follow: Follow = Follow(), *,
+            every_page: bool = False) -> None:
+    commands.process(folder, every_page=every_page)
     say("Processing the book")
     said = _wait(follow)
     say(said)

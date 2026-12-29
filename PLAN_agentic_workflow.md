@@ -504,13 +504,16 @@ How it works:
 - **A file in the library is never replaced** unless you choose "Replace earlier files".
 - **Windows stays awake** while a book is being worked on.
 - **Changed code** is used from the next book on.
+- **Pages that older code made** are processed again when the turn of their book comes, once for each
+  time it is added. Your decisions stay. Pages count as old when code has changed that makes images or
+  reads text, or when it isn't known what made them. `run` only says that there are such pages.
 
 **The test:** `tests/check_queue.py` takes a few pages each of three sample books, treated as if they were
 on a network drive, through the whole queue. One gets a question, the other two are finished
 meanwhile, and the first one after the answer. The model follows a script, so it costs nothing.
 
-Limits: the order of the books can't be changed, and a book is not processed again just because
-unshelve has improved.
+Limits: the order of the books can't be changed, and a finished book is processed again only when you
+add it again.
 
 ## How the built-in agent works
 

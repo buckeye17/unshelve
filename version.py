@@ -12,6 +12,12 @@ from config import BASE_DIR
 _PACKAGES = ("agent", "callbacks", "components", "exporters", "pipeline",
              "store")
 
+# What makes the image of a page and reads its text. The rest of the pipeline
+# is worked out anew from these whenever a book is opened or exported
+_PAGE_CODE = ("config.py", "pipeline", *(
+    f":(exclude)pipeline/book/{name}.py" for name in (
+        "blocks", "corrections", "layout", "outline", "page_marks", "review")))
+
 
 def current_commit() -> str | None:
     """The commit checked out now, ending in "-dirty" when tracked files have
@@ -37,6 +43,18 @@ def commits_since(commit: str) -> list[str] | None:
         found.append("\n".join(lines).strip()
                      + "\n  Files: " + ", ".join(files.split("\n")).strip(", "))
     return found
+
+
+def makes_pages_anew(commit: str | None) -> bool:
+    """Whether the code on disk may make a page differently from *commit* (as
+    current_commit names it; None: from before it was recorded). Without a git
+    checkout nobody can tell, and it is False."""
+    if current_commit() is None:
+        return False
+    if commit is None or commit.endswith("-dirty"):
+        return True
+    changed = _git("diff", "--name-only", commit, "--", *_PAGE_CODE)
+    return changed is None or bool(changed.strip())
 
 
 def _git(*args: str) -> str | None:

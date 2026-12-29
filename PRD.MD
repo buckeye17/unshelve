@@ -304,6 +304,7 @@ their work, one after the other. It counts the books that need the user.
   model, whether to proofread, and the most a book may cost. The expected cost is shown before
   anything is added
 - **Start** and **Stop**: the page being worked on is finished first, and nothing done is lost
+- **Pages made by older code** are processed again before the agent starts on the book
 - **Each book** says how far it is, what it has cost, and what it waits for. **Answer** opens it at its
   first question; once all are answered it goes on by itself
 - **Most per month**: a limit for all books together

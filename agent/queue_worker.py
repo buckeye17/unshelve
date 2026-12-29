@@ -67,6 +67,7 @@ class _Noted(Follow):
             queue.update(self.book["id"], **values)
 
     def estimated(self, dollars: float | None) -> None:
+        queue.update(self.book["id"], renewed=True)
         # What is left after the user's answers is only part of the book
         if self.book["estimate"] is None:
             queue.update(self.book["id"], estimate=dollars)
@@ -119,6 +120,9 @@ def _run(book: dict, follow: _Noted, opener) -> Result:
         # In a copy there are only files that were made there
         overwrite=book["replace"] or book["folder"] != book["source"],
         limit=None if limit is None else max(0.0, limit - book["spent"]),
+        # Once, when its turn comes: after the user's answers it goes on with
+        # the pages that they were about
+        renew=not book.get("renewed"),
         opener=opener, follow=follow)
 
 

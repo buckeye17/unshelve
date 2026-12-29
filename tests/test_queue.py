@@ -15,8 +15,9 @@ import pytest
 from dash import no_update
 from dash.exceptions import PreventUpdate
 
+import version
 from agent import book_queue as queue
-from agent import commands, costs, queue_worker, work_copy
+from agent import book_run, commands, costs, queue_worker, work_copy
 from agent.book_queue import ASKS, DONE, PAUSED, WAITING, WORKING
 from agent.chat import ModelError
 from agent.jobs import BOOK, CLEAN, FLAGGED, TEXT
@@ -36,6 +37,7 @@ def home(tmp_path, monkeypatch):
     _measure(flagged=0.1, clean=0.04, text=0.05, book=0.2)
     # The made-up text of the pages stays: they have only stripes on them
     monkeypatch.setattr(text, "pages_to_read", lambda *args: [])
+    monkeypatch.setattr(version, "makes_pages_anew", lambda commit: False)
     return tmp_path / "home"
 
 
@@ -92,6 +94,46 @@ def test_a_book_with_questions_does_not_hold_up_the_next(two):
     queue_worker.work(opener(lambda chat: "Fine."))
     assert _states() == [DONE, DONE]
     assert (two[0] / "My Book.txt").exists()
+
+
+def test_pages_of_older_code_are_made_again_once(two, monkeypatch):
+    """The user's answers must not start it all over, even if unshelve has
+    changed since."""
+    monkeypatch.setattr(version, "makes_pages_anew", lambda commit: True)
+    runs = []
+
+    def process(folder, say, follow, *, every_page=False):
+        runs.append((Path(folder).name, every_page))
+    monkeypatch.setattr(book_run, "process", process)
+    commands.raise_issue(str(two[0]), "2", "page", saw="Dark", recommends="?")
+    _add(*two)
+    assert [b["state"] for b in _work()] == [ASKS, DONE]
+    assert runs == [("My Book", True), ("Other Book", True)]
+    issues.answer(two[0], 1, issues.FINE)
+    queue_worker.work(opener(lambda chat: "Fine."))
+    assert _states() == [DONE, DONE] and len(runs) == 2
+    # Added again, it is for the improvements since
+    _add(two[1], replace=True)
+    _work()
+    assert runs[2:] == [("Other Book", True)]
+
+
+def test_a_stop_while_pages_are_made_again_leaves_the_rest_to_do(
+        read, monkeypatch):
+    monkeypatch.setattr(version, "makes_pages_anew", lambda commit: True)
+    runs = []
+
+    def process(folder, say, follow, *, every_page=False):
+        runs.append(every_page)
+        if len(runs) == 1:
+            raise book_run.Stopped
+    monkeypatch.setattr(book_run, "process", process)
+    _add(read)
+    queue.switch(True)
+    queue_worker.work_on(queue.next_book(), opener(lambda chat: "Fine."))
+    assert _states() == [WAITING]
+    _work()
+    assert _states() == [DONE] and runs == [True, True]
 
 
 def test_what_the_user_leaves_to_the_agent_is_done_and_not_repeated(read):
