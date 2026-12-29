@@ -30,7 +30,12 @@ from store.issues import WITH_AGENT, hand_back, unsettled
 
 DONE_FILE_NAME = "agent.unshelve.json"
 
-DEFAULT_MODEL = "claude-opus-5-6"
+# Used where the user names no model. The first costs about a tenth of Claude
+# Sonnet and leaves somewhat more misreadings. It is weakest on the pages in
+# Review, which are few, so those get a better one (see "Open-weight models"
+# in PLAN_agentic_workflow.md)
+DEFAULT_MODEL = "accounts/fireworks/models/glm-5p3-flash"
+DEFAULT_FOR_REVIEW = "claude-opus-5-6"
 DEFAULT_EFFORT = "medium"
 
 # A limit is this many times what was measured or estimated
@@ -77,12 +82,16 @@ class Engine(NamedTuple):
         return f"{self.price.model}, effort {self.effort}"
 
 
-def choose(model: str, effort: str,
+def choose(model: str | None, effort: str,
            models: dict[str, tuple[str, str]] | None = None,
            ) -> dict[str, Engine]:
     """The engine for each kind of work: *models* has the (model, effort) of
-    those that differ from *model* and *effort*. Raises CostError for a model
-    without a price."""
+    those that differ from *model* and *effort*. Without a *model* it is the
+    default one, with another for the pages in Review. Raises CostError for a
+    model without a price."""
+    if model is None:
+        model = DEFAULT_MODEL
+        models = {FLAGGED: (DEFAULT_FOR_REVIEW, effort), **(models or {})}
     chosen = {}
     for kind in KINDS:
         name, how = (models or {}).get(kind, (model, effort))
@@ -271,16 +280,17 @@ class Result(NamedTuple):
     paused: str | None                  # why it stopped before the end
 
 
-def run_book(folder: str, model: str = DEFAULT_MODEL,
+def run_book(folder: str, model: str | None = None,
              effort: str = DEFAULT_EFFORT, *,
              models: dict[str, tuple[str, str]] | None = None,
              proofread: bool = False, export: tuple[str, ...] = (),
              overwrite: bool = False, limit: float | None = None,
              say: Callable[[str], None] = print, opener=open_chat) -> Result:
     """*models*: the (model, effort) for kinds of work that are not done with
-    *model* and *effort*. *limit*: for this run, in dollars, instead of the
-    one that follows from the estimate. Raises CostError, and what
-    agent.commands raises, before anything is spent."""
+    *model* and *effort*; see choose() for the defaults.
+    *limit*: for this run, in dollars, instead of the one that follows from
+    the estimate. Raises CostError, and what agent.commands raises, before
+    anything is spent."""
     engines, epub = choose(model, effort, models), "epub" in export
     needed = [FLAGGED, CLEAN, *([TEXT] if proofread or epub else []),
               *([BOOK] if epub else [])]

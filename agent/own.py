@@ -41,19 +41,21 @@ def _by_kind(models: dict | None, effort: str) -> dict[str, tuple[str, str]]:
     return found
 
 
-def run(book: str, *, model: str = DEFAULT_MODEL,
+def run(book: str, *, model: str | None = None,
         effort: Effort = DEFAULT_EFFORT, models: dict | None = None,
         proofread: bool = False, export: list[str] | None = None,
         overwrite: bool = False, limit: float | None = None) -> bool:
     """Let unshelve's own agent take a book through its work: process it,
     settle the pages in Review, look over the others, with *proofread* compare
     the text with the print, and *export* the formats named (pdf, epub, text)
-    when nothing waits for the user. *models* gives kinds of work a model of
-    their own, and an effort if wanted, such as review=claude-opus-5-6
-    proofread=claude-sonnet-5-6:high; the kinds are review, look-over,
-    proofread and chapters. This costs money. The estimate comes first, and
-    the run pauses before 1.5 times that, or before *limit* dollars. Run it
-    again to go on, also after settling issues in the web app."""
+    when nothing waits for the user. *model* does all kinds of work; without
+    it, GLM-5.3 Flash on Fireworks does them, and Claude Opus the pages in
+    Review. *models* gives kinds of work a model of their own, and an effort
+    if wanted, such as review=claude-opus-5-6 proofread=claude-sonnet-5-6:high;
+    the kinds are review, look-over, proofread and chapters. This costs money.
+    The estimate comes first, and the run pauses before 1.5 times that, or
+    before *limit* dollars. Run it again to go on, also after settling issues
+    in the web app."""
     formats = tuple(export or ())
     unknown = set(formats) - {"pdf", "epub", "text"}
     if unknown:
@@ -65,7 +67,7 @@ def run(book: str, *, model: str = DEFAULT_MODEL,
                     say=_say).paused is None
 
 
-def estimate(book: str, *, model: str = DEFAULT_MODEL,
+def estimate(book: str, *, model: str | None = None,
              effort: Effort = DEFAULT_EFFORT, models: dict | None = None,
              proofread: bool = False, export: list[str] | None = None) -> str:
     """What run would cost for a processed book, from the measured costs of
@@ -96,7 +98,9 @@ def calibrate(*, model: str = DEFAULT_MODEL, effort: Effort = DEFAULT_EFFORT,
     and how well it does; at most $11. Then estimates and limits are known.
     With *whole_book* also take one book from its scans to the finished files,
     to see how close its estimate is: this costs many times more, and is
-    limited to 3 times the estimate."""
+    limited to 3 times the estimate. Without *model* it measures GLM-5.3 Flash;
+    Claude Opus, which run uses for the pages in Review, is measured by
+    itself."""
     from agent.calibrate import calibrate as measure
     return measure(model, effort, whole_book, say=_say)
 

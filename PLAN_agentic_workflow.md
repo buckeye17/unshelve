@@ -257,7 +257,7 @@ different states was compared with its scan. "/" separates the runs.
 | Title and chapters, per book | $0.054 | $0.032 | $0.033 | $0.003 | $0.004 |
 | An average book, proofread | $17.64 | $9.40 | $11.19 | $0.55 | $0.69 |
 
-Recommended, but the default model is unchanged:
+Recommended among the models of Claude. The default is another since (see "Open-weight models"):
 
 | Kind of work | Model | Why |
 |---|---|---|
@@ -394,14 +394,15 @@ Measured on 2026-12-28 on the same test pages as Claude's models, at effort medi
 - The lines that differ were judged by the scans where that was in doubt. What all three did alike was
   not checked. The runs with Claude were made with slightly older code.
 
-Recommended where the price matters: GLM-5.3 Flash for all but the pages in Review, which are few and
-are where it is weakest. An average book would cost about $1.55 that way, against $11.20 for the mix.
-This combination has not been run as a whole.
+**The default since 2026-12-28:** GLM-5.3 Flash for all but the pages in Review, which are few and are
+where it is weakest. Those go to Opus. An average book would cost about $1.55 that way, against $11.20
+for the mix. This combination has not been run as a whole.
 
-    --model accounts/fireworks/models/glm-5p3-flash --models review=claude-opus-5-6
-
-Where the text has to be as good as it can be, let Sonnet proofread as well, with
-`proofread=claude-sonnet-5-6:high`: about $8.75.
+- `run` and `estimate` use it when no `--model` is given. It needs a key for Fireworks and one for
+  Claude.
+- `--model <name>` alone means that model for every kind of work, as before.
+- `--models` alone changes only the kinds of work it names. Where the text has to be as good as it can
+  be, let Sonnet proofread with `--models proofread=claude-sonnet-5-6:high`: about $8.75.
 
 - **Keys:** `UNSHELVE_FIREWORKS_API_KEY` and `UNSHELVE_TOGETHER_API_KEY`.
 - **Data:** Fireworks says it does not store prompts to open models. Together starts new organizations

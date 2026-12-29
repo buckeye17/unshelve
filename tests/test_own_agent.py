@@ -11,8 +11,8 @@ import pytest
 from PIL import Image
 
 from agent import claude, commands, conversation, costs, jobs, own
-from agent.book_run import (Done, estimate_cost, measured, page_limits,
-                            run_book, work_left)
+from agent.book_run import (DEFAULT_MODEL, Done, choose, estimate_cost,
+                            measured, page_limits, run_book, work_left)
 from agent.chat import (CALLS, CUT_OFF, DONE, REFUSED, Answer, Call,
                         ModelError, Reply, Tokens, open_chat)
 from agent.costs import CostError, Limit, OverLimit, Spending
@@ -339,9 +339,9 @@ def _measure(model=OPUS, effort="medium", **kinds) -> None:
                          "pages": 9} for kind, cost in kinds.items()}}})
 
 
-def _run(book, script, chats=None, **options):
+def _run(book, script, chats=None, model=OPUS, **options):
     said: list[str] = []
-    result = run_book(str(book), say=said.append,
+    result = run_book(str(book), model, say=said.append,
                       opener=opener(script, chats), **options)
     return result, "\n".join(said)
 
@@ -477,6 +477,41 @@ def test_each_kind_of_work_can_have_its_own_model(read):
         == {f"unshelve's agent ({OPUS})"}
 
 
+def _chosen(model, models=None, effort="medium") -> dict:
+    return {kind: (engine.price.model, engine.effort)
+            for kind, engine in choose(model, effort, models).items()}
+
+
+def test_without_a_model_the_pages_in_review_get_a_better_one():
+    cheap = (DEFAULT_MODEL, "medium")
+    assert _chosen(None) == {FLAGGED: (OPUS, "medium"), CLEAN: cheap,
+                             TEXT: cheap, BOOK: cheap}
+    assert set(_chosen(None, effort="high").values()) \
+        == {(OPUS, "high"), (DEFAULT_MODEL, "high")}
+    # Naming some kinds of work leaves the others at the default
+    assert _chosen(None, {TEXT: (SONNET, "high")}) == {
+        FLAGGED: (OPUS, "medium"), CLEAN: cheap, TEXT: (SONNET, "high"),
+        BOOK: cheap}
+    assert _chosen(None, {FLAGGED: (SONNET, "medium")})[FLAGGED] \
+        == (SONNET, "medium")
+
+
+def test_a_model_that_is_named_does_all_the_work():
+    assert set(_chosen(SONNET).values()) == {(SONNET, "medium")}
+    assert set(_chosen(DEFAULT_MODEL).values()) == {(DEFAULT_MODEL, "medium")}
+
+
+def test_a_run_uses_the_default_models(read):
+    _put_in_review(read)
+    _measure(flagged=0.1)
+    _measure(DEFAULT_MODEL, clean=0.001, text=0.002)
+    chats: list[FakeChat] = []
+    result, _ = _run(read, _accept, chats, model=None, proofread=True)
+    assert result.estimate == pytest.approx(0.1 + 2 * 0.001 + 3 * 0.002)
+    assert {(c.model, "is in Review" in c.text) for c in chats} \
+        == {(OPUS, True), (DEFAULT_MODEL, False)}
+
+
 def test_the_limit_of_a_run_counts_all_its_models(read):
     _put_in_review(read)
     result, _ = _run(read, _accept, limit=0.12, proofread=True,
@@ -542,7 +577,7 @@ def test_the_command_line_takes_a_model_for_each_kind_of_work(read, capsys):
     import cli
     _measure(clean=0.04, text=0.05)
     _measure(SONNET, "high", text=0.03)
-    ask = ["estimate", str(read), "--proofread", "--models"]
+    ask = ["estimate", str(read), "--proofread", "--model", OPUS, "--models"]
     assert cli.main([*ask, f"proofread={SONNET}:high"]) == 0
     said = capsys.readouterr().out
     assert f"3 x $0.0300 = $0.09  ({SONNET}, effort high)" in said
