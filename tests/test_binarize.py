@@ -102,3 +102,81 @@ def test_manual_override_disables_binarization():
     result = dict(tool["compute"](page, {}))
     result["params"] = {**result["params"], "apply_binarization": 0}
     assert tool["apply"](page, result) is page
+
+
+def _printed(level, box=None, width=700, height=500, paper=215):
+    """Black text with a large letter O of the grey *level* above it, whose
+    outline is a little darker, as in a sharpened scan. With *box*, a box of
+    that grey with black text on it instead."""
+    import cv2
+    page = np.full((height, width, 3), paper, dtype=np.uint8)
+    text = make_text_page(width=width, height=height - 220, word_len=(40, 90))
+    page[220:] = np.minimum(page[220:], text)
+    if box:
+        page[60:60 + box, 100:600] = (level,) * 3
+        cv2.putText(page, "Black on grey", (130, 60 + box // 2 + 10),
+                    cv2.FONT_HERSHEY_SIMPLEX, 1.1, (30, 30, 30), 4)
+    else:
+        cv2.ellipse(page, (350, 110), (55, 70), 0, 0, 360, (level,) * 3, 50)
+        ring = (page[..., 0] == level).astype(np.uint8)
+        edge = (ring > 0) & (cv2.erode(ring, np.ones((7, 7), np.uint8)) == 0)
+        page[edge] = level - 25
+    return cv2.GaussianBlur(page, (3, 3), 0)
+
+
+def _with_and_without(page, **settings):
+    tool = _tool()
+    result = tool["compute"](page, settings)
+    assert result["params"]["apply_binarization"] == 1
+    without = {**result, "params": {**result["params"], "fill_letters": False}}
+    return (tool["apply"](page, r)[..., 0] == 0 for r in (result, without))
+
+
+def test_large_letters_come_out_filled():
+    for level in (165, 60):                           # light grey, and black
+        page = _printed(level)
+        filled, hollow = _with_and_without(page)
+        stroke = np.s_[105:115, 285:305]              # inside, on its left
+        assert filled[stroke].all()
+        assert not hollow[stroke].all()
+        assert not filled[90:130, 340:360].any()      # the letter stays open
+        assert (filled[230:] == hollow[230:]).all()   # the text is untouched
+
+
+def test_text_on_a_grey_box_is_not_buried():
+    for high in (50, 120):
+        page = _printed(150, box=high)
+        filled, without = _with_and_without(page, midtone_limit_pct=40)
+        assert (filled == without).all()
+
+
+def test_shadow_and_show_through_are_not_filled():
+    import cv2
+    page = _printed(60)
+    page[:200] = 215
+    cv2.ellipse(page, (350, 100), (55, 60), 0, 0, 360, (170,) * 3, 34)
+    page[:200] = cv2.GaussianBlur(page[:200], (0, 0), 9)
+    filled, without = _with_and_without(page)
+    assert (filled == without).all()
+
+
+def test_a_smudge_is_not_filled():
+    """Seen on the back cover of The Book of Why: a grey smear that is sharp
+    on one side and fades out on the other."""
+    page = _printed(60)
+    page[:200] = 215
+    down, across = np.mgrid[0:200, 0:700]
+    out = np.hypot(down - 100, across - 350) - 30     # from its edge
+    fades = np.where(across < 350, 3, 30)
+    page[:200] = (165 + 50 * np.clip(out / fades, 0, 1))[..., None]
+    page[:200][(abs(out) < 4) & (across < 350)] = 148
+    filled, without = _with_and_without(page)
+    assert without[60:140, 310:390].any()             # its sharp side is left
+    assert (filled == without).all()
+
+
+def test_filling_letters_can_be_turned_off():
+    page = _printed(165)
+    filled, hollow = _with_and_without(page)
+    again, _ = _with_and_without(page, fill_letters=False)
+    assert (again == hollow).all() and (filled != hollow).any()

@@ -590,8 +590,10 @@ run with a scripted model, for nothing.
 
 **The first case.** In "Excusing Sinners and Blaming God" the crop cut off the large grey chapter numbers.
 That was a defect, now repaired for every book, as was a page number beside the running header that was left
-out when it was blurred or a digit had come apart. The numbers also came out hollow; there a setting helps
-(`binarize`, `window_size` 101), and `sample` and `try_step` show it.
+out when it was blurred or a digit had come apart. The numbers also came out hollow. The
+setting that helped (`binarize`, `window_size` 101) still left holes in them, so that is repaired for every
+book too: the black-and-white step fills the thick strokes of large letters (`fill_letters`).
+`tests/check_filled_letters.py` shows what that changes in a book.
 
 ## How the built-in agent works
 

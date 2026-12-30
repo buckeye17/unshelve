@@ -14,6 +14,10 @@ binarises, and the highlighted regions are mapped to a clean light yellow
 in the binarised output (the text inside stays black). With preservation
 disabled, highlighting counts as colour again and such pages pass through
 unbinarised.
+
+A local threshold judges a spot by what is around it, so the inside of a thick
+stroke, with nothing but stroke around it, reads as paper: large letters come
+out hollow, grey ones above all. Such insides are found and filled (optional).
 """
 from __future__ import annotations
 import numpy as np
@@ -38,8 +42,17 @@ PARAMETER_SCHEMA: list[dict] = [
         "label": "Window size (odd px)",
         "min": 11, "max": 101, "step": 10, "default": 41,
         "about": "How far around a stroke its paper is judged by. Raise "
-                 "it, up to 101, when large or grey letters come out "
-                 "hollow; lower it when shadows turn black.",
+                 "it, up to 101, when large letters or dark areas still "
+                 "come out hollow; lower it when shadows turn black.",
+    },
+    {
+        "name": "fill_letters",
+        "type": "checkbox",
+        "label": "Fill large letters",
+        "default": True,
+        "about": "Fill the thick strokes of large letters, grey ones too, "
+                 "where only their outline would be left. Turn it off when "
+                 "grey areas of drawings turn black.",
     },
     {
         "name": "preserve_highlights",
@@ -75,6 +88,85 @@ _HL_HUE = (25, 50)
 _HL_MIN_SAT = 45
 _HL_MIN_VAL = 150
 _HIGHLIGHT_RGB = (255, 249, 196)   # clean light yellow in the binarised output
+
+# The inside of a thick stroke, in pixels of the finished page (3508 high) and
+# as measured on 13 books: from the outline to the inside of a grey letter it
+# is 0.17 to 0.28 of the way to the paper, to the open part of an "e" or "o"
+# that the scan has blurred shut, more than 0.4.
+_STROKE_LEVEL = 0.88         # of the paper around it; anything darker is print
+_STROKE_RADIUS = (8, 40)     # body text has about 5; more is a tinted box
+_MIN_CONTRAST = 0.16         # of the inside to the paper; show-through has less
+_INSIDE_MAX = 0.35           # the way from the outline to the paper, at most
+_INSIDE_MAX_DARKEST = 0.55   # the same from the darkest print beside it, which
+                             # is far darker where black text is on a grey box
+_MIN_OUTLINED = 0.25         # share of the edge that is ink; a shadow has none
+_MIN_INSIDE_PX = 6
+_MIN_SHAPE_OUTLINED = 0.8    # share of a whole letter's edge that is ink: 0.9
+                             # and more for letters, 0.6 for a smudge
+
+
+def _hollow_insides(gray: np.ndarray, ink: np.ndarray) -> np.ndarray:
+    """Boolean mask of what *ink* leaves out inside the thick strokes of large
+    letters. Everything else stays out of it: the open parts of letters,
+    tinted boxes, shadows and print that shows through."""
+    h, w = gray.shape
+    found = np.zeros_like(ink)
+    small = cv2.resize(gray, (max(1, w // 8), max(1, h // 8)),
+                       interpolation=cv2.INTER_AREA)
+    paper = cv2.medianBlur(
+        cv2.morphologyEx(small, cv2.MORPH_CLOSE, np.ones((25, 25), np.uint8)),
+        21)
+    paper = cv2.resize(paper, (w, h), interpolation=cv2.INTER_LINEAR)
+    soft = cv2.medianBlur(gray, 5)
+    dark = soft < paper * _STROKE_LEVEL
+    depth = cv2.distanceTransform(dark.astype(np.uint8), cv2.DIST_L2, 3)
+    left_out = dark & ~ink
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        left_out.astype(np.uint8), connectivity=4)
+    inside = left_out & (depth >= 4)        # away from the blurred edge
+    counts = np.bincount(labels[inside], minlength=n)
+    around = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    for i in np.flatnonzero(counts >= _MIN_INSIDE_PX):
+        x, y, bw, bh = stats[i][:4]
+        part = np.s_[max(0, y - 6):y + bh + 6, max(0, x - 6):x + bw + 6]
+        hole = labels[part] == i
+        if not _STROKE_RADIUS[0] <= depth[part][hole].max() \
+                <= _STROKE_RADIUS[1]:
+            continue
+        ring = (cv2.dilate(hole.astype(np.uint8), around) > 0) & ~hole
+        outline = gray[part][ring & ink[part]]
+        if outline.size < _MIN_OUTLINED * ring.sum():
+            continue
+        own = float(np.median(gray[part][hole & inside[part]]))
+        white = float(np.median(paper[part][hole]))
+        if white - own < _MIN_CONTRAST * white:
+            continue
+        darkest, usual = np.percentile(outline, (10, 50))
+        if own - usual > _INSIDE_MAX * (white - usual) \
+                or own - darkest > _INSIDE_MAX_DARKEST * (white - darkest):
+            continue
+        # Half-way to the paper is where the edge of the stroke is
+        found[part] |= hole & (soft[part] < (own + white) / 2)
+    return found & _outlined(dark | ink, ink, found) if found.any() else found
+
+
+def _outlined(shapes: np.ndarray, ink: np.ndarray,
+              found: np.ndarray) -> np.ndarray:
+    """Boolean mask of those *shapes* with something *found* in them that have
+    ink almost all around, as print has and a smudge has not."""
+    keep = np.zeros_like(ink)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(
+        shapes.astype(np.uint8), connectivity=8)
+    near = cv2.dilate(ink.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    for i in np.unique(labels[found]):
+        x, y, w, h = stats[i][:4]
+        part = np.s_[y:y + h, x:x + w]
+        shape = np.pad(labels[part] == i, 1).astype(np.uint8)
+        edge = (shape > cv2.erode(shape, np.ones((3, 3), np.uint8))
+                )[1:-1, 1:-1]
+        if near[part][edge].mean() >= _MIN_SHAPE_OUTLINED:
+            keep[part] |= labels[part] == i
+    return keep
 
 
 def _highlight_mask(image: np.ndarray) -> np.ndarray:
@@ -132,6 +224,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
     if window_size % 2 == 0:
         window_size += 1
     preserve = bool(params.get("preserve_highlights", True))
+    fill = bool(params.get("fill_letters", True))
 
     if ((params.get("prior_transforms") or {}).get("crop") or {}).get("blank"):
         # Bare paper: only shading and show-through are left to clean away
@@ -139,6 +232,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
             stage="binarize", tool_name="auto_binarize",
             params={"apply_binarization": 1, "blank": True,
                     "window_size": window_size, "k": _SAUVOLA_K,
+                    "fill_letters": fill,
                     "preserve_highlights": preserve},
             confidence=0.9, warnings=["Blank page: shown as clean white."],
         )
@@ -172,6 +266,7 @@ def compute(image: np.ndarray, params: dict) -> ToolResult:
         stage="binarize", tool_name="auto_binarize",
         params={"apply_binarization": int(apply_bin),
                 "window_size": window_size, "k": _SAUVOLA_K,
+                "fill_letters": fill,
                 "preserve_highlights": preserve},
         confidence=confidence, warnings=warnings,
     )
@@ -188,8 +283,10 @@ def apply(image: np.ndarray, result: ToolResult) -> np.ndarray:
     k = float(result["params"].get("k", _SAUVOLA_K))
     gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY) if image.ndim == 3 \
         else image.copy()
-    binary = (gray > threshold_sauvola(gray, window_size=window_size, k=k)) \
-        .astype(np.uint8) * 255
+    ink = gray <= threshold_sauvola(gray, window_size=window_size, k=k)
+    if result["params"].get("fill_letters", True):
+        ink |= _hollow_insides(gray, ink)
+    binary = np.where(ink, 0, 255).astype(np.uint8)
     out = cv2.cvtColor(binary, cv2.COLOR_GRAY2RGB)
 
     if result["params"].get("preserve_highlights", True) and image.ndim == 3:
