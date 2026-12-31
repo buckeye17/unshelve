@@ -7,6 +7,7 @@ import re
 import zipfile
 from pathlib import Path
 
+import cv2
 import numpy as np
 import pytest
 from PIL import Image, ImageDraw, ImageFont
@@ -492,9 +493,18 @@ def fake_rapidocr(monkeypatch):
             tuple((text, 0.9, [[x0, y], [x1, y], [x1, y + 40], [x0, y + 40]])
                   for text, x0, x1 in line)
             for y, line in zip(range(100, 2000, 60), lines))
-        monkeypatch.setattr(ppocr_tool, "_load_engine", lambda: (
-            lambda image: SimpleNamespace(boxes=[0] * len(results),
-                                          word_results=results)))
+        boxes = [[(line[0][2][0][0], line[0][2][0][1]),
+                  (line[-1][2][1][0], line[-1][2][1][1]),
+                  (line[-1][2][2][0], line[-1][2][2][1]),
+                  (line[0][2][3][0], line[0][2][3][1])] for line in results]
+
+        class Engine:
+            unread = 0
+
+            def __call__(self, image, text_score):
+                return SimpleNamespace(boxes=boxes, word_results=results,
+                                       scores=[0.9] * len(results))
+        monkeypatch.setattr(ppocr_tool, "_load_engine", Engine)
         return ppocr_tool.run_ocr(np.full((H, W, 3), 255, np.uint8), {})
     return read
 
@@ -523,6 +533,110 @@ def test_live_ppocr_reads_raised_numbers():
     image, _ = _type("full of grace.", ("17",), " But now")
     out = ppocr_tool.run_ocr(image, {})
     assert "full of grace.17 But now" in out["full_text"]
+
+
+def _printed(text, x, y, score=0.99, step=20, slope=0.0):
+    """A Line of words, *step* pixels a letter."""
+    from pipeline.stages.ocr.curved_lines import Line
+    words, at = [], x
+    for word in text.split():
+        end, up = at + step * len(word), y + slope * (at - x)
+        words.append((word, score, [(at, up), (end, up),
+                                    (end, up + 40), (at, up + 40)]))
+        at = end + step
+    (a, _, _, d), (_, b, c, _) = words[0][2], words[-1][2]
+    return Line(np.array([a, b, c, d], float), score, words)
+
+
+def _reader(printed, width):
+    """Reads what is wholly inside of a strip, so that the strips are read
+    well; the page in one piece (*width* pixels) as nothing."""
+    def read(strip):
+        x0, x1 = int(strip[0, 0]), int(strip[0, -1]) + 1
+        assert x1 - x0 < width
+        lines = []
+        for line in printed:
+            words = [(t, s, [(x - x0, y) for x, y in c])
+                     for t, s, c in line.words
+                     if c[0][0] >= x0 and c[1][0] <= x1]
+            if words:
+                (a, _, _, d), (_, b, c, _) = words[0][2], words[-1][2]
+                lines.append(line._replace(
+                    corners=np.array([a, b, c, d], float), words=words))
+        return lines
+    return read
+
+
+_LONG = "the quick brown fox jumps over the lazy dog and runs into the wood"
+
+
+def _mended(printed, whole):
+    from pipeline.stages.ocr.curved_lines import mended
+    width = 1500
+    image = np.tile(np.arange(width), (400, 1))
+    return [" ".join(w[0] for w in line.words)
+            for line in mended(image, whole, _reader(printed, width))]
+
+
+def test_a_line_read_badly_is_put_together_from_strips():
+    first, second = _printed(_LONG, 50, 100), _printed(_LONG[4:], 50, 160)
+    jumbled = _printed("tqe ck bf", 50, 160, score=0.6, step=140)
+    assert _mended([first, second], [first, jumbled]) == [_LONG, _LONG[4:]]
+
+
+def test_a_line_not_read_at_all_comes_in_at_its_place():
+    lines = [_printed(_LONG[i:], 50, 100 + 60 * k, slope=0.02)
+             for k, i in enumerate((0, 4, 10))]
+    assert _mended(lines, [lines[0], lines[2]]) \
+        == [_LONG, _LONG[4:], _LONG[10:]]
+
+
+def test_a_line_that_strips_read_no_better_stays():
+    greek = _printed("\u1f10\u03bd \u1f00\u03c1\u03c7\u1fc7 \u1f26\u03bd", 50, 100, score=0.7, step=60)
+    other = _printed("ev apxn nv", 50, 100, score=0.72, step=60)
+    assert _mended([other], [greek]) == ["\u1f10\u03bd \u1f00\u03c1\u03c7\u1fc7 \u1f26\u03bd"]
+
+
+def test_print_outside_of_all_lines_is_noticed():
+    from pipeline.stages.ocr.curved_lines import left_out
+    lines = [_printed(_LONG, 50, 100), _printed(_LONG, 50, 160)]
+    ink = np.zeros((400, 1500), bool)
+    for y in (110, 170):
+        for x in range(50, 1300, 20):
+            ink[y:y + 20, x:x + 12] = True
+    assert not left_out(ink, lines)
+    assert left_out(ink, lines[:1])
+    ink[170:190] = False
+    ink[170:174, ::30] = True           # specks
+    assert not left_out(ink, lines[:1])
+
+
+def test_a_page_where_nothing_was_found_is_looked_at_too():
+    from pipeline.stages.ocr.curved_lines import left_out
+    ink = np.zeros((3500, 2300), bool)
+    assert not left_out(ink, [])
+    for x in range(300, 1500, 30):
+        ink[1000:1035, x:x + 18] = True
+    assert left_out(ink, [])
+
+
+def test_live_ppocr_reads_curved_lines():
+    """Print that sinks by more than half a line at both edges of the page. In
+    one piece it is read as gibberish."""
+    from pipeline.stages.ocr import ppocr_tool
+    h, w = 1200, 2000
+    page = Image.new("RGB", (w, h), "white")
+    draw, font = ImageDraw.Draw(page), ImageFont.truetype("times.ttf", 50)
+    for i in range(12):
+        draw.text((120, 150 + 70 * i), "It was the best of times, it was the "
+                  "worst of times, it was the age of wisdom", "black", font)
+    x, y = np.meshgrid(np.arange(w, dtype=np.float32),
+                       np.arange(h, dtype=np.float32))
+    bent = cv2.remap(np.array(page), x, y - 40 * (2 * x / w - 1) ** 2,
+                     cv2.INTER_LINEAR, borderValue=(255, 255, 255))
+    text = ppocr_tool.run_ocr(bent, {})["full_text"]
+    assert [text.count(words) for words in (
+        "best of times", "worst of times", "age of wisdom")] == [12, 12, 12]
 
 
 def test_failed_model_download_is_reported_at_once(monkeypatch):

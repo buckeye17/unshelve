@@ -50,7 +50,17 @@ def _load_engine():
             params |= {f"{part}.engine_type": EngineType.TORCH,
                        f"{part}.ocr_version": OCRVersion.PPOCRV6,
                        f"{part}.model_type": ModelType.MEDIUM}
-        engine = RapidOCR(params=params)
+
+        class Engine(RapidOCR):
+            unread = 0      # lines of the last image that it saw but could
+                            # make nothing of, which it leaves out
+
+            def recognize_txt(self, img):
+                read = super().recognize_txt(img)
+                self.unread = sum(not text.strip() for text in read.txts)
+                return read
+
+        engine = Engine(params=params)
         # Now rather than on the first page, so that a failed download is
         # reported once and not for every page
         engine._load_det_model()
@@ -85,7 +95,25 @@ def _read_snippets(engine, images: list[np.ndarray]) -> list[tuple[str, float]]:
     return list(zip(read.txts, read.scores))
 
 
+# The engine leaves out lines with a lower score than this
+_READABLE = 0.5
+
+
+def _read_lines(engine, image: np.ndarray) -> list:
+    """The printed lines of an image (in OpenCV's order of colours)."""
+    from pipeline.stages.ocr.curved_lines import Line
+    found = engine(image, text_score=0.0)
+    # On a page without text its word_results hold a placeholder, not words
+    if found.boxes is None:
+        return []
+    return [Line(np.asarray(corners), float(score),
+                 [w for w in words if w[2] is not None and w[0].strip()])
+            for corners, score, words
+            in zip(found.boxes, found.scores, found.word_results)]
+
+
 def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
+    from pipeline.stages.ocr.curved_lines import POOR, left_out, mended
     from pipeline.stages.ocr.footnote_marks import put_back, take_marks
     from pipeline.stages.ocr.text_layout import layout_text
     from pipeline.stages.ocr.word_boxes import fit_to_print, ink_mask
@@ -101,15 +129,19 @@ def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
 
     marks, image, ink = take_marks(
         image, ink_mask(image), lambda images: _read_snippets(engine, images))
-    lines, confidences = [], []
     # RapidOCR takes colours in OpenCV's order
-    found = engine(image[..., ::-1].copy())
-    # On a page without text its word_results hold a placeholder, not words
-    for printed_line in found.word_results if found.boxes is not None else ():
+    page = image[..., ::-1].copy()
+    printed = _read_lines(engine, page)
+    if engine.unread or any(line.score < POOR for line in printed) \
+            or left_out(ink, printed):
+        printed = mended(page, printed,
+                         lambda part: _read_lines(engine, part.copy()))
+    lines, confidences = [], []
+    for printed_line in printed:
+        if printed_line.score < _READABLE:
+            continue
         line = []
-        for text, confidence, corners in printed_line:
-            if corners is None or not text.strip():
-                continue
+        for text, confidence, corners in printed_line.words:
             xs, ys = zip(*corners)
             line.append({"bbox": (int(min(xs)), int(min(ys)),
                                   int(max(xs)), int(max(ys))),

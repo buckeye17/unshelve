@@ -112,6 +112,14 @@ def test_a_word_read_in_a_third_way():
     assert _after(now, FIX) == (now, [FIX])
 
 
+def test_a_jumbled_line_typed_from_the_print_holds_when_it_is_read_well():
+    typed = _fix("T d ctn f b", FIX["text"])
+    assert _after("The doctrine of the elect has becn", typed) \
+        == (FIX["text"], [])
+    other = "The doctrine of works had long been so"
+    assert _after(other, typed) == (other, [typed])
+
+
 def test_a_word_added_or_taken_out_is_not_done_twice():
     added = _fix("The doctrine the elect has been", FIX["text"])
     assert _after("The doetrine of the elect has been", added)[0] \

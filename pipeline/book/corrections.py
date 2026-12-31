@@ -153,7 +153,12 @@ def _reading(now: str, correction: dict) -> str | None:
         same = max(_ratio(now, read), _ratio(now, text)) >= _SAME_TEXT \
             and len(now.split()) in (len(read.split()), len(text.split()))
         return text if same else None
-    return _merge(read.split(), text.split(), now.split())
+    merged = _merge(read.split(), text.split(), now.split())
+    if merged is None and _ratio(read, text) < _SAME_LINE \
+            and _ratio(now, text) >= _SAME_TEXT:
+        # It was jumbled and typed from the print, and is read well by now
+        return text
+    return merged
 
 
 def _merge(read: list[str], text: list[str], now: list[str]) -> str | None:

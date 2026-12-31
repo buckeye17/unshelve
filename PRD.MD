@@ -142,6 +142,7 @@ unshelve/
 │   │       ├── docling_tool.py
 │   │       ├── tesseract_tool.py
 │   │       ├── ppocr_tool.py
+│   │       ├── curved_lines.py
 │   │       └── easyocr_tool.py
 ├── exporters/
 │   ├── types.py             # Shared TypedDicts: ExportSettings
@@ -454,7 +455,7 @@ def process_all(
 |------|--------|:-:|:-:|
 | `docling_tool` | IBM Docling — layout analysis + text extraction; produces rich structured output including reading order, heading levels, tables | Yes | Yes (native) |
 | `tesseract_tool` | Tesseract 5 (LSTM engine) via `pytesseract`; produces hOCR with per-word bounding boxes | Yes (hOCR) | No — plain text only |
-| `ppocr_tool` | PP-OCRv6 (PaddleOCR's models, run on PyTorch by RapidOCR) — the default; most accurate on the sample books; per-word bounding boxes, fitted to the print afterwards | Yes | No — plain text only |
+| `ppocr_tool` | PP-OCRv6 (PaddleOCR's models, run on PyTorch by RapidOCR) — the default; most accurate on the sample books; per-word bounding boxes, fitted to the print afterwards; lines it can't read because the paper curved are read again in strips of the page (`curved_lines.py`) | Yes | No — plain text only |
 | `easyocr_tool` | EasyOCR — good multilingual support; returns per-region bounding boxes and text strings | Yes | No — plain text only |
 
 **Capability notes:**
