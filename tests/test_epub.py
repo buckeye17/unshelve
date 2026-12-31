@@ -553,6 +553,155 @@ def test_lines_set_by_hand(novel):
         commands.set_lines(str(novel), "4", "400", "text", why="t")
 
 
+def quoting(tmp_path, *pages):
+    """(folder, function that gives the paragraphs of the book as (kind,
+    first two words)) of a book whose second page begins with a paragraph."""
+    folder = make_book(tmp_path / "B", [
+        opening(1, "1", "THE START"), *pages, text_page(9)])
+
+    def paragraphs():
+        layout, outline, project = read(folder)
+        return [(block.kind, " ".join(SIGNS.sub("", block.text).split()[:2]))
+                for section in book_text(project, layout, outline).sections
+                for block in section.blocks if block.kind in
+                ("para", "quote", "item", "entry")]
+    return folder, paragraphs
+
+
+def quote(page, start, end, size=1.0, x=LEFT + 60, last=""):
+    """A quotation of two full lines and, unless it goes on, a short one."""
+    page.space(0.6)
+    width = RIGHT - (x - LEFT) - x
+    for line in (start, end):
+        while (len(line) + 6) * LETTER * size < width:
+            line += " of it"
+        page.put(line, x, size, width=width)
+    return page.put(last, x, size) if last else page
+
+
+def test_text_set_by_hand_is_no_quotation(tmp_path):
+    page = text_page(2)
+    quote(page, "Set in from the left", "for all", last="to see.")
+    quote(page, "Small as it is", "for all", size=0.8, x=LEFT, last="to read.")
+    quote(page, "Another one that", "nobody", last="spoke about.")
+    folder, paragraphs = quoting(tmp_path, page)
+    before = paragraphs()
+    assert [p for p in before if p[0] == "quote"] == [
+        ("quote", "Set in"), ("quote", "Small as"), ("quote", "Another one")]
+    first = next(line.n + 1 for line in read(folder)[0].sheets[1].lines
+                 if line.text.startswith("Set in"))
+    commands.set_lines(str(folder), "2", f"{first}-{first + 5}", "text", why="t")
+    assert paragraphs() == [
+        ("para", p[1]) if p[1] in ("Set in", "Small as") else p for p in before]
+    shown = commands.structure(str(folder), "2")
+    assert shown.count("text (set by hand)") == 6
+    assert "quote (set by hand)" not in shown
+    assert len(re.findall(r"^\d+ \[.*\] quote: ", shown, re.M)) == 3
+    _, files, _ = export(folder, tmp_path)
+    assert "".join(files.values()).count("<blockquote>") == 1
+    commands.set_lines(str(folder), "2", f"{first}-{first + 5}", "automatic",
+                       why="t")
+    assert paragraphs() == before
+
+
+def test_one_line_set_to_text_between_quotations(tmp_path):
+    page = text_page(2)
+    quote(page, "The first of them", "says this")
+    page.space(0.6).put("He went on.", LEFT + 60)
+    quote(page, "The second of them", "says that")
+    page.space(0.6)
+    for k in range(3):
+        page.para(fill(f"Then the {k} man"), fill("said nothing"), "at all.")
+    folder, paragraphs = quoting(tmp_path, page)
+    assert ("quote", "He went") in paragraphs()
+    at = next(line.n + 1 for line in read(folder)[0].sheets[1].lines
+              if line.text.startswith("He went"))
+    commands.set_lines(str(folder), "2", str(at), "text", why="t")
+    assert [p for p in paragraphs() if p[1] in (
+        "The first", "He went", "The second")] == [
+        ("quote", "The first"), ("para", "He went"), ("quote", "The second")]
+
+
+def test_text_set_by_hand_is_parted_from_the_quotation_above(tmp_path):
+    page = text_page(2)
+    quote(page, "They wrote about it", "in a letter", last="all of the others")
+    page.para(fill("Nobody answered it"), fill("for a year"), "or two.")
+    folder, paragraphs = quoting(tmp_path, page)
+    lines = read(folder)[0].sheets[1].lines
+    at = next(l.n + 1 for l in lines if l.text.startswith("They wrote"))
+    # The end of the quotation is said to be text, its beginning is not
+    commands.set_lines(str(folder), "2", str(at + 2), "text", why="t")
+    found = paragraphs()
+    at = found.index(("quote", "They wrote"))
+    assert found[at + 1:at + 3] == [("para", "all of"),
+                                    ("para", "Nobody answered")]
+
+
+def test_a_paragraph_partly_set_to_text_stays_whole(tmp_path):
+    page = text_page(2)
+    quote(page, "Small as it is", "for all", size=0.8, x=LEFT, last="to read.")
+    folder, paragraphs = quoting(tmp_path, page)
+    before = paragraphs()
+    assert ("quote", "Small as") in before
+    at = next(l.n + 1 for l in read(folder)[0].sheets[1].lines
+              if l.text.startswith("Small as"))
+    commands.set_lines(str(folder), "2", f"{at}-{at + 1}", "text", why="t")
+    assert paragraphs() == [("para", p[1]) if p[1] == "Small as" else p
+                            for p in before]
+
+
+def test_text_set_by_hand_does_not_go_on_with_a_quotation(tmp_path):
+    page, following = text_page(2), Page(3)
+    quote(page, "They wrote about it", "in a letter to")
+    following.para(fill("which we know"), fill("of the letter"), "today.",
+                   indent=False)
+    folder, paragraphs = quoting(tmp_path, page, following)
+    before = paragraphs()
+    assert ("quote", "They wrote") in before
+    assert ("para", "which we") not in before
+    commands.set_lines(str(folder), "3", "2-4", "text", why="t")
+    at = before.index(("quote", "They wrote")) + 1
+    assert paragraphs() == before[:at] + [("para", "which we")] + before[at:]
+
+
+def test_entries_of_a_bibliography_partly_set_to_text_stay_whole(tmp_path):
+    works = Page(None)
+    works.number = 3
+    works.centre("BIBLIOGRAPHY").space(2)
+    for name in ("Adam", "Ezra", "Paul"):
+        works.put(fill(f"{name}, A. The Works", "and"))
+        works.put(fill("the Days of Men, in five"), LEFT + 40)
+        works.put("volumes, Rome 1950.", LEFT + 40)
+    folder, paragraphs = quoting(tmp_path, works)
+    before = [p for p in paragraphs() if p[0] == "entry"]
+    assert before[:3] == [("entry", "Adam, A."), ("entry", "Ezra, A."),
+                          ("entry", "Paul, A.")]
+    commands.set_lines(str(folder), "2", "2,6-7", "text", why="t")
+    assert [p for p in paragraphs() if p[0] == "entry"] == before
+
+
+def test_an_entry_over_two_pages_set_to_text_on_one_stays_whole(tmp_path):
+    works, more = Page(None), Page(4)
+    works.number = 3
+    works.centre("BIBLIOGRAPHY").space(2)
+    for name in ("Adam", "Ezra"):
+        works.put(fill(f"{name}, A. The Works", "and"))
+        works.put("the Days of Men, Rome 1950.", LEFT + 40)
+    works.put(fill("Paul, A. The Works", "and"))
+    works.put(fill("the Days of Men", "in"), LEFT + 40)
+    more.put(fill("five volumes, of which"), LEFT + 40)
+    more.put("one is lost, Rome 1950.", LEFT + 40)
+    for name in ("Ruth", "Saul"):
+        more.put(fill(f"{name}, A. The Works", "and"))
+        more.put("the Days of Men, Rome 1950.", LEFT + 40)
+    folder, paragraphs = quoting(tmp_path, works, more)
+    before = [p for p in paragraphs() if p[0] == "entry"]
+    assert [p[1] for p in before[:5]] == [
+        f"{name}, A." for name in ("Adam", "Ezra", "Paul", "Ruth", "Saul")]
+    commands.set_lines(str(folder), "3", "2-3", "text", why="t")
+    assert [p for p in paragraphs() if p[0] == "entry"] == before
+
+
 def test_lines_are_found_again_or_reported(novel, tmp_path):
     commands.set_lines(str(novel), "4", "2", "skip", why="t")
     cache = ImageCache(novel / ".unshelve")

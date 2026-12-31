@@ -52,6 +52,8 @@ class Block:
     short: bool = False
     ended: bool = True
     lines: list[int] = field(default_factory=list)      # of a paragraph
+    by_hand: bool = False       # somebody said what its lines are
+    no_quote: bool = False      # ...text, though it looks like a quotation
 
 
 @dataclass
@@ -89,6 +91,9 @@ class _Book:
                     for sheet, line in lines)
         self.justified = flush > 0.5 * len(lines)
         self.centred = False        # whether headings stand in the middle
+        # Whether the page is of an index or a bibliography, whose paragraphs
+        # all become entries. What was set to text there changes nothing.
+        self.in_list = False
 
 
 def book_text(project: dict, layout: Layout, outline: Outline,
@@ -107,6 +112,7 @@ def book_text(project: dict, layout: Layout, outline: Outline,
             elif chapter is not None:
                 sections[-1].chapters.append(chapter)
             first = lines is parts[0][2]
+            book.in_list = _is_list(outline, sections[-1])
             blocks = _blocks(book, i, sheet, lines, chapter, first)
             if pages and first and not (sheet.cover and pictures):
                 blocks.insert(0, Block("picture", sheet=i))
@@ -136,6 +142,11 @@ def quoted_lines(layout: Layout, sheet: Sheet) -> set[int]:
     kinds = _line_kinds(book, 0, sheet, lines, {}, small)
     return {n for block in _grouped(book, 0, sheet, lines, kinds, small)
             if block.kind == "quote" for n in block.lines}
+
+
+def _is_list(outline: Outline, section: Section) -> bool:
+    return bool(section.chapters and _LISTS.search(
+        outline.chapters[section.chapters[0]].title))
 
 
 def _starts(outline: Outline) -> dict[int, list[tuple[int, bool]]]:
@@ -261,11 +272,13 @@ def _display(book: _Book, i: int, sheet: Sheet,
             out[-1].text += BREAK + text
         else:
             out.append(Block("centre", text, i))
+        out[-1].by_hand |= line.by_hand and line.role == TEXT
         above = line
     for block in out:       # running text, whose lines mean nothing
         rows = block.text.split(BREAK)
         if any(_HYPHEN.search(row) for row in rows[:-1]):
-            block.kind, block.text = "quote", rows[0]
+            block.kind = "para" if block.by_hand else "quote"
+            block.text = rows[0]
             for row in rows[1:]:
                 block.text = join(block.text, row, book.words)
     return out + [Block("picture", sheet=i, box=box)
@@ -420,6 +433,50 @@ def _paragraphs(book: _Book, i: int, sheet: Sheet, lines: list[Line],
     usual = book.layout.pitch
     pitch = min(max(statistics.median(gaps), 0.75 * usual), 1.1 * usual) \
         if gaps else usual
+    parted: set[int] = set()    # lines that begin anew because of a mark
+    while True:
+        groups = _paragraph_lines(book, sheet, lines, gaps, pitch, parted)
+        looks = [_looks_like(sheet, group, small) for group in groups]
+        more = {n for group, look in zip(groups, looks)
+                if look == "quote" and not quoted and not book.in_list
+                for n in _beside_text(sheet, group, small)}
+        if not more:
+            break
+        parted |= more
+    out = []
+    for group, look in zip(groups, looks):
+        lefts = [sheet.indents(line)[0] for line in group]
+        rights = [sheet.indents(line)[1] for line in group]
+        by_hand = not book.in_list and any(line.by_hand for line in group)
+        kind = "quote" if quoted and look == "para" else look
+        no_quote = kind == "quote" and by_hand and not quoted
+        if no_quote:
+            kind = "para"
+        block = Block(kind, _joined(book, i, sheet, group), i,
+                      indented=lefts[0] > (min(lefts[1:]) if len(group) > 1
+                                           else 0) + _INDENT,
+                      short=rights[-1] > 0.03, ended=_ends(group[-1]),
+                      lines=[line.n for line in group], by_hand=by_hand,
+                      no_quote=no_quote)
+        out.append(block)
+    # A single line between two quotations, or indented like one beside it
+    for k, block in enumerate(out):
+        beside = out[max(0, k - 1):k] + out[k + 1:k + 2]
+        if block.by_hand:
+            continue
+        if block.kind == "para" and len(groups[k]) == 1 \
+                and sheet.indents(groups[k][0])[0] > 0.02 \
+                and beside and all(b.kind == "quote" for b in beside):
+            block.kind = "quote"
+        elif k and out[k - 1].kind == "quote" and len(groups[k]) == 1 \
+                and re.match(r"\s*[—–-]", block.text):
+            block.kind = "quote"        # who said it
+    return out
+
+
+def _paragraph_lines(book: _Book, sheet: Sheet, lines: list[Line],
+                     gaps: list[float], pitch: float,
+                     parted: set[int]) -> list[list[Line]]:
     groups = [[lines[0]]]
     for above, line, gap in zip(lines, lines[1:], gaps):
         left, _ = sheet.indents(line)
@@ -427,7 +484,9 @@ def _paragraphs(book: _Book, i: int, sheet: Sheet, lines: list[Line],
         first = sheet.indents(groups[-1][0])[0]
         stopped = room > (0.03 if book.justified and _ends(above) else 0.25)
         hanging = _ITEM.match(groups[-1][0].text) and left > first + 0.01
-        if gap < 1.4 * pitch and room <= 0.25 and not _ends(above) \
+        if line.n in parted:
+            groups.append([])
+        elif gap < 1.4 * pitch and room <= 0.25 and not _ends(above) \
                 and line.text[:1].islower():
             pass        # plainly the same sentence, whatever its place
         elif gap > 1.4 * pitch \
@@ -441,37 +500,36 @@ def _paragraphs(book: _Book, i: int, sheet: Sheet, lines: list[Line],
                 or line.text[:1] in "•●▪■":
             groups.append([])
         groups[-1].append(line)
-    out = []
-    for group in groups:
-        lefts = [sheet.indents(line)[0] for line in group]
-        rights = [sheet.indents(line)[1] for line in group]
-        size = [small[line.n] for line in group if small[line.n] is not None]
-        kind = "para"
-        if _ITEM.match(group[0].text) and lefts[0] > -0.01 and (
-                group[0].text[0] in "•●▪■"
-                or len(group) > 1 and min(lefts[1:]) > lefts[0] + 0.01):
-            kind = "item"
-        elif quoted or len(group) > 1 and (
-                min(lefts[1:]) > 0.02 and max(lefts[1:]) < 0.3
-                or size and statistics.median(size) < _SMALL):
-            kind = "quote"
-        block = Block(kind, _joined(book, i, sheet, group), i,
-                      indented=lefts[0] > (min(lefts[1:]) if len(group) > 1
-                                           else 0) + _INDENT,
-                      short=rights[-1] > 0.03, ended=_ends(group[-1]),
-                      lines=[line.n for line in group])
-        out.append(block)
-    # A single line between two quotations, or indented like one beside it
-    for k, block in enumerate(out):
-        beside = out[max(0, k - 1):k] + out[k + 1:k + 2]
-        if block.kind == "para" and len(groups[k]) == 1 \
-                and sheet.indents(groups[k][0])[0] > 0.02 \
-                and beside and all(b.kind == "quote" for b in beside):
-            block.kind = "quote"
-        elif k and out[k - 1].kind == "quote" and len(groups[k]) == 1 \
-                and re.match(r"\s*[—–-]", block.text):
-            block.kind = "quote"        # who said it
-    return out
+    return groups
+
+
+def _beside_text(sheet: Sheet, group: list[Line], small: dict) -> set[int]:
+    """The lines at which a quotation in the group begins or ends, because
+    those beside it were set to text by hand. What is no quotation without
+    them belongs to their paragraph."""
+    runs = [[group[0]]]
+    for above, line in zip(group, group[1:]):
+        if line.by_hand != above.by_hand:
+            runs.append([])
+        runs[-1].append(line)
+    quotes = [not run[0].by_hand and _looks_like(sheet, run, small) == "quote"
+              for run in runs]
+    return {run[0].n for k, run in enumerate(runs)
+            if k and (quotes[k] or quotes[k - 1])}
+
+
+def _looks_like(sheet: Sheet, group: list[Line], small: dict) -> str:
+    """What the print makes of a paragraph: "item", "quote" or "para"."""
+    lefts = [sheet.indents(line)[0] for line in group]
+    size = [small[line.n] for line in group if small[line.n] is not None]
+    if _ITEM.match(group[0].text) and lefts[0] > -0.01 and (
+            group[0].text[0] in "•●▪■"
+            or len(group) > 1 and min(lefts[1:]) > lefts[0] + 0.01):
+        return "item"
+    if len(group) > 1 and (min(lefts[1:]) > 0.02 and max(lefts[1:]) < 0.3
+                           or size and statistics.median(size) < _SMALL):
+        return "quote"
+    return "para"
 
 
 # ── Text ──────────────────────────────────────────────────────────────────────
@@ -530,6 +588,9 @@ def _append(book: _Book, blocks: list[Block], new: list[Block]) -> None:
             blocks.append(block)
             continue
         page = re.match("(\ue002\\d+\ue003)?(.*)", block.text, re.S)
+        if before.kind == "quote" and block.kind == "para" and block.by_hand \
+                and not before.by_hand:
+            before.kind = "para"        # a word is split between the two
         before.text = join(before.text, page[2], book.words, page[1] or "")
         before.short, before.ended = block.short, block.ended
 
@@ -552,6 +613,8 @@ def _open(blocks: list[Block], block: Block) -> Block | None:
         return None
     if _HYPHEN.search(before.text) and plain[0].islower():
         return before
+    if before.kind == "quote" and block.kind == "para" and block.by_hand:
+        return None
     if not before.ended:
         return before if plain[0].islower() or not (
             before.short or block.indented or block.kind == "item") else None
@@ -588,12 +651,12 @@ def _finish_kinds(book: _Book, sections: list[Section]) -> None:
                 if block.kind == "heading":
                     block.kind = "centre" if block.level == 2 else "para"
         texts = [b for b in section.blocks if b.kind in ("para", "quote")]
-        quoted = sum(b.kind == "quote" for b in texts)
+        quoted = sum(b.kind == "quote" or b.no_quote for b in texts)
         if not titles or quoted > 0.6 * len(texts) and len(texts) > 3:
             # All of it is set small, or stands to the right
             for block in texts:
                 block.kind = "para"
-        if titles and _LISTS.search(titles[0]):
+        if _is_list(book.outline, section):
             section.blocks = _as_list(book, section.blocks)
         elif titles:
             _join_initial(book, texts)
