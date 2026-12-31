@@ -230,6 +230,48 @@ def test_a_long_line_that_reaches_over_the_gutter_stays_in_its_column():
     assert lines[20] == "2:6-19 36"
 
 
+def _last_page(gap):
+    """The end of an index: few lines, and those on the right stand further
+    apart, so that only some are level with one on the left."""
+    left = [w for i in range(12) for w in _line(f"left entry of {i}, 1{i}",
+                                                50, 200 + 44 * i)]
+    x = max(w["bbox"][2] for w in left) + gap
+    return left + [w for i in range(6) for w in _line(
+        f"right entry {i}, 2{i}", x, 200 + 88 * i)]
+
+
+def test_short_columns_are_read_one_after_the_other():
+    lines = _lines(_last_page(gap=50))
+    assert [l.split()[0] for l in lines] == ["left"] * 12 + ["right"] * 6
+
+
+def test_a_few_spaces_below_one_another_are_no_gutter():
+    lines = _lines(_last_page(gap=20))
+    assert lines[0] == "left entry of 0, 10 right entry 0, 20"
+
+
+def test_a_word_that_begins_just_before_the_gutter_is_in_the_right_column():
+    """Where the page leans, the gutter found can lie within the first word of
+    a line or two."""
+    from pipeline.stages.ocr.text_layout import _gutters, _in_columns
+    words = _passages((50, 600))
+    gutter = _gutters(words)._replace(x=601.0)
+    header, left, right = _in_columns(
+        _line("Index of Passages Cited", 300, 40, h=50) + words, gutter)
+    assert len(header) == 1
+    assert {line[0]["text"][0] for line in left} == {"1"}
+    assert {line[0]["text"][0] for line in right} == {"2"}
+
+
+def test_a_running_header_that_ends_over_the_gutter_stays_whole():
+    from pipeline.stages.ocr.text_layout import _gutters, _in_columns
+    words = _passages((50, 600))
+    x = _gutters(words).x
+    header = [_word("408", 50, 80), _word("Index", int(x) - 5, 80, w=90)]
+    first = _in_columns(header + words, _gutters(words))[0][0]
+    assert [w["text"] for w in first] == ["408", "Index"]
+
+
 def test_a_column_with_a_gap_of_its_own_stays_whole():
     """Such as names with something beside them, next to a column of text."""
     words = []

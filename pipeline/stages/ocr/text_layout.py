@@ -22,6 +22,11 @@ _PAGES = re.compile(r"\W*\d+[a-z]{0,2}\d*(?:\s*[,;\-–—]\s*\d+[a-z]{0,2}\d*)*
 
 # A gutter needs this many rows with print on both sides of it.
 _MIN_COLUMN_ROWS = 8
+# Fewer will do, as on the last page of an index, where the gap is in every
+# row wider than this part of the height of its words: spaces that happen to
+# stand below one another in a few lines of large type are not
+_FEW_COLUMN_ROWS = 5
+_CLEAR_GAP = 1.0
 # The longer lines of a column take up at least this part of the page. Most
 # entries of an index in three columns are shorter.
 _MIN_COLUMN_WIDTH = 0.15
@@ -38,6 +43,9 @@ _SAME_WIDTH = 0.6
 _SAME_GAP = 0.5
 # The space between two words is narrower than this part of their height
 _WORD_SPACE = 0.6
+# A word of the right column begins at most this part of its height before the
+# gutter
+_LEAN = 0.5
 
 
 def _height(box) -> float:
@@ -96,7 +104,7 @@ def _gutter(words: list[dict], rows: list[list[dict]]) -> float | None:
             for side, part in zip(sides, parts):
                 if part:
                     side.append(part)
-        if len(both) < _MIN_COLUMN_ROWS \
+        if not _enough(both) \
                 or min(map(_width, sides)) < _MIN_COLUMN_WIDTH * width \
                 or _only_pages(_line_text(row, " ") for row in sides[0]) \
                 or _only_pages(after[0]["text"] for _, after in both):
@@ -104,6 +112,14 @@ def _gutter(words: list[dict], rows: list[list[dict]]) -> float | None:
         if best is None or (crossing, -len(both)) < best[0]:
             best = ((crossing, -len(both)), x)
     return best[1] if best else None
+
+
+def _enough(rows: list[tuple[list[dict], list[dict]]]) -> bool:
+    """Whether so many rows with print on both sides show two columns."""
+    return len(rows) >= _MIN_COLUMN_ROWS or (
+        len(rows) >= _FEW_COLUMN_ROWS
+        and all(_apart(left[-1], right[0], _CLEAR_GAP)
+                for left, right in rows))
 
 
 def order_lines(words: list[dict]) -> list[list[list[dict]]]:
@@ -157,19 +173,22 @@ def _gap(words: list[dict], x: float) -> float:
     return gaps[len(gaps) // 10]
 
 
-def _parted(row: list[dict], gutter: _Gutter) \
+def _parted(row: list[dict], gutter: _Gutter, top: bool = False) \
         -> tuple[list[dict], list[dict]] | None:
     """The words of a line left and right of the gutter, or None for a heading
     across both columns. A long line of the left column can reach over the
-    gutter too, but not to where the right column begins."""
+    gutter too, but not to where the right column begins. *top*: the first
+    line of the page, where a running header can end anywhere."""
     n = sum(w["bbox"][0] < gutter.x for w in row)
+    if n and not top and _begins_right(row, n - 1, gutter.x):
+        n -= 1
     if n == 0:
         return [], row
     end = row[n - 1]["bbox"][2]
     begins, right = gutter.starts
     if end > gutter.x and row[0]["bbox"][0] > (begins + gutter.x) / 2:
         return None                     # in the middle of the page
-    while n < len(row) and _one_space(row[n - 1], row[n]):
+    while n < len(row) and not _apart(row[n - 1], row[n], _WORD_SPACE):
         end = row[n]["bbox"][2]
         n += 1
     if end > right:
@@ -177,10 +196,18 @@ def _parted(row: list[dict], gutter: _Gutter) \
     return row[:n], row[n:]
 
 
-def _one_space(word: dict, following: dict) -> bool:
-    """Whether the gap between them is no wider than between words of a line."""
+def _begins_right(row: list[dict], n: int, x: float) -> bool:
+    """Whether word *n* of a line begins the right column, though a little left
+    of the gutter at *x*: where the page leans, the column does as well."""
+    box = row[n]["bbox"]
+    return x - box[0] < _LEAN * _height(box) < box[2] - x \
+        and (n == 0 or _apart(row[n - 1], row[n], _CLEAR_GAP))
+
+
+def _apart(word: dict, following: dict, part: float) -> bool:
+    """Whether the gap between them is at least *part* of their height."""
     return following["bbox"][0] - word["bbox"][2] \
-        < _WORD_SPACE * min(_height(word["bbox"]), _height(following["bbox"]))
+        >= part * min(_height(word["bbox"]), _height(following["bbox"]))
 
 
 def _only_pages(texts: Iterable[str]) -> bool:
@@ -213,7 +240,7 @@ def _in_columns(words: list[dict],
         beside.clear()
 
     for row in rows:
-        parts = _parted(row, gutter)
+        parts = _parted(row, gutter, top=row is rows[0])
         if parts is None:
             flush()
             columns.append([row])
