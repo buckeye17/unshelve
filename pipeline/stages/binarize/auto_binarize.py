@@ -18,6 +18,8 @@ unbinarised.
 A local threshold judges a spot by what is around it, so the inside of a thick
 stroke, with nothing but stroke around it, reads as paper: large letters come
 out hollow, grey ones above all. Such insides are found and filled (optional).
+Engravings, whose dark parts look the same up close, are told from letters by
+their many holes and left alone.
 """
 from __future__ import annotations
 import numpy as np
@@ -103,12 +105,16 @@ _MIN_OUTLINED = 0.25         # share of the edge that is ink; a shadow has none
 _MIN_INSIDE_PX = 6
 _MIN_SHAPE_OUTLINED = 0.8    # share of a whole letter's edge that is ink: 0.9
                              # and more for letters, 0.6 for a smudge
+_MAX_HOLES = 12              # in a piece of a shape as long as it is high: 2 in
+                             # letters, 5 in ornate blackletter, 148 in an
+                             # engraving and 34 in one of half the size
+_MIN_HOLE_PX = 30            # anything smaller is a speck
 
 
 def _hollow_insides(gray: np.ndarray, ink: np.ndarray) -> np.ndarray:
     """Boolean mask of what *ink* leaves out inside the thick strokes of large
     letters. Everything else stays out of it: the open parts of letters,
-    tinted boxes, shadows and print that shows through."""
+    tinted boxes, engravings, shadows and print that shows through."""
     h, w = gray.shape
     found = np.zeros_like(ink)
     small = cv2.resize(gray, (max(1, w // 8), max(1, h // 8)),
@@ -147,13 +153,14 @@ def _hollow_insides(gray: np.ndarray, ink: np.ndarray) -> np.ndarray:
             continue
         # Half-way to the paper is where the edge of the stroke is
         found[part] |= hole & (soft[part] < (own + white) / 2)
-    return found & _outlined(dark | ink, ink, found) if found.any() else found
+    return found & _letters(dark | ink, ink, found) if found.any() else found
 
 
-def _outlined(shapes: np.ndarray, ink: np.ndarray,
-              found: np.ndarray) -> np.ndarray:
-    """Boolean mask of those *shapes* with something *found* in them that have
-    ink almost all around, as print has and a smudge has not."""
+def _letters(shapes: np.ndarray, ink: np.ndarray,
+             found: np.ndarray) -> np.ndarray:
+    """Boolean mask of those *shapes* with something *found* in them that can
+    be letters: with ink almost all around, as print has and a smudge has not,
+    and without the many holes of an engraving."""
     keep = np.zeros_like(ink)
     _, labels, stats, _ = cv2.connectedComponentsWithStats(
         shapes.astype(np.uint8), connectivity=8)
@@ -164,9 +171,20 @@ def _outlined(shapes: np.ndarray, ink: np.ndarray,
         shape = np.pad(labels[part] == i, 1).astype(np.uint8)
         edge = (shape > cv2.erode(shape, np.ones((3, 3), np.uint8))
                 )[1:-1, 1:-1]
-        if near[part][edge].mean() >= _MIN_SHAPE_OUTLINED:
+        if near[part][edge].mean() < _MIN_SHAPE_OUTLINED:
+            continue
+        # Letters that touch have more holes together, but are longer too
+        if _holes(shape) * min(w, h) <= _MAX_HOLES * max(w, h):
             keep[part] |= labels[part] == i
     return keep
+
+
+def _holes(shape: np.ndarray) -> int:
+    """How many holes *shape* (0 and 1) has, specks aside."""
+    outlines, nested = cv2.findContours(shape, cv2.RETR_CCOMP,
+                                        cv2.CHAIN_APPROX_NONE)
+    return sum(1 for outline, (*_, outer) in zip(outlines, nested[0])
+               if outer >= 0 and cv2.contourArea(outline) >= _MIN_HOLE_PX)
 
 
 def _highlight_mask(image: np.ndarray) -> np.ndarray:

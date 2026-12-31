@@ -175,6 +175,52 @@ def test_a_smudge_is_not_filled():
     assert (filled == without).all()
 
 
+def _engraving(page, top, left, high, wide):
+    """Draws a small engraving in a frame, as on the title page of Arminian
+    Theology: figures close together before a dark ground, each dark grey with
+    a darker outline, and light gaps between them."""
+    import cv2
+    rng = np.random.default_rng(3)
+    part = page[top:top + high, left:left + wide]
+    part[:] = 95
+    for y in range(30, high - 20, 40):
+        for x in range(30 + y % 80 // 2, wide - 20, 48):
+            at = (x + int(rng.integers(-5, 6)), y + int(rng.integers(-5, 6)))
+            size = (int(rng.integers(7, 13)), int(rng.integers(7, 13)))
+            turn = int(rng.integers(0, 180))
+            cv2.ellipse(part, at, (size[0] + 4, size[1] + 4), turn, 0, 360,
+                        (55,) * 3, -1)
+            cv2.ellipse(part, at, size, turn, 0, 360, (215,) * 3, -1)
+    cv2.rectangle(part, (0, 0), (wide - 1, high - 1), (40,) * 3, 5)
+    part[:] = cv2.GaussianBlur(part, (3, 3), 0)
+
+
+def test_an_engraving_is_left_alone():
+    page = _printed(165, width=1100, height=1100)
+    _engraving(page, 300, 250, 500, 420)
+    filled, without = _with_and_without(page, midtone_limit_pct=40)
+    engraving = np.s_[290:810, 240:680]
+    assert (filled[engraving] == without[engraving]).all()
+    assert filled[105:115, 285:305].all()             # the letter is filled
+
+
+def test_touching_letters_are_filled():
+    """Many holes in a row are a word, not an engraving."""
+    import cv2
+    page = _printed(60, width=1900)
+    page[:200] = 215
+    letters = np.zeros(page.shape[:2], np.uint8)
+    for x in range(100, 1800, 100):
+        cv2.ellipse(letters, (x, 100), (40, 55), 0, 0, 360, 1, 24)
+    edge = (letters > 0) & (cv2.erode(letters, np.ones((7, 7), np.uint8)) == 0)
+    page[letters > 0] = 165
+    page[edge] = 140
+    page[:200] = cv2.GaussianBlur(page[:200], (3, 3), 0)
+    filled, hollow = _with_and_without(page)
+    inside = cv2.erode(letters, np.ones((9, 9), np.uint8)) > 0
+    assert filled[inside].mean() > 0.99 > hollow[inside].mean()
+
+
 def test_filling_letters_can_be_turned_off():
     page = _printed(165)
     filled, hollow = _with_and_without(page)
