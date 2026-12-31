@@ -18,7 +18,9 @@ import numpy as np
 # unless the strips are read better.
 POOR = 0.9
 _BETTER = 0.05          # by how much the strips have to be better
-_SURE = 0.8             # what a line needs that was not read at all before
+READABLE = 0.5          # a line with less is left out of the text
+_SURE = 0.8             # what a line needs that was not read at all before, or
+                        # not readably: a smudge can look a little like a letter
 
 _STRIPS = (2, 3, 4)     # how many strips; every line from where it is best
 _LINES = 45             # of a page, to know the height of one without any
@@ -161,7 +163,8 @@ def mended(image: np.ndarray, lines: list[Line],
     for old in (line for line in lines if line.score < POOR):
         best = max(([line for line in found if _same_print(line, old)]
                     for found in tries), key=_worth)
-        better = best and _score(best) >= old.score + _BETTER
+        needed = old.score + _BETTER if old.score >= READABLE else _SURE
+        better = best and _score(best) >= needed
         used += [old, *best]
         out += best if better else [old]
     # Print that was in no line

@@ -95,10 +95,6 @@ def _read_snippets(engine, images: list[np.ndarray]) -> list[tuple[str, float]]:
     return list(zip(read.txts, read.scores))
 
 
-# The engine leaves out lines with a lower score than this
-_READABLE = 0.5
-
-
 def _read_lines(engine, image: np.ndarray) -> list:
     """The printed lines of an image (in OpenCV's order of colours)."""
     from pipeline.stages.ocr.curved_lines import Line
@@ -113,7 +109,8 @@ def _read_lines(engine, image: np.ndarray) -> list:
 
 
 def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
-    from pipeline.stages.ocr.curved_lines import POOR, left_out, mended
+    from pipeline.stages.ocr.curved_lines import (POOR, READABLE, left_out,
+                                                  mended)
     from pipeline.stages.ocr.footnote_marks import put_back, take_marks
     from pipeline.stages.ocr.text_layout import layout_text
     from pipeline.stages.ocr.word_boxes import fit_to_print, ink_mask
@@ -138,7 +135,7 @@ def run_ocr(image: np.ndarray, params: dict) -> OcrResult:
                          lambda part: _read_lines(engine, part.copy()))
     lines, confidences = [], []
     for printed_line in printed:
-        if printed_line.score < _READABLE:
+        if printed_line.score < READABLE:
             continue
         line = []
         for text, confidence, corners in printed_line.words:

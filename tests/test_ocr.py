@@ -639,6 +639,13 @@ def test_a_line_that_strips_read_no_better_stays():
     assert _mended([other], [greek]) == ["\u1f10\u03bd \u1f00\u03c1\u03c7\u1fc7 \u1f26\u03bd"]
 
 
+@pytest.mark.parametrize("score, text", [(0.7, "3"), (0.9, "w")])
+def test_a_smudge_does_not_become_a_letter(score, text):
+    """What could not be read at all has to be read surely in the strips."""
+    smudge = _printed("3", 50, 100, score=0.4)
+    assert _mended([_printed("w", 50, 100, score=score)], [smudge]) == [text]
+
+
 def test_print_outside_of_all_lines_is_noticed():
     from pipeline.stages.ocr.curved_lines import left_out
     lines = [_printed(_LONG, 50, 100), _printed(_LONG, 50, 160)]
