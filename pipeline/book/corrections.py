@@ -18,6 +18,8 @@ from typing import NamedTuple
 # how much less alike the next best line must be
 _SAME_LINE = 0.7
 _CLEARLY = 0.1
+# How much of its height a line shares with one in another column
+_SAME_HEIGHT = 0.3
 # A line the user has settled is taken for the same in a new reading that
 # differs from it by no more than this
 _SAME_TEXT = 0.9
@@ -118,6 +120,34 @@ def find_line(raw: list[str], read: str, text: str | None,
             and likeness[0][0] - likeness[1][0] < _CLEARLY):
         return None
     return likeness[0][1]
+
+
+def beside(boxes: list[tuple], at: int) -> list[int]:
+    """The lines at the height of this one, in other columns of the page,
+    from left to right."""
+    left, top, right, bottom = boxes[at]
+    return sorted((i for i, (l, t, r, b) in enumerate(boxes)
+                   if (l >= right or r <= left)
+                   and min(b, bottom) - max(t, top)
+                   > _SAME_HEIGHT * min(b - t, bottom - top)),
+                  key=lambda i: boxes[i][0])
+
+
+def is_read_apart(text: str, lines: list[str], boxes: list[tuple]) -> bool:
+    """Whether *text* is what several of the *lines* say that are beside each
+    other. Columns are sometimes read as one line, and apart when the page is
+    processed again."""
+    plain = ["".join(line.split()) for line in lines]
+
+    def follows(rest: str, at: int) -> bool:
+        return not rest or any(
+            follows(rest[len(plain[i]):], i) for i in beside(boxes, at)
+            if boxes[i][0] >= boxes[at][2] and plain[i]
+            and rest.startswith(plain[i]))
+    whole = "".join(text.split())
+    return any(line and line != whole and whole.startswith(line)
+               and follows(whole[len(line):], i)
+               for i, line in enumerate(plain))
 
 
 # ── Placing ───────────────────────────────────────────────────────────────────

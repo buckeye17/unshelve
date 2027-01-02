@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from config import CACHE_DIR_NAME, PROJECT_FILE_NAME
-from pipeline.book.corrections import PageText, find_line, page_text
+from pipeline.book.corrections import (PageText, find_line, is_read_apart,
+                                       page_text)
 from pipeline.book.notation import same_reading, together
 from store import lock
 from store.book import (BookError, _accept_reasons, _leave_out, change,
@@ -433,10 +434,12 @@ def check_texts(input_dir, filenames: list[str]) -> list[dict]:
     raised = []
     with change(input_dir, "checking the corrections") as project:
         for name in wanted:
-            doubtful, answered = _doubts(project, name)
+            doubtful, answered, apart = _doubts(project, name)
             for issue in answered:
                 _settle(issue, "Read correctly since")
             page = find_page(project, name)
+            page["corrections"] = [c for c in page["corrections"]
+                                   if not any(c is a for a in apart)]
             for correction, line in doubtful:
                 page["corrections"] = [c for c in page["corrections"]
                                        if c is not correction]
@@ -445,17 +448,24 @@ def check_texts(input_dir, filenames: list[str]) -> list[dict]:
 
 
 def _doubts(project: dict, filename: str):
-    """(doubtful corrections with their lines, open issues now answered)"""
+    """(doubtful corrections with their lines, open issues now answered,
+    corrections that are not needed any more, as their line is now read as
+    several, one for each column)"""
     page = text_of(project, filename)
     if page is None:
-        return [], []
+        return [], [], []
+
+    def apart(text: str) -> bool:
+        return is_read_apart(text, page.lines, page.boxes)
     answered = [
         issue for issue in unsettled(project)
         if issue["page"] == filename and issue["kind"] == "text"
-        and issue["text"] is not None
-        and (at := line_of(issue, page)) is not None
-        and page.lines[at] == issue["text"] != issue["read"]]
-    return page.doubtful, answered
+        and issue["text"] is not None and (
+            (at := line_of(issue, page)) is not None
+            and page.lines[at] == issue["text"] != issue["read"]
+            or issue["follow_up"] is None and apart(issue["text"]))]
+    return ([(c, line) for c, line in page.doubtful if not apart(c["text"])],
+            answered, [c for c, _ in page.doubtful if apart(c["text"])])
 
 
 def _ask_again(project: dict, filename: str, correction: dict,

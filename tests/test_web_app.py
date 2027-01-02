@@ -710,6 +710,21 @@ def test_pictures_have_addresses_of_their_own(book, number):  # noqa: F811
                                "finished") != before
 
 
+def test_what_to_type_for_a_line_in_columns(book, number):  # noqa: F811
+    from tests.test_issues import _columns
+    _columns(book, "s0.png", [["29:45f 37", "4:20, 26 38"]])
+    commands.raise_issue(str(book), "1", "text", saw="?", recommends="?",
+                         line=2)
+    address = f"/book/{number}/questions"
+    shown = _screen(address)
+    assert "Type the highlighted text yourself" in shown
+    assert "in another column, is a line of its own" in shown
+    _columns(book, "s0.png", [["29:45f 37"], ["4:20, 26 38"]])
+    shown = _screen(address)
+    assert "Type the highlighted text yourself" in shown
+    assert "in another column" not in shown
+
+
 def test_the_line_in_question_is_highlighted(monkeypatch):
     """Along a line that slants, and not by a large first letter."""
     from agent import pictures

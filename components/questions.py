@@ -15,7 +15,7 @@ from components.ui import (count, dollars, heading, in_words, key, keys,
                            link, marked, name_to_copy, quiet, scale, sheet, soft, table,
                            typed)
 from config import CLOSE_UPS_SUBDIR
-from pipeline.book.corrections import word_changes
+from pipeline.book.corrections import beside, word_changes
 from store.book import find_page, read_book
 from store.issues import (AGENT, AS_READ, DROP, FINE, FIXED, LEAVE_OUT, OWN, RECOMMENDED, WITH_AGENT, line_of, text_of)
 from store.questions import (BLANK, GAP, GONE, LINE, LOOK, PAGE, SAME, STRAY,
@@ -153,11 +153,13 @@ def _own(label: str, value: str, **more):
         autosize=True, minRows=1, maxRows=6, **more)
 
 
-def _own_text(value: str, main: bool = False):
+def _own_text(value: str, main: bool = False, shown: bool = False):
     """What the line says in the user's words, with its button. While the user
-    types, Enter presses that one and not the suggested one."""
+    types, Enter presses that one and not the suggested one. *shown*: there is
+    a picture, where the line is highlighted."""
     return html.Div([
-        _own("Type it yourself", value, **{
+        _own("Type the highlighted text yourself" if shown
+             else "Type it yourself", value, **{
             "data-enter": ".own-answer", "data-key": "Enter" if main else "T"}),
         key("", "Use my text", {"type": "answer", "choice": OWN}, main=main,
             className="own-answer")], className="own")
@@ -195,6 +197,10 @@ def _line(project, number, question, issue, page, place) -> list:
     print_ = [] if text is None else [html.Img(
         src=page_images.line_address(number, issue, project, page),
         className="print", alt=f"The printed line. It was read as: {reads}")]
+    if print_ and beside(text.boxes, at):
+        print_.append(soft(
+            "This is only about the highlighted text. What is beside it, in "
+            "another column, is a line of its own."))
     photo = close_ups.photo_of(project["input_dir"], issue)
     if photo:
         print_.append(html.Figure([html.Img(
@@ -206,7 +212,7 @@ def _line(project, number, question, issue, page, place) -> list:
     if guess is None:
         return [
             heading(f"What does this line on page {place} say?"), *print_,
-            html.Div([_row("Read as", reads), _own_text(reads, main=True)],
+            html.Div([_row("Read as", reads), _own_text(reads, True, bool(print_))],
                      className="readings"), *why,
             keys(_answer(AS_READ, "K", "Keep as read")),
             _whole(number, place), *_come_back(project, number, question)]
@@ -221,7 +227,7 @@ def _line(project, number, question, issue, page, place) -> list:
         heading(asks), *print_,
         html.Div([_row("Read as", marked(before)),
                   _row("Suggestion", marked(after) or "(no text)"),
-                  _own_text(guess or reads)], className="readings"), *why,
+                  _own_text(guess or reads, shown=bool(print_))], className="readings"), *why,
         keys(_answer(RECOMMENDED, "Enter", use, main=True),
              _answer(AS_READ, "K", "Keep as read")),
         _whole(number, place), *_come_back(project, number, question)]

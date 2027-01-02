@@ -50,6 +50,8 @@ LINE: the complete marked line, letter by letter as it is printed
 SURE: yes, fairly or no
 WHY: one to three plain sentences for the owner, who may not know the language
 
+- Only what is marked in yellow. In an index or a table, what is beside it in \
+another column is a line of its own.
 - The print decides, never what the author should have written. Keep misprints, \
 old spelling, and a word that is split at the end of the line.
 - Greek with every accent, breathing and iota subscript as printed. Hebrew in \

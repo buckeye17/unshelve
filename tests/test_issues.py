@@ -411,3 +411,68 @@ def test_a_settled_gap_says_what_was_decided(book):
     commands.raise_issue(str(book), "2", "missing scan", saw="a", recommends="b")
     issues.answer(book, 1, issues.FINE)
     assert _issue(book)["answer"] == "Going on without it"
+
+
+# ── Columns ───────────────────────────────────────────────────────────────────
+
+def _columns(folder, name, rows, together=False):
+    """A page of an index: *rows* of entries beside each other, each a line of
+    its own, or read as one line from column to column."""
+    words, line = [], 0
+    for n, row in enumerate(rows):
+        for k, entry in enumerate(row):
+            x = 50 + 400 * k
+            for word in entry.split():
+                words.append({"text": word, "line": line, "bbox": (
+                    x, 100 + 44 * n + 5 * k, x + 10 * len(word),
+                    124 + 44 * n + 5 * k)})
+                x += 10 * len(word) + 10
+            line += not together
+        line += together
+    ImageCache(folder / ".unshelve").save_ocr(name, {
+        "tool": "ppocr_tool", "params": PARAMS, "blocks": [], "words": words,
+        "full_text": ""})
+
+
+def test_columns_that_are_read_apart_are_not_asked_about(book):
+    """A correction of a line that ran from column to column says what several
+    lines say by now. To use it would put them into the text twice."""
+    wrong = [["29:45F 37", "4:20, 26 38", "3:9 166"], ["31:16 37", "5:10 38"]]
+    right = [["29:45f 37", "4:20,26 38", "3:9 166"], ["31:16 37", "5:10 38"]]
+    _columns(book, "s0.png", wrong, together=True)
+    issues.correct_line(book, "s0.png", 0, "29:45f 37 4:20, 26 38 3:9 166")
+    number = _raise(book, read="31:16 37 5:10 38", line=1,
+                    text="31:16 37 5:10 38.")
+    _columns(book, "s0.png", right)
+    assert issues.check_texts(book, ["s0.png"]) == []
+    project = books.read_book(book)
+    assert not project["pages"][0]["corrections"]
+    # One that says something else is still asked about
+    assert [i["id"] for i in issues.unsettled(project)] == [number]
+
+
+def test_an_open_question_about_such_a_line_is_settled(book):
+    _columns(book, "s0.png", [["29:45f 37", "4:20, 26 38"]])
+    fields = {"read": "4:20, 26 38", "line": 1, "text": "29:45f 37 4:20,26 38"}
+    number, flagged = _raise(book, **fields), _raise(book, **fields)
+    with books.change(book) as project:
+        issues.find_issue(project, flagged)["follow_up"] = ""
+    issues.check_texts(book, ["s0.png"])
+    assert [i["id"] for i in issues.unsettled(books.read_book(book))] \
+        == [flagged]
+
+
+def _raise(folder, **fields) -> int:
+    return issues.raise_issue(folder, "s0.png", "text", "Look", **fields)["id"]
+
+
+def test_lines_are_beside_each_other_in_columns():
+    from pipeline.book.corrections import beside, is_read_apart
+    boxes = [(500, 105, 600, 129), (50, 100, 150, 124), (50, 144, 150, 168),
+             (900, 98, 990, 122)]
+    assert beside(boxes, 0) == [1, 3] and beside(boxes, 2) == []
+    lines = ["b 2", "a 1", "c 3", "d 4"]
+    for text, apart in (("a 1 b 2", True), ("a1 b2 d4", True), ("a 1 d 4", True),
+                        ("a 1", False), ("b 2 a 1", False), ("a 1 c 3", False),
+                        ("a 1 b 2 x", False), ("", False)):
+        assert is_read_apart(text, lines, boxes) == apart, text

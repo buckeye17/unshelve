@@ -211,6 +211,10 @@ agent's list, or were opened by hand.
 - the same change in several lines,
 - pages the agent did not finish.
 
+A question about a line is only about what is highlighted. In an index or a table each column has lines of its
+own, and the question says so. Where columns were once read as one line and are now read apart, a correction
+of the whole line is not needed any more, and nobody is asked about it (`is_read_apart`).
+
 "Flag for follow-up" puts a question aside, with a note if the user writes one, and the next one
 follows. The flag is kept in the book (`follow_up` of an issue, or of a page in Review), and the question
 stays open: the book is not exported before it is answered. When all others are answered, the flagged ones
