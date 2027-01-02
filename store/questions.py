@@ -28,6 +28,8 @@ class Question(NamedTuple):
     key: str            # stays the same for as long as it is open
     kind: str
     issues: list[dict]  # for BLANK and LOOK {"page": file name, "reasons"}
+    # What the user noted down when they flagged it; None: it is not flagged
+    follow_up: str | None = None
 
     @property
     def together(self) -> bool:
@@ -47,7 +49,8 @@ def open_questions(project: dict, apart=(), review: bool = False,
     """The questions of a book in the order they are asked. The issues whose
     numbers are in *apart*, and the pages whose names are, are asked one by
     one. With *review* also the pages in Review, which is for books that no
-    agent looks after."""
+    agent looks after. Those flagged for follow-up are questions of their own,
+    together only where they were flagged with the same note."""
     apart = set(apart)
     groups: dict[tuple, list[dict]] = {}
     for issue in issues.unsettled(project):
@@ -57,19 +60,19 @@ def open_questions(project: dict, apart=(), review: bool = False,
                 kind, same = PAGE if issue["kind"] == "page" else LINE, None
             if kind not in TOGETHER:
                 same = issue["id"]
-            groups.setdefault((kind, same), []).append(issue)
+            groups.setdefault((kind, same, issue["follow_up"]), []).append(issue)
     # A change that only one line needs is a question about that line
-    for (kind, same), found in list(groups.items()):
+    for (kind, same, note), found in list(groups.items()):
         if kind == SAME and len(found) == 1:
-            del groups[kind, same]
-            groups[LINE, found[0]["id"]] = found
+            del groups[kind, same, note]
+            groups[LINE, found[0]["id"], note] = found
     if review:
         for page in _in_review(project):
             kind = BLANK if _POSSIBLE_BLANK in page["reasons"] else LOOK
             same = page["page"] if page["page"] in apart else None
-            groups.setdefault((kind, same), []).append(page)
-    return sorted((Question(_key(kind, found), kind, found)
-                   for (kind, _), found in groups.items()),
+            groups.setdefault((kind, same, page["follow_up"]), []).append(page)
+    return sorted((Question(_key(kind, found), kind, found, note)
+                   for (kind, _, note), found in groups.items()),
                   key=lambda q: _ORDER.index(q.kind))
 
 
@@ -108,7 +111,8 @@ def _in_review(project: dict) -> list[dict]:
     # Those with an issue are asked about already
     asked = {issue["page"] for issue in issues.unsettled(project)
              if issue["kind"] != "text"}
-    return [{"page": page["filename"], "reasons": reasons}
+    return [{"page": page["filename"], "reasons": reasons,
+             "follow_up": page.get("follow_up")}
             for page in project["pages"] if page["filename"] not in asked
             and not page.get("is_blank")
             and (reasons := open_reasons(page, facts))]
@@ -123,6 +127,21 @@ def unfinished_work(issue: dict) -> str:
     """What the agent did not get done, as in "proofreading"."""
     found = _NOT_DONE.match(issue["saw"])
     return found[1] if found else "this page"
+
+
+# ── Coming back to it ─────────────────────────────────────────────────────────
+
+def flag(folder, names: list, note: str | None) -> None:
+    """Flag for follow-up the issues with these numbers, and the pages in
+    Review with these names, or with None take the flag away. They stay open:
+    the book still waits for an answer."""
+    from store import book
+    note = note if note is None else " ".join(note.split())
+    with book.change(folder) as project:
+        for name in names:
+            found = issues.find_issue(project, name) \
+                if isinstance(name, int) else book.find_page(project, name)
+            found["follow_up"] = note
 
 
 # ── Answering ─────────────────────────────────────────────────────────────────

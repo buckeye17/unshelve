@@ -21,6 +21,9 @@ _SOURCE_FILE = "source.unshelve.json"
 
 _FIXED_DRIVE = 3
 
+# Seconds: some drives keep the time of a file only roughly
+CLOCKS_DIFFER = 2
+
 
 def copies_folder() -> Path:
     return Path(os.environ.get("UNSHELVE_BOOKS")
@@ -86,17 +89,27 @@ def _copy_of(origin: Path) -> Path:
 
 
 def _made_of(folder: Path) -> str | None:
+    source = source_of(folder)
+    return source and os.path.normcase(source)
+
+
+def source_of(folder) -> str | None:
+    """The folder that this one is a copy of, if it is one."""
     try:
-        return os.path.normcase(json.loads(
-            (folder / _SOURCE_FILE).read_text("utf-8"))["source"])
+        return json.loads(
+            (Path(folder) / _SOURCE_FILE).read_text("utf-8"))["source"]
     except (OSError, ValueError, KeyError):
         return None
 
 
 def _copy(file: Path, target: Path) -> None:
-    """Unless it is there. Whole or not at all."""
-    if target.exists() and target.stat().st_size == file.stat().st_size:
-        return
+    """Unless it is there, or a newer one is, such as a page that the user has
+    scanned again. Whole or not at all."""
+    if target.exists():
+        there, here = target.stat(), file.stat()
+        if there.st_size == here.st_size \
+                or there.st_mtime > here.st_mtime + CLOCKS_DIFFER:
+            return
     target.parent.mkdir(parents=True, exist_ok=True)
     replace_file(target, lambda temp: shutil.copy2(file, temp))
 

@@ -110,6 +110,7 @@ def _add(project: dict, filename: str, kind: str, saw: str,
              "page": filename, "kind": kind, "saw": saw,
              "recommends": recommends, "by": lock.holder_name, "at": _now(),
              "state": OPEN, "answer": "", "note": "", "settled_at": None,
+             "follow_up": None,
              "read": None, "line": None, "text": None,
              "scans": len(project["pages"]), **details}
     issues.append(issue)
@@ -311,6 +312,7 @@ def hand_back(input_dir, number: int, why: str) -> None:
     with change(input_dir) as project:
         issue = find_issue(project, number)
         _reopen(issue)
+        issue["follow_up"] = None       # the user has not seen it like this
         issue["saw"] += f" (You left this to the agent, but {why}.)"
 
 
@@ -439,7 +441,7 @@ def _ask_again(project: dict, filename: str, correction: dict,
                     if i["id"] == correction["issue"]), None)
     if earlier:
         earlier.update(state=OPEN, answer="", settled_at=None, by=UNSHELVE,
-                       at=_now(), **fields)
+                       at=_now(), follow_up=None, **fields)
         return earlier
     return _add(project, filename, "text", fields.pop("saw"),
                 **{**fields, "by": UNSHELVE})

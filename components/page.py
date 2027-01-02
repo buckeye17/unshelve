@@ -9,7 +9,7 @@ import page_images
 from agent import book_queue as queue
 from agent import shelf
 from components.ui import (heading, key, keys, link, marked, quiet, scale,
-                           sheet, soft, title)
+                           see_follow_ups, sheet, soft, title)
 from pipeline.book.corrections import word_changes
 from pipeline.book.review import book_facts, open_reasons
 from store import changes
@@ -118,13 +118,20 @@ def _about(number, project, page, position, here, asked) -> list:
                if questions == 1 else
                html.Mark(f"There are {questions} questions about this page."))
         if questions else None,
+        *(soft(f"Flagged for follow-up{': ' * bool(note)}{note}")
+          for note in dict.fromkeys(i["follow_up"] for i in asked
+                                    if i["page"] == name) if note is not None),
         *_state(project, page),
         *_done_here(project, page),
         title("Repair it yourself"),
         html.Div(repairs(project, page), id="page-tools"),
         *_note(project, page),
         keys(key("Q", "Back to the questions",
-                 href=f"/book/{number}/questions")) if asked else None,
+                 href=f"/book/{number}/questions")
+             if any(i["follow_up"] is None for i in asked) else None,
+             see_follow_ups(number, "U")
+             if any(i["follow_up"] is not None for i in asked) else None)
+        if asked else None,
     ]
 
 

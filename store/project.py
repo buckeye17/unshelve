@@ -148,6 +148,8 @@ class Page(BaseModel):
     cropped_as: Optional[Shape] = None
     # Not part of the book: the second copy of a page, for example
     left_out: bool = False
+    # As for an Issue, where the page is asked about for being in Review
+    follow_up: Optional[str] = None
     corrections: list[Correction] = Field(default_factory=list)
     # For the EPUB: what was set by hand about its lines and pictures (None:
     # the pictures that are found)
@@ -174,6 +176,9 @@ class Issue(BaseModel):
     answer: str = ""                    # what was decided, as a sentence
     note: str = ""                      # what the user wrote about it
     settled_at: Optional[str] = None
+    # The user wants to come back to it, with what they noted down (may be
+    # empty). None: not flagged
+    follow_up: Optional[str] = None
     # Kind "text": the printed line as the engine read it, which one it was,
     # and what it should say, if the finder can tell
     read: Optional[str] = None

@@ -12,8 +12,8 @@ from agent import book_queue as queue
 from agent import preferences, shelf
 from components.books import KINDS
 from components.ui import (answer, count, dollars, excerpt, heading, key,
-                           keys, link, marked, quiet, scale, sheet, soft, table,
-                           title, typed)
+                           keys, link, marked, quiet, scale, see_follow_ups, sheet,
+                           soft, table, title, typed)
 from config import PROJECT_FILE_NAME
 from pipeline import recipe
 from pipeline.book.corrections import word_changes
@@ -45,6 +45,12 @@ def make(number: int):
         html.Div([_changes(project, book, found),
                   _recipe(number, project, book)], className="two"),
     ], className="screen")
+
+
+def is_processed(number: int) -> bool:
+    """Whether this app processes the book just now."""
+    run = _run(shelf.folder(number))
+    return bool(run and run["running"])
 
 
 def state(number: int) -> list:
@@ -116,9 +122,12 @@ def _what_to_do(number: int, project: dict, book: dict | None, known):
     at = book and book["state"]
     if at == queue.WORKING or at == queue.WAITING:
         return keys(show)
-    ask = answer(number, known.questions) if known.questions else None
+    ask = answer(number, known.questions, known.follow_up) \
+        if known.questions else None
+    flagged = see_follow_ups(number, "U") \
+        if 0 < known.follow_up < known.questions else None
     if at in (queue.ASKS, queue.PAUSED):
-        return keys(ask, show)
+        return keys(ask, flagged, show)
     if unprocessed_pages(project):
         return keys(_do("Enter", "Process without the agent", "process",
                         main=True),
@@ -136,7 +145,7 @@ def _what_to_do(number: int, project: dict, book: dict | None, known):
                  main=k == 0 and not old and not ask)
              for k, kind in enumerate(files)]
     # The files of now come first, unless they are out of date
-    return keys(ask, make_ if old or not files else None, *open_, show,
+    return keys(ask, flagged, make_ if old or not files else None, *open_, show,
                 make_ if files and not old else None)
 
 

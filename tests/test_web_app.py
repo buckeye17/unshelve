@@ -3,6 +3,9 @@ the book on disk. No browser and no model takes part."""
 from __future__ import annotations
 
 import json
+import os
+import time
+from urllib.parse import quote
 
 import numpy as np
 import pytest
@@ -21,9 +24,12 @@ from callbacks import page as page_does
 from callbacks import questions as questions_do
 from callbacks import settings as settings_do
 from components import book as book_screen
+from components import books as books_screen
 from components import questions as question_screen
+from pipeline import edits
 from store import book as books
 from store import changes, issues, journal, lock, questions
+from store.cache import ImageCache
 from tests.test_corrections import LINES
 from tests.test_issues import _again, book  # noqa: F401
 from tests.test_own_agent import OPUS, _measure
@@ -99,9 +105,12 @@ def test_no_key_of_a_screen_is_there_twice(book, number, press):  # noqa: F811
         shown = shell.cb_screen(f"/book/{number}/questions", None, asked, "")[0]
         caps = _caps(shown)
         assert "Enter" in caps and len(caps) == len(set(caps)), caps
-        if question_screen.NOW in [i["choice"] for i in _ids(shown, "answer")]:
+        if "been through all the questions" in str(shown):
             break
-        asked, *_ = _answer(press, number, question_screen.LATER, asked)
+        asked, *_ = _answer(press, number, question_screen.FLAG, asked)
+    for question in _open(book):    # and again when coming back to it
+        caps = _caps(shell.cb_screen(_at(number, question), None, asked, "")[0])
+        assert "Enter" in caps and len(caps) == len(set(caps)), caps
     for issue in issues.unsettled(books.read_book(book)):
         issues.close(book, issue["id"], "seen to")
     _, sure, _ = press(book_does.cb_do, {"type": "book-do", "what": "ask-again"},
@@ -213,11 +222,19 @@ def _ask_about_lines(book, pages="1") -> None:  # noqa: F811
                               why="Not clear", ask=True)
 
 
-def _answer(press, number, choice, asked=None, text="", ticks=None):
+def _at(number, question=None) -> str:
+    """The address of a question that is flagged for follow-up."""
+    return f"/book/{number}/follow-up" + (
+        f"/{quote(question.key, '')}" if question else "")
+
+
+def _answer(press, number, choice, asked=None, text="", ticks=None, note=None,
+            at=None):
     ids = [{"type": "tick", "of": str(of)} for of in ticks or {}]
     return press(questions_do.cb_answer, {"type": "answer", "choice": choice},
-                 [text], list((ticks or {}).values()), ids,
-                 f"/book/{number}/questions", asked)
+                 [text], [] if note is None else [note],
+                 list((ticks or {}).values()), ids,
+                 at or f"/book/{number}/questions", asked)
 
 
 def test_one_question_after_the_other(book, number, press):  # noqa: F811
@@ -226,10 +243,11 @@ def test_one_question_after_the_other(book, number, press):  # noqa: F811
     _ask_about_lines(book)
     address = f"/book/{number}/questions"
     assert "A finger" in _screen(address)
-    asked, _, problem = _answer(press, number, question_screen.LATER)
-    assert problem is no_update
+    asked, _, problem = _answer(press, number, question_screen.FLAG,
+                                text="Scan it  again ")
+    assert problem == []
     shown = _screen(address, asked)
-    assert "/line/" in shown and "Page 3, later" in shown
+    assert "/line/" in shown and "1 flagged for follow-up" in shown
     asked, *_ = _answer(press, number, issues.OWN, asked, "My own line")
     assert books.read_book(book)["pages"][0]["corrections"][0]["text"] \
         == "My own line"
@@ -316,6 +334,133 @@ def test_a_missing_scan_is_added_and_processed(book, number, press,  # noqa: F81
     project = books.read_book(book)
     assert project["pages"][2]["filename"] == "s3.png" and started == [True]
     assert project["issues"][0]["state"] == issues.SETTLED
+
+
+def test_flagged_questions_are_kept_for_the_end(book, number, press):  # noqa: F811
+    commands.raise_issue(str(book), "3", "page", saw="A finger", recommends="?")
+    _ask_about_lines(book)
+    asked, *_ = _answer(press, number, question_screen.FLAG, text="Scan it again")
+    # Kept in the book, not in the browser: another session knows it too
+    assert books.read_book(book)["issues"][0]["follow_up"] == "Scan it again"
+    assert "flagged it for follow-up: Scan it again" in commands.issues(str(book))
+    facts = shelf.facts(book)
+    assert (facts.questions, facts.follow_up, facts.answers) == (2, 1, 1)
+    first, second = f"/book/{number}", f"/book/{number}/questions"
+    assert "Answer the question'" in _screen(first) \
+        and "See the follow-ups" in _screen(first)
+    assert "A finger" not in _screen(second)
+    asked, *_ = _answer(press, number, question_screen.FLAG, asked, note="")
+    shown = _screen(second, asked)
+    assert "been through all the questions" in shown \
+        and "2 questions flagged for follow-up." in shown \
+        and "Scan it again" in shown
+    assert "Answer the question" not in _screen(first)
+    assert "flagged for follow-up: " not in _screen(f"/book/{number}/page/1")
+    assert "Flagged for follow-up: Scan it again" \
+        in _screen(f"/book/{number}/page/3")
+    assert issues.held_back(books.read_book(book))      # no export before
+    # The flag is taken away again, and the question is asked as before
+    asked, *_ = _answer(press, number, question_screen.BACK, asked)
+    assert "/line/" in _screen(second, asked)
+    # Coming back to it
+    page, = [q for q in _open(book) if q.follow_up is not None]
+    shown = _screen(_at(number, page), asked)
+    assert ": Scan it again" in shown and "Process the new scan" in shown
+    asked, *_ = _answer(press, number, issues.FINE, asked, at=_at(number, page))
+    assert [i["state"] for i in books.read_book(book)["issues"]] \
+        == ["settled", "open"]
+    assert "Nothing is flagged" in _screen(_at(number, page), asked)
+    asked, *_ = _answer(press, number, question_screen.BACK, asked,
+                        at=_at(number, page))
+    assert ": Scan it again" in _screen(_at(number, page), asked)
+
+
+def test_the_first_screen_tells_what_is_flagged(book, number, press):  # noqa: F811
+    commands.raise_issue(str(book), "3", "page", saw="A finger", recommends="?")
+    _ask_about_lines(book)
+    queue.add([book], {**preferences.books(), "export": ["text"],
+                       "limit": 5.0})
+    queue.update(queue.load()["books"][0]["id"], state=queue.ASKS,
+                 folder=str(book))
+
+    def shown():
+        return str(books_screen.make_need(queue.load()))
+    assert "2 questions for you." in shown() and "flagged" not in shown()
+    asked, *_ = _answer(press, number, question_screen.FLAG)
+    assert "1 question for you." in shown() \
+        and "1 flagged for follow-up" in shown() \
+        and "Answer the question'" in shown()
+    _answer(press, number, question_screen.FLAG, asked)
+    assert "2 questions flagged for follow-up." in shown() \
+        and "See the follow-ups" in shown() and "for you" not in shown()
+    # It waits for the answers
+    assert not queue.is_ready(queue.load()["books"][0])
+
+
+def test_some_of_a_group_are_flagged(book, number, press):  # noqa: F811
+    _ask_about_lines(book, "1234")
+    ids = [i["id"] for i in _open(book)[0].issues]
+    *_, problem = _answer(press, number, question_screen.FLAG, note="?",
+                          ticks=dict.fromkeys(ids, False))
+    assert "Nothing is ticked" in str(problem)
+    asked, *_ = _answer(press, number, question_screen.FLAG, note="Look it up",
+                        ticks={of: of in ids[:2] for of in ids})
+    new, flagged = question_screen.questions_of(
+        books.read_book(book), number, asked)
+    assert [i["id"] for i in flagged.issues] == ids[:2]
+    assert [i["id"] for i in new.issues] == ids[2:] and not new.follow_up
+    _answer(press, number, issues.RECOMMENDED, asked, at=_at(number, flagged),
+            ticks=dict.fromkeys(ids[:2], True))
+    assert [q.issues for q in _open(book)] == [new.issues]
+
+
+def test_a_page_in_review_is_flagged(book, number, press):  # noqa: F811
+    with books.change(book) as project:
+        project["pages"][1]["detected_blank"] = True
+        project["pages"][1]["blank_confidence"] = 0.9
+    asked, *_ = _answer(press, number, question_screen.FLAG, note="Faint")
+    assert books.read_book(book)["pages"][1]["follow_up"] == "Faint"
+    assert "Faint" in _screen(_at(number), asked)
+    _answer(press, number, question_screen.BACK, asked)
+    assert books.read_book(book)["pages"][1]["follow_up"] is None
+
+
+def test_a_page_that_was_scanned_again(book, number, press, tmp_path,  # noqa: F811
+                                       monkeypatch):
+    started, again = [], []
+    monkeypatch.setattr(runtime, "submit_pipeline",
+                        lambda folder, only_new: started.append(only_new))
+    monkeypatch.setattr(edits, "reset_page",
+                        lambda folder, name: again.append(name))
+    commands.raise_issue(str(book), "2", "page", saw="Blurred", recommends="?")
+    cache = ImageCache(book / ".unshelve")
+    scan = book / "s2.png"
+    cache.save_blank("s2.png", {"mtime": scan.stat().st_mtime})
+    asked, *_ = _answer(press, number, question_screen.FLAG, text="Again")
+    at = _at(number, _open(book)[0])
+
+    def process():
+        return str(_answer(press, number, question_screen.NEW_SCAN, asked,
+                           at=at)[2])
+    assert "There is no new scan" in process() and not again
+    later = time.time() + 60
+    os.utime(scan, (later, later))
+    process()
+    assert again == ["s2.png"] and started == [True]
+    # It may still not be right: the user decides
+    assert ": Again" in _screen(at, asked)
+    # In a copy of the book, the new scan may have been put beside the old ones
+    cache.save_blank("s2.png", {"mtime": later})
+    library = tmp_path / "library"
+    library.mkdir()
+    (library / "s2.png").write_bytes(b"new")
+    (book / "source.unshelve.json").write_text(
+        json.dumps({"source": str(library)}))
+    os.utime(library / "s2.png", (later - 99, later - 99))
+    assert "There is no new scan" in process()
+    os.utime(library / "s2.png", (later + 60, later + 60))
+    process()
+    assert len(again) == 2 and scan.read_bytes() == b"new"
 
 
 # ── What the agent did ────────────────────────────────────────────────────────

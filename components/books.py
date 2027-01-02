@@ -56,12 +56,16 @@ def _needs(book: dict, cap: str):
                       keys(_do("remove", "Take off the list", book["id"]))],
                      "Needs you", wide=True)
     if book["state"] == ASKS:
+        new = known.questions - known.follow_up
         together = f" Alike ones are together, so {known.answers} " \
                    f"answer{'s settle' if known.answers != 1 else ' settles'}" \
-                   f" them." if known.answers < known.questions else ""
-        says = [html.Mark(f"{count(known.questions, 'question')} for you."),
-                together]
-        press = [answer(number, known.questions, cap)]
+                   f" them." if known.answers < new else ""
+        says = [html.Mark(f"{count(new, 'question')} for you."), together,
+                *([" ", link(f"{known.follow_up} flagged for follow-up",
+                             f"/book/{number}/follow-up"), "."]
+                  if known.follow_up else [])] if new else html.Mark(
+            f"{count(known.follow_up, 'question')} flagged for follow-up.")
+        press = [answer(number, known.questions, known.follow_up, cap)]
     else:
         more = f", for {dollars(book['limit'])} more" \
             if book["over_limit"] and book["limit"] else ""

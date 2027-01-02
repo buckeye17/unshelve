@@ -1,6 +1,9 @@
 """The screen where the user is asked, one question at a time."""
 from __future__ import annotations
 
+from textwrap import shorten
+from urllib.parse import quote
+
 from dash import html
 import dash_mantine_components as dmc
 
@@ -14,38 +17,60 @@ from store.issues import (AGENT, AS_READ, DROP, FINE, FIXED, LEAVE_OUT, OWN, REC
 from store.questions import (BLANK, GAP, GONE, LINE, LOOK, PAGE, SAME, STRAY,
                              TWICE, UNFINISHED, Question, open_questions)
 
-# Keys that settle nothing: put it off, one by one, those put off, take back
-LATER, EACH, NOW, BACK = "later", "each", "now", "back"
+# Keys that settle nothing: come back to it, one by one, its new scan, take back
+FLAG, EACH, NEW_SCAN, BACK = "flag", "each", "new scan", "back"
 
-START = {"book": None, "later": [], "apart": [], "done": [], "last": None}
+START = {"book": None, "apart": [], "done": [], "last": None}
 
 
 def progress(asked: dict | None, number: int) -> dict:
-    """How far the user is with the questions of this book: those put off for
-    *later*, the issues to be looked at one by one (*apart*), what is *done*,
-    and what the *last* answer settled."""
+    """How far the user is with the questions of this book: the issues to be
+    looked at one by one (*apart*), what is *done*, and what the *last* answer
+    settled or flagged for follow-up."""
     return asked if asked and asked["book"] == number \
         else {**START, "book": number}
 
 
 def questions_of(project: dict, number: int, asked: dict) -> list[Question]:
-    """All that are open, those put off at the end."""
+    """All that are open, those flagged for follow-up at the end."""
     listed = shelf.on_the_list(project["input_dir"])
     # An agent goes through the pages in Review itself
     found = open_questions(project, asked["apart"], review=listed is None)
-    return sorted(found, key=lambda q: q.key in asked["later"])
+    return sorted(found, key=lambda q: q.follow_up is not None)
 
 
 def make(number: int, asked: dict | None):
     folder = shelf.folder(number)
     project, asked = read_book(folder), progress(asked, number)
     found = questions_of(project, number, asked)
-    if not found or found[0].key in asked["later"]:
-        return _none_left(project, number, asked, len(found))
-    now, *rest = found
+    new = [q for q in found if q.follow_up is None]
+    if not new:
+        return _follow_ups(project, number, asked, found, 0) if found \
+            else _none_left(project, number, asked)
+    return _ask(project, number, asked, new[0], new[1:], found[len(new):])
+
+
+def make_follow_up(number: int, asked: dict | None, wanted: str):
+    """The questions that the user has flagged for follow-up, or the one with
+    the key *wanted*."""
+    folder = shelf.folder(number)
+    project, asked = read_book(folder), progress(asked, number)
+    found = questions_of(project, number, asked)
+    flagged = [q for q in found if q.follow_up is not None]
+    now = next((q for q in flagged if q.key == wanted), None)
+    if now:
+        return _ask(project, number, asked, now,
+                    [q for q in flagged if q is not now], [])
+    if found:
+        return _follow_ups(project, number, asked, flagged,
+                           len(found) - len(flagged))
+    return _none_left(project, number, asked)
+
+
+def _ask(project, number, asked, now, rest, flagged):
     places = _places(project)
     here = sorted({places[i["page"]] for i in now.issues})
-    others = [places[i["page"]] for q in rest for i in q.issues]
+    others = [places[i["page"]] for q in (*rest, *flagged) for i in q.issues]
     at = "Page" if len(here) == 1 else "Pages"
     return html.Div([
         scale(len(places), f"{at} {here[0]}"
@@ -53,8 +78,8 @@ def make(number: int, asked: dict | None):
               + f" of {len(places)}, and where the other questions are",
               here=here[0], asked=others, href=f"/book/{number}/page/"),
         html.Div([
-            _list(project, number, asked, now, rest, places),
-            sheet([*_question(project, number, now, places),
+            _list(project, number, asked, now, rest, flagged, places),
+            sheet([_noted(now), *_question(project, number, now, places),
                    _last(asked)], "Question", className="question"),
         ], className="beside"),
     ], className="screen")
@@ -66,7 +91,7 @@ def _places(project: dict) -> dict[str, int]:
 
 # ── The list beside it ────────────────────────────────────────────────────────
 
-def _list(project, number, asked, now, rest, places):
+def _list(project, number, asked, now, rest, flagged, places):
     def row(name: str, how_many: int, look: str = "", **more):
         return html.Li([html.Span(how_many, className="how-many"),
                         html.Span(name)], className=look, **more)
@@ -77,9 +102,13 @@ def _list(project, number, asked, now, rest, places):
               in asked["done"]),
             row(name_of(now, places), len(now.issues), "now",
                 **{"aria-current": "step"}),
-            *(row(name_of(q, places) + (
-                ", later" if q.key in asked["later"] else ""), len(q.issues))
-              for q in rest)])])
+            *(row(name_of(q, places), len(q.issues)) for q in rest)]),
+        html.P(link(f"{_issues(flagged)} flagged for follow-up",
+                    f"/book/{number}/follow-up")) if flagged else None])
+
+
+def _issues(found: list[Question]) -> int:
+    return sum(len(question.issues) for question in found)
 
 
 def name_of(question: Question, places: dict[str, int]) -> str:
@@ -153,8 +182,8 @@ def _line(project, number, question, issue, page, place) -> list:
                    "differently."),
             html.Div([_row("Was read as", marked(before)),
                       _row("Corrected to", marked(after) or "(no text)")]),
-            keys(_answer(DROP, "Enter", "Drop the correction", main=True), _later()),
-            _whole(number, place)]
+            keys(_answer(DROP, "Enter", "Drop the correction", main=True)),
+            _whole(number, place), *_come_back(project, number, question)]
     reads = text.lines[at] if text is not None else issue["read"]
     guess = issue["text"]
     print_ = [] if text is None else [html.Img(
@@ -166,8 +195,8 @@ def _line(project, number, question, issue, page, place) -> list:
             html.Div([_row("Read as", reads), _own_text(reads, main=True)],
                      className="readings"),
             *_says(issue["saw"], issue["recommends"]),
-            keys(_answer(AS_READ, "K", "Keep as read"), _later()),
-            _whole(number, place)]
+            keys(_answer(AS_READ, "K", "Keep as read")),
+            _whole(number, place), *_come_back(project, number, question)]
     before, after = word_changes(reads, guess)
     if guess:
         asks, use = f"Is this what the line on page {place} says?", \
@@ -182,8 +211,8 @@ def _line(project, number, question, issue, page, place) -> list:
                   _own_text(guess or reads)], className="readings"),
         *_says(issue["saw"], issue["recommends"]),
         keys(_answer(RECOMMENDED, "Enter", use, main=True),
-             _answer(AS_READ, "K", "Keep as read"), _later()),
-        _whole(number, place)]
+             _answer(AS_READ, "K", "Keep as read")),
+        _whole(number, place), *_come_back(project, number, question)]
 
 
 def _gap(project, number, question, issue, page, place) -> list:
@@ -195,8 +224,9 @@ def _gap(project, number, question, issue, page, place) -> list:
              "name that comes right after ", html.Code(issue["page"]), "."),
         keys(_answer(FINE, "Enter", "Go on without it", main=True),
              _answer(FIXED, "A", "I have added it"),
-             key("F", "Open the folder", {"type": "open-file", "book": number,
-                                          "kind": "folder"}), _later()),
+             key("O", "Open the folder", {"type": "open-file", "book": number,
+                                          "kind": "folder"})),
+        *_come_back(project, number, question),
     ], _pictures(project, number, around))
 
 
@@ -210,7 +240,8 @@ def _twice(project, number, question, issue, page, place) -> list:
                 f"this copy out?"),
         *_says(issue["saw"], issue["recommends"]),
         keys(_answer(LEAVE_OUT, "Enter", f"Leave out page {place}", main=True),
-             _answer(FINE, "K", "Keep both"), _later()),
+             _answer(FINE, "K", "Keep both")),
+        *_come_back(project, number, question),
     ], _pictures(project, number, shown))
 
 
@@ -225,9 +256,12 @@ def _page(project, number, question, issue, page, place) -> list:
                  else None,
                  _answer(FINE, "K" if blank else "Enter", "Fine as it is",
                          main=not blank),
-                 _repair(number, place), _later()),
+                 _repair(number, place)),
+            *_come_back(project, number, question),
         ], _pictures(project, number, [place]))
     unfinished = question.kind == UNFINISHED
+    # The note is for whichever is pressed
+    flag = _flag() if question.follow_up is None else None
     return _beside([
         heading(f"The agent did not finish page {place}. Shall it try again?"
                 if unfinished else f"Is page {place} fine as it is?"),
@@ -236,11 +270,12 @@ def _page(project, number, question, issue, page, place) -> list:
         keys(_answer(AGENT, "Enter", "Let the agent try again",
                      main=True),
              _answer(FINE, "K", "Fine as it is"),
-             _repair(number, place), _later()) if unfinished else
+             _repair(number, place), flag) if unfinished else
         keys(_answer(FINE, "Enter", "Fine as it is", main=True),
              _answer(AGENT, "G", "Ask the agent to fix it"),
              _answer(FIXED, "D", "I have repaired it"),
-             _repair(number, place), _later()),
+             _repair(number, place), flag),
+        *([] if flag else _come_back(project, number, question)),
     ], _pictures(project, number, [place]))
 
 
@@ -252,8 +287,47 @@ def _repair(number: int, place: int):
     return key("P", "Open the page", href=f"/book/{number}/page/{place}")
 
 
-def _later():
-    return key("L", "Ask me later", {"type": "answer", "choice": LATER})
+def _flag():
+    return key("F", "Flag for follow-up", {"type": "answer", "choice": FLAG},
+               className="flag-it")
+
+
+def _noted(question: Question):
+    """That the question is flagged, and what the user noted down then."""
+    note = question.follow_up
+    return None if note is None else html.P(
+        [html.Span("You flagged this for follow-up", className="soft"),
+         f": {note}" if note else "."])
+
+
+def _come_back(project, number: int, question: Question) -> list:
+    """To flag the question for follow-up. Once it is: what there is to do
+    when the user comes back to it."""
+    if question.follow_up is None:
+        return [html.Div([dmc.Textarea(
+            id={"type": "flag-note", "of": "question"}, autosize=True,
+            minRows=1, maxRows=6, label="Note for follow-up, if you want to "
+                                        "leave one",
+            **{"data-enter": ".flag-it", "data-key": "N"}), _flag()],
+            className="own")]
+    back = key("B", "Back to the follow-ups", href=f"/book/{number}/follow-up")
+    if question.kind == GAP:
+        return [keys(back)]
+    names = list(dict.fromkeys(i["page"] for i in question.issues))
+    from components.book import is_processed
+    if is_processed(number):
+        return [soft("The book is being processed with the new scan. Its text "
+                     "may still change."), keys(back)]
+    return [
+        soft("Scanned it again? Save the scan in the folder of the book in "
+             "place of ", html.Code(names[0]), ", under the same name. Then "
+             "process it.") if len(names) == 1 else
+        soft("Scanned them again? Save each scan in the folder of the book in "
+             "place of the old one, under the same name. Then process them."),
+        keys(key("O", "Open the folder", {"type": "open-file", "book": number,
+                                          "kind": "folder"}),
+             _answer(NEW_SCAN, "S", "Process the new scan" if len(names) == 1
+                     else "Process the new scans"), back)]
 
 
 def _whole(number: int, place: int):
@@ -316,7 +390,8 @@ def _together(project, number, question, places) -> list:
         _lines(project, number, question, places)
         if kind in (GONE, STRAY, SAME) else
         _grid(project, number, question, places),
-        keys(*answers, _answer(EACH, "E", "Look at each one"), _later())]
+        keys(*answers, _answer(EACH, "E", "Look at each one")),
+        *_come_back(project, number, question)]
 
 
 def _tick(issue: dict, label: str):
@@ -371,20 +446,68 @@ def _last(asked: dict):
     if not asked["last"]:
         return None
     return html.P([f"{asked['last']['says']} ",
-                   quiet("Undo this answer", {"type": "answer", "choice": BACK},
+                   quiet("Undo this answer" if "settled" in asked["last"]
+                         else "Remove the flag", {"type": "answer", "choice": BACK},
                          **{"data-key": "Z"})],
                   className="soft last")
 
 
-def _none_left(project, number: int, asked: dict, later: int):
+def _follow_ups(project, number: int, asked: dict, flagged: list[Question],
+                new: int):
+    """What the user wants to come back to; *new* questions are not answered
+    or flagged yet."""
+    places = _places(project)
+    here = f"/book/{number}/follow-up"
+    many = _issues(flagged)
+    says = "You have been through all the questions. " if flagged and not new \
+        else ""
+    return html.Div([
+        scale(len(places), "Where the questions for follow-up are", asked=[
+            places[i["page"]] for q in flagged for i in q.issues],
+            href=f"/book/{number}/page/"),
+        sheet([
+            html.P(link(shelf.title_of(project), f"/book/{number}")),
+            heading(f"{count(many, 'question')} flagged for follow-up."
+                    if flagged else "Nothing is flagged for follow-up."),
+            html.P(f"{says}The book is finished once "
+                   f"{'this one is' if many == 1 else 'these are'} answered "
+                   f"too.") if flagged and not new else None,
+            table([("Question", "24%"), ("What was found", "34%"),
+                   ("Your note", "22%"), ("", "20%")], [html.Tr([
+                       html.Th(_named(q, places), scope="row"),
+                       html.Td(_found(q)), html.Td(q.follow_up or ""),
+                       html.Td(quiet("Answer", href=f"{here}/{quote(q.key, '')}",
+                                     **{"aria-label": f"Answer: "
+                                        f"{_named(q, places)}"}))])
+                       for q in flagged]) if flagged else None,
+            keys(key("Enter", "Answer the other questions", main=True,
+                     href=f"/book/{number}/questions") if new else None,
+                 key("O", "Open the folder", {
+                     "type": "open-file", "book": number, "kind": "folder"}),
+                 key("B" if new else "Enter", "Back to the books", href="/",
+                     main=not new)),
+            _last(asked)], "Follow-ups", wide=True)], className="screen")
+
+
+def _named(question: Question, places: dict[str, int]) -> str:
+    """Its name, with the pages where that does not tell them."""
+    at = sorted({places[i["page"]] for i in question.issues})
+    if not question.together and question.kind != GAP:
+        return name_of(question, places)
+    listed = ", ".join(map(str, at[:5])) + "…" * (len(at) > 5)
+    return f"{name_of(question, places)}: " \
+           f"page{'s' * (len(at) > 1)} {listed}"
+
+
+def _found(question: Question) -> str:
+    issue = question.issues[0]
+    says = _doubts(issue) if "reasons" in issue else \
+        f"Read as: {issue['read']}" if issue["read"] else issue["saw"]
+    return shorten(says, 160, placeholder=" …")
+
+
+def _none_left(project, number: int, asked: dict):
     book = shelf.on_the_list(project["input_dir"])
-    if later:
-        return sheet([
-            heading(f"{count(later, 'question')} left for later."),
-            keys(key("Enter", f"Answer {'it' if later == 1 else 'them'} now",
-                     {"type": "answer", "choice": NOW}, main=True),
-                 key("B", "Back to the books", href="/")),
-            _last(asked)], "Questions", wide=True)
     waiting = sum(i["state"] == WITH_AGENT for i in project["issues"])
     if book and book["state"] != "done":
         says = "The agent goes on with the book by itself."

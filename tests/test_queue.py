@@ -508,6 +508,21 @@ def test_a_copy_is_used_again_with_its_decisions(read, remote):
     assert len(project["pages"]) == 4 and project["pages"][1]["is_blank"]
 
 
+def test_a_page_scanned_again_stays_in_the_copy(read, remote):
+    def bring():
+        return work_copy.bring_over(str(read), lambda text: None, lambda: False)
+    scan, original = bring() / "jpgs" / "s0.png", read / "jpgs" / "s0.png"
+    scan.write_bytes(b"new")        # the user's, when asked about the page
+    later = original.stat().st_mtime + 60
+    os.utime(scan, (later, later))
+    bring()
+    assert scan.read_bytes() == b"new"
+    original.write_bytes(b"newer")
+    os.utime(original, (later + 60, later + 60))
+    bring()
+    assert scan.read_bytes() == b"newer"
+
+
 def test_books_of_the_same_name_do_not_meet(read, remote, tmp_path):
     other = tmp_path / "elsewhere" / "My Book"
     shutil.copytree(read, other)

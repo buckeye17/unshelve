@@ -96,7 +96,8 @@ class Facts(NamedTuple):
     pages: int
     asked: list[int]    # the pages with an open question, from 1
     questions: int      # how many issues are open
-    answers: int        # and how many answers settle them
+    follow_up: int      # how many of them are flagged for follow-up
+    answers: int        # and how many answers settle the others
     processed: bool     # every page has been processed
 
 
@@ -108,7 +109,7 @@ def facts(folder) -> Facts:
         scans = find_scans(folder) if Path(folder).is_dir() else []
         if not scans:
             raise BookError(f"{folder} can't be reached.") from None
-        return Facts(name(folder), len(scans), [], 0, 0, False)
+        return Facts(name(folder), len(scans), [], 0, 0, 0, False)
     return _facts(str(folder), stat.st_mtime_ns, stat.st_size)
 
 
@@ -118,10 +119,12 @@ def _facts(folder: str, *_stamp) -> Facts:
     from store.questions import open_questions
     project = read_book(folder)
     place = {p["filename"]: i for i, p in enumerate(project["pages"], 1)}
-    asked = [place[i["page"]] for i in unsettled(project)
-             if i["state"] == OPEN]
-    return Facts(title_of(project), len(project["pages"]), asked, len(asked),
-                 len(open_questions(project)), not unprocessed_pages(project))
+    waiting = [i for i in unsettled(project) if i["state"] == OPEN]
+    return Facts(title_of(project), len(project["pages"]),
+                 [place[i["page"]] for i in waiting], len(waiting),
+                 sum(i["follow_up"] is not None for i in waiting),
+                 sum(q.follow_up is None for q in open_questions(project)),
+                 not unprocessed_pages(project))
 
 
 def title_of(project: dict) -> str:

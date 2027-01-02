@@ -51,15 +51,27 @@ def key(cap: str, label: str, id_=None, href: str | None = None,
     return dmc.UnstyledButton(label, className=look, n_clicks=0, **more)
 
 
-def answer(number: int, questions: int, cap: str = "Enter"):
-    """The button to the questions of a book."""
-    return key(cap, f"Answer the question{'s' * (questions > 1)}",
+def answer(number: int, questions: int, follow_up: int, cap: str = "Enter"):
+    """The button to the questions of a book, or once all of them are flagged
+    for *follow_up*, to those."""
+    if questions == follow_up:
+        return see_follow_ups(number, cap, main=cap == "Enter")
+    return key(cap, f"Answer the question{'s' * (questions - follow_up > 1)}",
                href=f"/book/{number}/questions", main=cap == "Enter")
 
 
-def quiet(label, id_, pressed: bool | None = None, **more):
+def see_follow_ups(number: int, cap: str, main: bool = False):
+    return key(cap, "See the follow-ups", href=f"/book/{number}/follow-up",
+               main=main)
+
+
+def quiet(label, id_=None, pressed: bool | None = None,
+          href: str | None = None, **more):
     """A small button, for what is beside a text or in a table. *pressed*: one
     of several to choose from, and whether it is chosen."""
+    if href:
+        return dmc.Anchor(label, href=href, refresh=False, underline="never",
+                          className="quiet", **more)
     if pressed is not None:
         more["aria-pressed"] = "true" if pressed else "false"
     return dmc.UnstyledButton(label, id=id_, className="quiet", n_clicks=0,

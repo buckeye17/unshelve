@@ -1345,7 +1345,11 @@ def _issue_line(project: dict, issue: dict) -> str:
         text += f"  Recommended: {issue['recommends']}"
     text += {SETTLED: f"  SETTLED. {issue['answer']}",
              WITH_AGENT: "  LEFT TO YOU by the user"}.get(
-                 issue["state"], "  Waits for the user")
+                 issue["state"], "  Waits for the user" + (
+                     "" if issue["follow_up"] is None else
+                     ", who has flagged it for follow-up" + (
+                         f": {issue['follow_up']}" if issue["follow_up"]
+                         else "")))
     return text + (f". The user's note: {issue['note']}" if issue["note"]
                    else "")
 

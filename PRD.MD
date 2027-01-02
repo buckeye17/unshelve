@@ -192,6 +192,7 @@ An old typewriter, in black, white and gray: sheets that are typed on, and keys 
 |---|---|---|
 | `/` | **Books** | Books with questions; the book being worked on, with what the agent does typed line by line; adding books with their price; finished books with their files |
 | `/book/<n>/questions` | **Questions** | One at a time, the next one follows by itself. Alike ones are on one sheet and settled together, except those unticked. An answer can be taken back |
+| `/book/<n>/follow-up` | **Follow-ups** | The questions flagged for follow-up, each with the user's note; `/<key>` behind it shows one of them, to be answered or to process a new scan of its page |
 | `/book/<n>` | **Book** | Its files, title and author; a summary of what the agent did, then every change with its reason and "Undo"; the tools and settings it was processed with, why they were chosen, and faults the agent found; processing it again |
 | `/book/<n>/page/<p>` | **Page** | The finished page, the scan or the text; what was changed on it; repairs; a note to the agent |
 | `/settings` | **Settings** | How files are made; the most to spend in a month; version |
@@ -207,6 +208,13 @@ agent's list, or were opened by hand.
 - stray bits of text that would be removed,
 - the same change in several lines,
 - pages the agent did not finish.
+
+"Flag for follow-up" puts a question aside, with a note if the user writes one, and the next one
+follows. The flag is kept in the book (`follow_up` of an issue, or of a page in Review), and the question
+stays open: the book is not exported before it is answered. When all others are answered, the flagged ones
+are listed. "Process the new scan" (`agent/new_scans.py`) is for a page that was scanned again under the
+same name: it is processed without what was set by hand for the old scan, and its text is read again. In a
+book that is worked on in a copy, the new scan may be put into either folder; the newer one counts.
 
 "Look at each one" takes a group apart. For books that no agent looks after, pages in Review are asked
 about too.
@@ -237,7 +245,7 @@ With Ctrl, Alt or the Windows key nothing is pressed.
   on them.
 - **Keys that are not always there** have pattern-matching ids: a callback with a plain id that is missing
   from the screen is an error in Dash.
-- **Little is kept in the browser:** which questions were put off or taken apart, which view of a page is
+- **Little is kept in the browser:** which questions were taken apart, which view of a page is
   shown, and a crop being drawn.
 - **Pictures** have addresses of their own (`page_images.py`) with a stamp that changes with the
   picture, so the browser keeps them for as long as they are right.

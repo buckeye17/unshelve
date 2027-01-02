@@ -50,6 +50,8 @@ nav .link[aria-current] { color: var(--ink); font-weight: 700; border-color: var
 #outdated:not(:empty) { margin-bottom: 20px; }
 /* Over the page, so that nothing moves when it comes and goes */
 #notice { position: fixed; left: 48px; right: 48px; bottom: 28px; z-index: 300; pointer-events: none; }
+/* Meanwhile, what is being done stands there */
+.desk:has(.busy.on) #notice { visibility: hidden; }
 .notice {
     width: fit-content; max-width: 90ch; box-sizing: border-box; pointer-events: auto;
     padding: 16px 24px !important; background: var(--ink); color: var(--desk);
@@ -99,11 +101,12 @@ nav .link { text-decoration: none !important; }
     font: 700 17px/1.3 var(--typed); box-shadow: 0 4px 0 var(--edge);
 }
 /* The one that is suggested, which Enter presses */
-.press.main, .sheet:has([data-enter=".own-answer"]:focus) .own-answer {
+.press.main, .sheet:has([data-enter=".own-answer"]:focus) .own-answer, .sheet:has([data-enter=".flag-it"]:focus) .flag-it {
     background: var(--main); color: var(--on-main); border-color: var(--main); box-shadow: 0 4px 0 var(--ring);
 }
-/* While the user types a text of their own, Enter is for that */
-.sheet:has([data-enter=".own-answer"]:focus) .keys > .main {
+/* While the user types a text of their own or a note, Enter is for that */
+.sheet:has(:is([data-enter=".own-answer"], [data-enter=".flag-it"]):focus) .keys > .main,
+.sheet:has([data-enter=".flag-it"]:focus) .own > .main {
     background: var(--key); color: var(--cap); border-color: var(--ring); box-shadow: 0 4px 0 var(--edge);
 }
 .quiet {

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import traceback
+from urllib.parse import unquote
 
 from dash import Input, Output, State, callback, clientside_callback, no_update
 from dash.exceptions import PreventUpdate
@@ -14,7 +15,8 @@ from components.ui import heading, key, keys, sheet, soft
 # version.source_stamp() of the code this server loaded; set by app.py
 started_with: int | None = None
 
-_ADDRESS = re.compile(r"/book/(\d+)(?:/(questions|page/(\d+)))?/?")
+_ADDRESS = re.compile(
+    r"/book/(\d+)(?:/(questions|follow-up(?:/([^/]+))?|page/(\d+)))?/?")
 
 
 @callback(
@@ -47,10 +49,13 @@ def _screen(pathname: str, asked, view: str):
         return settings.make()
     if match := _ADDRESS.fullmatch(pathname):
         number = int(match[1])
-        if match[3]:
-            return page.make(number, int(match[3]), view)
-        if match[2]:
+        if match[4]:
+            return page.make(number, int(match[4]), view)
+        if match[2] == "questions":
             return questions.make(number, asked)
+        if match[2]:
+            return questions.make_follow_up(number, asked,
+                                            unquote(match[3] or ""))
         return book.make(number)
     return _nothing("There is nothing at this address.")
 
@@ -68,9 +73,11 @@ def _state(pathname: str):
     can be drawn anew without anything being lost."""
     from components import book
     match = _ADDRESS.fullmatch(pathname)
-    if not match or match[2]:
+    if not match or match[2] and not match[2].startswith("follow-up"):
         return None
     try:
+        if match[2]:    # until the text of a new scan has been read
+            return book.is_processed(int(match[1]))
         return book.state(int(match[1]))
     except EXPECTED as exc:
         return str(exc)
