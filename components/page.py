@@ -106,10 +106,10 @@ def _about(number, project, page, position, here, asked) -> list:
     questions = sum(i["page"] == name for i in asked)
     return [
         html.Div([heading(f"Page {position}"), html.Div([
-            key("<", "", href=f"{here}{position - 1}", **{
-                "data-key": "ArrowLeft", "aria-label": "Page before"})
+            key("<", "Previous", href=f"{here}{position - 1}", **{
+                "data-key": "ArrowLeft", "aria-label": "Previous page"})
             if position > 1 else None,
-            key(">", "", href=f"{here}{position + 1}", **{
+            key(">", "Next", href=f"{here}{position + 1}", **{
                 "data-key": "ArrowRight", "aria-label": "Next page"})
             if position < len(pages) else None], className="turn")],
             className="spread"),
@@ -149,7 +149,7 @@ def _done_here(project: dict, page: dict) -> list:
     return [title("What was changed on it"), html.Ul([html.Li([
         html.Div([html.Div(what_changed(c)),
                   html.Div(c.why, className="soft small") if c.why else None]),
-        quiet("Take back", {"type": "take-back", "key": c.key})])
+        quiet("Undo", {"type": "take-back", "key": c.key})])
         for c in found], className="settled done-here")]
 
 
@@ -162,19 +162,20 @@ def repairs(project: dict, page: dict) -> list:
     blank, out = page.get("is_blank"), page.get("left_out")
     plain = not blank and not out
     return [keys(
-        _do("C", "Draw the crop", "crop") if plain else None,
+        _do("C", "Crop by hand", "crop") if plain else None,
         _do("T", "Straighten", "straighten") if plain else None,
-        None if out else _do("B", "It is not blank" if blank else
-                             "Blank page", "blank"),
-        _do("X", "Take it back in" if out else "Leave it out", "leave-out"),
-        _do("Z", "Undo repairs", "undo")
+        None if out else _do("B", "Mark as not blank" if blank else
+                             "Mark as blank", "blank"),
+        _do("X", "Put back in the book" if out else
+            "Leave out of the book", "leave-out"),
+        _do("Z", "Undo my repairs", "undo")
         if plain and page_overrides(page.get("transforms")) else None)]
 
 
 def crop_tools() -> list:
     return [soft("Drag the frame or its corners, or draw a new one."),
             keys(_do("Enter", "Use this crop", "use-crop", main=True),
-                 _do("L", "Leave it", "leave"))]
+                 _do("L", "Cancel", "leave"))]
 
 
 def straighten_tools(page: dict) -> list:
@@ -187,10 +188,10 @@ def straighten_tools(page: dict) -> list:
                         decimalScale=1, label="Degrees to the left",
                         **{"data-enter": ".use-angle"}),
         soft("Above 0 the page is turned to the left, below 0 to the right."),
-        keys(_do("Enter", "Straighten it so", "use-angle", main=True,
+        keys(_do("Enter", "Turn it by this much", "use-angle", main=True,
                  className="use-angle"),
              _do("R", "Turn a quarter to the right", "quarter"),
-             _do("L", "Leave it", "leave"))]
+             _do("L", "Cancel", "leave"))]
 
 
 def _note(project: dict, page: dict) -> list:
@@ -205,5 +206,5 @@ def _note(project: dict, page: dict) -> list:
                      autosize=True, maxRows=8,
                      placeholder="For example: keep the handwriting in the "
                                  "margin", **{"data-enter": "#send-note"}),
-        keys(key("Enter", "Send the note", "send-note", **{"data-key": ""})),
+        keys(key("Enter", "Send to the agent", "send-note", **{"data-key": ""})),
         *waits]

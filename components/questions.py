@@ -111,19 +111,21 @@ def _answer(choice: str, cap: str, label: str, main: bool = False):
     return key(cap, label, {"type": "answer", "choice": choice}, main=main)
 
 
-def _own(label: str, value: str, enter: bool = True):
-    """A field of the user's own: what the line says, where Enter presses the
-    key of _use_mine, or a note."""
+def _own(label: str, value: str, **more):
+    """A field of the user's own."""
     return dmc.Textarea(
         id={"type": "own", "of": "question"}, value=value, label=label,
-        autosize=True, minRows=1, maxRows=6,
-        **{"data-enter": ".own-answer"} if enter else {})
+        autosize=True, minRows=1, maxRows=6, **more)
 
 
-def _use_mine():
-    """Shown in place of the suggested answer while the user is typing."""
-    return key("Enter", "Use mine", {"type": "answer", "choice": OWN},
-               main=True, className="own-answer", **{"data-key": ""})
+def _own_text(value: str, main: bool = False):
+    """What the line says in the user's words, with its button. While the user
+    types, Enter presses that one and not the suggested one."""
+    return html.Div([
+        _own("Type it yourself", value, **{
+            "data-enter": ".own-answer", "data-key": "Enter" if main else "T"}),
+        key("", "Use my text", {"type": "answer", "choice": OWN}, main=main,
+            className="own-answer")], className="own")
 
 
 def _row(name: str, text):
@@ -151,7 +153,7 @@ def _line(project, number, question, issue, page, place) -> list:
                    "differently."),
             html.Div([_row("Was read as", marked(before)),
                       _row("Corrected to", marked(after) or "(no text)")]),
-            keys(_answer(DROP, "Enter", "Drop it", main=True), _later()),
+            keys(_answer(DROP, "Enter", "Drop the correction", main=True), _later()),
             _whole(number, place)]
     reads = text.lines[at] if text is not None else issue["read"]
     guess = issue["text"]
@@ -161,13 +163,10 @@ def _line(project, number, question, issue, page, place) -> list:
     if guess is None:
         return [
             heading(f"What does this line on page {place} say?"), *print_,
-            html.Div([_row("Read as", reads), _own("Yours", reads)],
+            html.Div([_row("Read as", reads), _own_text(reads, main=True)],
                      className="readings"),
             *_says(issue["saw"], issue["recommends"]),
-            keys(key("Enter", "Type what it says", None, main=True,
-                     className="own-focus"),
-                 _use_mine(),
-                 _answer(AS_READ, "K", "Keep as read"), _later()),
+            keys(_answer(AS_READ, "K", "Keep as read"), _later()),
             _whole(number, place)]
     before, after = word_changes(reads, guess)
     if guess:
@@ -180,11 +179,9 @@ def _line(project, number, question, issue, page, place) -> list:
         heading(asks), *print_,
         html.Div([_row("Read as", marked(before)),
                   _row("Suggestion", marked(after) or "(no text)"),
-                  _own("Yours", guess or reads)], className="readings"),
+                  _own_text(guess or reads)], className="readings"),
         *_says(issue["saw"], issue["recommends"]),
         keys(_answer(RECOMMENDED, "Enter", use, main=True),
-             key("T", "Type my own", className="own-focus"),
-             _use_mine(),
              _answer(AS_READ, "K", "Keep as read"), _later()),
         _whole(number, place)]
 
@@ -198,7 +195,7 @@ def _gap(project, number, question, issue, page, place) -> list:
              "name that comes right after ", html.Code(issue["page"]), "."),
         keys(_answer(FINE, "Enter", "Go on without it", main=True),
              _answer(FIXED, "A", "I have added it"),
-             key("F", "Show the folder", {"type": "open-file", "book": number,
+             key("F", "Open the folder", {"type": "open-file", "book": number,
                                           "kind": "folder"}), _later()),
     ], _pictures(project, number, around))
 
@@ -235,12 +232,13 @@ def _page(project, number, question, issue, page, place) -> list:
         heading(f"The agent did not finish page {place}. Shall it try again?"
                 if unfinished else f"Is page {place} fine as it is?"),
         *_says(issue["saw"], None if unfinished else issue["recommends"]),
-        _own("A note, if you want to leave one", issue["note"], enter=False),
-        keys(_answer(AGENT, "Enter", "Let it try again", main=True),
+        _own("A note, if you want to leave one", issue["note"]),
+        keys(_answer(AGENT, "Enter", "Let the agent try again",
+                     main=True),
              _answer(FINE, "K", "Fine as it is"),
              _repair(number, place), _later()) if unfinished else
         keys(_answer(FINE, "Enter", "Fine as it is", main=True),
-             _answer(AGENT, "G", "Let the agent see to it"),
+             _answer(AGENT, "G", "Ask the agent to fix it"),
              _answer(FIXED, "D", "I have repaired it"),
              _repair(number, place), _later()),
     ], _pictures(project, number, [place]))
@@ -251,11 +249,11 @@ def _doubts(issue: dict) -> str:
 
 
 def _repair(number: int, place: int):
-    return key("P", "Look at the page", href=f"/book/{number}/page/{place}")
+    return key("P", "Open the page", href=f"/book/{number}/page/{place}")
 
 
 def _later():
-    return key("L", "Later", {"type": "answer", "choice": LATER})
+    return key("L", "Ask me later", {"type": "answer", "choice": LATER})
 
 
 def _whole(number: int, place: int):
@@ -300,7 +298,7 @@ def _together(project, number, question, places) -> list:
         UNFINISHED: (f"The agent did not finish {many} pages. Shall it try "
                      f"again?", "It reached the limit for a page, or got "
                      "lost. Another try costs a few cents a page.",
-                     (AGENT, "Let it try again"),
+                     (AGENT, "Let the agent try again"),
                      (FINE, "K", "Fine as they are")),
         BLANK: (f"{those} pages seem to be blank. Are they?",
                 "Blank pages come out white.",
@@ -373,7 +371,7 @@ def _last(asked: dict):
     if not asked["last"]:
         return None
     return html.P([f"{asked['last']['says']} ",
-                   quiet("Take it back", {"type": "answer", "choice": BACK},
+                   quiet("Undo this answer", {"type": "answer", "choice": BACK},
                          **{"data-key": "Z"})],
                   className="soft last")
 
@@ -383,7 +381,7 @@ def _none_left(project, number: int, asked: dict, later: int):
     if later:
         return sheet([
             heading(f"{count(later, 'question')} left for later."),
-            keys(key("Enter", "Go through them now",
+            keys(key("Enter", f"Answer {'it' if later == 1 else 'them'} now",
                      {"type": "answer", "choice": NOW}, main=True),
                  key("B", "Back to the books", href="/")),
             _last(asked)], "Questions", wide=True)

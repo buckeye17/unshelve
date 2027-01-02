@@ -60,6 +60,10 @@ def make():
                        min=0, decimalScale=2, prefix="$", debounce=600,
                        label="Most in a month, for all books",
                        placeholder="No limit")], "Spending"),
+            sheet([title("Keyboard"),
+                   html.P("The large buttons can be pressed from the keyboard. "
+                          "Rest the mouse on one to see its key. Enter "
+                          "presses the filled one.")], "Keyboard"),
             sheet([title("unshelve"),
                    html.P(f"Version {app_version()}, commit "
                           f"{loaded_commit() or 'unknown'}."),

@@ -174,12 +174,14 @@ keyboard or the mouse.
 
 ### 7.1 Visual Theme
 
-An old typewriter, in black, white and gray: sheets that are typed on, and round keys to press.
+An old typewriter, in black, white and gray: sheets that are typed on, and keys to press.
 
 - **Dark, light, or as Windows is.** Dark is the default. The browser remembers the choice.
 - **One color: ribbon red,** only for what needs the user: open questions, letters that differ, errors.
 - **Type:** Courier Prime for text, Special Elite for titles. Fields are lines to type on.
-- **Keys** carry the letter that presses them. The one that is suggested stands out, and Enter presses it.
+- **Buttons** look like keys and say on them what they do, as in "Mark as blank". The one that is suggested
+  is filled, and Enter presses it. Small ones are beside a text or in a table.
+- **Links** to another screen are underlined. Headings and marked words are neither framed nor underlined.
 - **The scale** shows the pages of a book from left to right: where the questions are, what was
   changed, how far the work is, and which page is shown. A click on it opens that page.
 - Colors and sizes are variables at the top of `assets/app.css`. Contrast of text is at least 4.5 to 1.
@@ -190,7 +192,7 @@ An old typewriter, in black, white and gray: sheets that are typed on, and round
 |---|---|---|
 | `/` | **Books** | Books with questions; the book being worked on, with what the agent does typed line by line; adding books with their price; finished books with their files |
 | `/book/<n>/questions` | **Questions** | One at a time, the next one follows by itself. Alike ones are on one sheet and settled together, except those unticked. An answer can be taken back |
-| `/book/<n>` | **Book** | Its files, title and author; a summary of what the agent did, then every change with its reason and "Take back"; the tools and settings it was processed with, why they were chosen, and faults the agent found; processing it again |
+| `/book/<n>` | **Book** | Its files, title and author; a summary of what the agent did, then every change with its reason and "Undo"; the tools and settings it was processed with, why they were chosen, and faults the agent found; processing it again |
 | `/book/<n>/page/<p>` | **Page** | The finished page, the scan or the text; what was changed on it; repairs; a note to the agent |
 | `/settings` | **Settings** | How files are made; the most to spend in a month; version |
 
@@ -217,7 +219,8 @@ agents and the command line; the web app shows which were used.
 
 ### 7.5 Keyboard
 
-A control with `data-key` is pressed by that key (`assets/keyboard.js`). In a field the keyboard types:
+A control with `data-key` is pressed by that key (`assets/keyboard.js`), and a field is gone to. Resting the mouse
+on a button tells its key; the letter is not on the button. In a field the keyboard types:
 Enter presses what the field names in `data-enter`, Shift+Enter starts a new line, Esc leaves the field.
 With Ctrl, Alt or the Windows key nothing is pressed.
 

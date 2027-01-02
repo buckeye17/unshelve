@@ -11,9 +11,9 @@ import runtime
 from agent import book_queue as queue
 from agent import preferences, shelf
 from components.books import KINDS
-from components.ui import (count, dollars, excerpt, heading, key, keys, link,
-                           marked, quiet, scale, sheet, soft, table, title,
-                           typed)
+from components.ui import (answer, count, dollars, excerpt, heading, key,
+                           keys, link, marked, quiet, scale, sheet, soft, table,
+                           title, typed)
 from config import PROJECT_FILE_NAME
 from pipeline import recipe
 from pipeline.book.corrections import word_changes
@@ -79,7 +79,7 @@ def _head(number: int, project: dict, book: dict | None, found: list):
         html.Div([html.Div([
             heading(shelf.title_of(project)),
             html.P([f"{author.rstrip('.')}. " if author else "", about, ". ",
-                    quiet("Correct this", "details-open")],
+                    quiet("Edit title and author", "details-open")],
                    className="soft says")], className="grows"),
             _what_to_do(number, project, book, known)], className="spread"),
         html.Div(_details(details), id="details", hidden=True),
@@ -98,7 +98,7 @@ def _details(details: dict) -> list:
         for name, label in (("title", "Title"), ("author", "Author"),
                             ("language", "Language, such as en"),
                             ("isbn", "ISBN"))], className="fields"),
-        keys(key("Enter", "Keep these", "details-keep", **{"data-key": ""}))]
+        keys(key("Enter", "Save", "details-keep", **{"data-key": ""}))]
 
 
 def _do(cap: str, label: str, what: str, main: bool = False):
@@ -108,21 +108,21 @@ def _do(cap: str, label: str, what: str, main: bool = False):
 def _what_to_do(number: int, project: dict, book: dict | None, known):
     folder = project["input_dir"]
     files = shelf.files(folder, book)
-    show = key("F", "Show the folder", {
+    show = key("F", "Open the folder", {
         "type": "open-file", "book": number, "kind": "folder"})
     if _running(folder):
-        return keys(_do("S", "Stop", "stop") if runtime.running_book()
-                    else None, show)
+        return keys(_do("S", "Stop processing", "stop")
+                    if runtime.running_book() else None, show)
     at = book and book["state"]
     if at == queue.WORKING or at == queue.WAITING:
         return keys(show)
-    ask = key("Enter", "Answer the questions", href=f"/book/{number}/questions",
-              main=True) if known.questions else None
+    ask = answer(number, known.questions) if known.questions else None
     if at in (queue.ASKS, queue.PAUSED):
         return keys(ask, show)
     if unprocessed_pages(project):
-        return keys(_do("Enter", "Process it here", "process", main=True),
-                    _do("A", "Leave it to the agent", "again"), show)
+        return keys(_do("Enter", "Process without the agent", "process",
+                        main=True),
+                    _do("A", "Process with the agent", "again"), show)
     old = files and _changed_since(project, files)
     make_ = None if known.questions else _do(
         "M" if files and not old else "Enter",
@@ -294,8 +294,8 @@ def _change(change, number: int, place: int | None):
         html.Td([html.Div(what_changed(change)),
                  html.Div(change.why, className="soft small")
                  if change.why else None]),
-        html.Td(quiet("Take back", {"type": "take-back", "key": change.key},
-                      **{"aria-label": "Take back: " + (
+        html.Td(quiet("Undo", {"type": "take-back", "key": change.key},
+                      **{"aria-label": "Undo: " + (
                           f"page {place}" if place else "the whole book")}))])
 
 
@@ -385,9 +385,9 @@ def _again(project: dict, book: dict | None) -> list:
     record = project.get("processed")
     better = record and makes_pages_anew(record.get("commit"))
     return [html.P("unshelve has improved since then.") if better else None,
-            keys(_do("R", "Process it again", "ask-again"),
+            keys(_do("R", "Process it again…", "ask-again"),
                  None if book else
-                 _do("A", "Leave it to the agent", "again"))]
+                 _do("A", "Process with the agent", "again"))]
 
 
 def sure(project: dict, book: dict | None) -> list:
@@ -398,7 +398,7 @@ def sure(project: dict, book: dict | None) -> list:
                        "you set by hand stays. It takes a few minutes and "
                        "costs nothing."),
                 keys(_do("Y", "Yes, process it again", "process-all"),
-                     _do("L", "Leave it", "leave"))]
+                     _do("L", "Cancel", "leave"))]
     cost = queue.price([Path(book["source"])], {**preferences.books(), **{
         name: book[name] for name in ("export", "proofread", "mix")}})
     says = "" if cost is None else \
@@ -406,5 +406,5 @@ def sure(project: dict, book: dict | None) -> list:
         f"differently, and less where one comes out as before."
     return [html.P(f"The pages are processed anew, the agent checks what "
                    f"changed, and the files are replaced.{says}"),
-            keys(_do("Y", "Yes, put it on the list", "again"),
-                 _do("L", "Leave it", "leave"))]
+            keys(_do("Y", "Yes, process it again", "again"),
+                 _do("L", "Cancel", "leave"))]

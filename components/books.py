@@ -12,8 +12,9 @@ from agent import book_queue as queue
 from agent import costs, preferences, shelf
 from agent.book_queue import (ASKS, DONE, MIXES, WAITING, WORKING,
                               is_ready, needs_user)
-from components.ui import (count, dollars, heading, in_words, key, keys, link,
-                           quiet, scale, sheet, soft, table, title, typed)
+from components.ui import (answer, count, dollars, heading, in_words, key,
+                           keys, link, quiet, scale, sheet, soft, table, title,
+                           typed)
 from store import journal
 from store.book import BookError
 
@@ -60,13 +61,13 @@ def _needs(book: dict, cap: str):
                    f" them." if known.answers < known.questions else ""
         says = [html.Mark(f"{count(known.questions, 'question')} for you."),
                 together]
-        press = [key(cap, "Answer them" if known.questions > 1 else
-                     "Answer it", href=f"/book/{number}/questions", main=main)]
+        press = [answer(number, known.questions, cap)]
     else:
         more = f", for {dollars(book['limit'])} more" \
             if book["over_limit"] and book["limit"] else ""
         says = [html.Mark("Paused."), f" {book['says']}"]
-        press = [key(cap, f"Go on{more}", _id("go-on", book["id"]), main=main),
+        press = [key(cap, f"Continue{more}", _id("go-on", book["id"]),
+                     main=main),
                  _do("remove", "Take off the list", book["id"])]
     return sheet([
         html.Div([html.Div([
@@ -104,9 +105,10 @@ def make_work(state: dict) -> list:
         shown = _working(working, state["on"])
     elif line:
         shown = [html.Div([title("Being worked on"),
-                           key("S", "Start", _id("start"))
+                           key("S", "Start the agent", _id("start"))
                            if not state["on"] else
-                           key("S", "Stop", _id("stop"))], className="spread"),
+                           key("S", "Stop the agent", _id("stop"))],
+                          className="spread"),
                  html.P(_why_waiting(state["on"], line))]
     else:
         # The list has nothing to do, but may be waiting for answers
@@ -119,7 +121,7 @@ def make_work(state: dict) -> list:
         shown.append(html.Div([soft("Next:"), html.Ul([html.Li([
             html.Span([shelf.name(b["source"]), html.Span(
                 _tried_again(b), className="soft")]),
-            _do("remove", "Take off", b["id"])]) for b in line])],
+            _do("remove", "Take off the list", b["id"])]) for b in line])],
             className="line"))
     return [sheet(shown, "Being worked on")]
 
@@ -135,7 +137,7 @@ def _working(book: dict, on: bool) -> list:
         spent += f", about {dollars(book['estimate'])} in all"
     return [
         html.Div([title(link(known.title, f"/book/{shelf.number(folder)}")),
-                  key("S", "Stop", _id("stop")) if on else None],
+                  key("S", "Stop the agent", _id("stop")) if on else None],
                  className="spread"),
         scale(known.pages, book["says"] or "Working", here=done, done=done),
         typed([*before, (book["says"] or "Working") if on else
@@ -169,13 +171,13 @@ def _add_books():
                      placeholder="C:\\Books\\My Book",
                      **{"data-enter": "#add-to-list"}),
         html.P([html.Span(id="add-says"), " ",
-                quiet("Change", "add-change", **{
+                quiet("Change options", "add-change", **{
                     "aria-expanded": "false", "aria-controls": "add-options"})],
                className="says"),
         html.Div(_options(chosen), id="add-options", hidden=True),
         html.Div(id="add-problem", role="alert"),
-        keys(key("A", "Add to the list", "add-to-list"),
-             key("O", "Only open it", "add-open")),
+        keys(key("A", "Process with the agent", "add-to-list"),
+             key("O", "Open without processing", "add-open")),
     ], "Add books")
 
 
@@ -243,14 +245,15 @@ def make_done(state: dict) -> list:
         return []
     return [sheet([title("Finished" if not by_hand else
                          "Finished, and opened by you"), table([
-        ("Book", "44%"), ("Pages", "9%"), ("Cost", "9%"), ("Finished", "15%"),
-        ("Files", "13%"), ("", "10%")], rows)], "Finished", wide=True)]
+        ("Book", "38%"), ("Pages", "7%"), ("Cost", "8%"), ("Finished", "13%"),
+        ("Files", "15%"), ("", "19%")], rows)], "Finished", wide=True)]
 
 
 def _row(folder: str, book: dict | None):
     number = shelf.number(folder)
-    remove = _do("remove", "Take off", book["id"]) if book else \
-        _do("put-away", "Take off", number)
+    what, id_ = ("remove", book["id"]) if book else ("put-away", number)
+    remove = quiet("Take off the list", _id(what, id_),
+                   **{"data-tip": "The book and its files stay"})
     try:
         known = shelf.facts(folder)
     except BookError as exc:
@@ -263,7 +266,7 @@ def _row(folder: str, book: dict | None):
         html.Td(known.pages),
         html.Td(dollars(book["spent"]) if book else ""),
         html.Td(when(at) if at else "Not yet"),
-        html.Td(html.Div([quiet(KINDS[kind], {
+        html.Td(html.Div([quiet(f"Open {KINDS[kind]}", {
             "type": "open-file", "book": number, "kind": kind},
             **{"aria-label": f"Open the {KINDS[kind]} of {known.title}"})
             for kind in files], className="files")),

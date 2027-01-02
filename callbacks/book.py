@@ -49,7 +49,7 @@ def cb_do(n_clicks, pathname):
             to_the_agent(folder, book)
             return redraw(), no_update, notice(
                 "It is on the list." + ("" if queue.load()["on"] else
-                                        " Start the work on the first screen."))
+                                        " Start the agent on the first screen."))
     except EXPECTED as exc:
         return no_update, no_update, notice(str(exc), wrong=True)
     return redraw(), no_update, no_update

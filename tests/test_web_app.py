@@ -110,6 +110,32 @@ def test_no_key_of_a_screen_is_there_twice(book, number, press):  # noqa: F811
     assert "Enter" in caps and not {*_caps(sure)} & {*caps}
 
 
+def _buttons(component) -> list:
+    """What looks like a button in a component."""
+    if isinstance(component, (list, tuple)):
+        return [b for part in component for b in _buttons(part)]
+    look = (getattr(component, "className", None) or "").split()
+    inside = getattr(component, "children", None)
+    return [component] if {"press", "quiet"} & {*look} else \
+        _buttons(inside) if inside is not None else []
+
+
+def test_a_button_says_what_it_does(book, number):  # noqa: F811
+    """Its words are on it, and not the key that presses it."""
+    commands.raise_issue(str(book), "3", "page", saw="A finger", recommends="?")
+    for address in (f"/book/{number}", f"/book/{number}/questions",
+                    f"/book/{number}/page/3", "/"):
+        found = _buttons(shell.cb_screen(address, None, None, "finished")[0])
+        assert found
+        for button in found:
+            words = button.children
+            assert isinstance(words, str) and len(words) > 2, words
+            if cap := getattr(button, "data-key", None):
+                assert words != cap and cap in getattr(
+                    button, "aria-keyshortcuts")
+                assert "Or press" in getattr(button, "data-tip")
+
+
 # ── Which books there are ─────────────────────────────────────────────────────
 
 def test_the_first_screen_has_every_book(book, press):  # noqa: F811
@@ -393,7 +419,7 @@ def test_repairing_a_page(book, number, press, monkeypatch):  # noqa: F811
     _do(press, number, "blank")
     _do(press, number, "leave-out")
     assert books.read_book(book)["pages"][0]["left_out"]
-    assert "Take it back in" in _screen(f"/book/{number}/page/1")
+    assert "Put back in the book" in _screen(f"/book/{number}/page/1")
     _do(press, number, "leave-out")
     now = books.read_book(book)["pages"][0]
     assert not now["is_blank"] and not now["left_out"]

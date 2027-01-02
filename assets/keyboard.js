@@ -1,5 +1,6 @@
-/* The keyboard works the keys on the screen: a key is pressed by what is in
- * its data-key, a letter or a name such as Enter or ArrowLeft. In a field the
+/* The keyboard works the buttons on the screen: one is pressed by what is in
+ * its data-key, a letter or a name such as Enter or ArrowLeft. A field with a
+ * data-key is gone to, to type in it. In a field the
  * keyboard types; there Enter presses the key that the field names in its
  * data-enter (a selector), and Shift+Enter starts a new line. */
 (function () {
@@ -11,6 +12,7 @@
         (el.tagName === "INPUT" && el.type !== "checkbox"));
 
     function press(key) {
+        if (types(key)) { key.focus(); key.select(); return; }
         key.classList.add("down");
         setTimeout(() => key.classList.remove("down"), 120);
         key.click();
@@ -46,10 +48,6 @@
         const button = e.target.closest("button, a");
         // After the mouse, Enter is for what is suggested, not for this again
         if (button && e.detail > 0) button.blur();
-        if (e.target.closest(".own-focus")) {
-            const field = document.querySelector('[data-enter=".own-answer"]');
-            if (field) { field.focus(); field.select(); }
-        }
         const scale = e.target.closest(".scale.goes");
         if (scale) go(scale.dataset.href + pageAt(scale, e.clientX));
     });

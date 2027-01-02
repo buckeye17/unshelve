@@ -1,7 +1,7 @@
 """What every screen of the web app is typed with: sheets, keys and the scale.
 
-A key is a button that the keyboard presses too (assets/keyboard.js): the
-letter on its cap, or Enter for what is suggested."""
+What is pressed looks like a key of a typewriter and says on it what it does.
+What is underlined leads to another screen. Nothing else has either look."""
 from __future__ import annotations
 
 from dash import html
@@ -29,23 +29,37 @@ def dollars(amount: float) -> str:
 
 # ── Pressing ──────────────────────────────────────────────────────────────────
 
+_NAMES = {"ArrowLeft": "the left arrow", "ArrowRight": "the right arrow"}
+
+
 def key(cap: str, label: str, id_=None, href: str | None = None,
         main: bool = False, **more):
-    """*href* makes it a link to another screen."""
-    inside = [html.I(cap, **{"aria-hidden": "true"}), html.Span(label)]
-    more.setdefault("data-key", cap)
+    """A button. The keyboard presses it too, with *cap* (assets/keyboard.js):
+    a letter, or Enter for the *main* one, which is suggested. That is told
+    when the mouse rests on it. *href* makes it lead to another screen."""
+    pressed_by = more.setdefault("data-key", cap)
+    if pressed_by:
+        more["data-tip"] = f"Or press {_NAMES.get(pressed_by, pressed_by)}"
+        more["aria-keyshortcuts"] = pressed_by
     if id_:
         more["id"] = id_
     look = " ".join(filter(None, (
         "press", "main" if main else "", more.pop("className", ""))))
     if href:
-        return dmc.Anchor(inside, href=href, refresh=False, underline="never",
+        return dmc.Anchor(label, href=href, refresh=False, underline="never",
                           className=look, **more)
-    return dmc.UnstyledButton(inside, className=look, n_clicks=0, **more)
+    return dmc.UnstyledButton(label, className=look, n_clicks=0, **more)
+
+
+def answer(number: int, questions: int, cap: str = "Enter"):
+    """The button to the questions of a book."""
+    return key(cap, f"Answer the question{'s' * (questions > 1)}",
+               href=f"/book/{number}/questions", main=cap == "Enter")
 
 
 def quiet(label, id_, pressed: bool | None = None, **more):
-    """A button that is only words."""
+    """A small button, for what is beside a text or in a table. *pressed*: one
+    of several to choose from, and whether it is chosen."""
     if pressed is not None:
         more["aria-pressed"] = "true" if pressed else "false"
     return dmc.UnstyledButton(label, id=id_, className="quiet", n_clicks=0,
@@ -97,7 +111,7 @@ def marked(parts: list[tuple[str, bool]]) -> list:
     """Words, with those that differ marked (corrections.word_changes)."""
     out: list = []
     for text, differs in parts:
-        out += [html.Mark(text, dir="auto") if differs else text, " "]
+        out += [html.Mark(text, dir="auto", className="differs") if differs else text, " "]
     return out[:-1]
 
 

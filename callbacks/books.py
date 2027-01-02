@@ -112,7 +112,7 @@ def options_of(export, proofread, mix, limit) -> dict:
 def cb_options(n_clicks):
     shown = bool((n_clicks or 0) % 2)
     return not shown, "true" if shown else "false", \
-        "Close" if shown else "Change"
+        "Close options" if shown else "Change options"
 
 
 @callback(
@@ -149,7 +149,7 @@ def cb_add(n_clicks, folders, *form):
         queue.add(queue.find_books(folders or ""),
                   {**options_of(*form), "replace": bool(replace)})
         # The work begins, unless the user has stopped it: then other books
-        # are in line, and the key Start is beside them
+        # are in line, and the button to start is beside them
         if not before["on"] and not any(b["state"] == queue.WAITING
                                         for b in before["books"]):
             queue.switch(True)
