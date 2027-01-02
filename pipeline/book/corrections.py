@@ -18,6 +18,9 @@ from typing import NamedTuple
 # how much less alike the next best line must be
 _SAME_LINE = 0.7
 _CLEARLY = 0.1
+# Pieces of one line are about as high as each other
+_AS_HIGH = 0.6
+_SAME_PRINT = 0.75
 # How much of its height a line shares with one in another column
 _SAME_HEIGHT = 0.3
 # A line the user has settled is taken for the same in a new reading that
@@ -122,6 +125,11 @@ def find_line(raw: list[str], read: str, text: str | None,
     return likeness[0][1]
 
 
+def has_line_like(raw: list[str], read: str) -> bool:
+    """Whether one of the lines *raw* may be the one that was read as *read*."""
+    return any(_ratio(r, read) >= _SAME_LINE for r in raw)
+
+
 def beside(boxes: list[tuple], at: int) -> list[int]:
     """The lines at the height of this one, in other columns of the page,
     from left to right."""
@@ -131,6 +139,28 @@ def beside(boxes: list[tuple], at: int) -> list[int]:
                    and min(b, bottom) - max(t, top)
                    > _SAME_HEIGHT * min(b - t, bottom - top)),
                   key=lambda i: boxes[i][0])
+
+
+def same_print(boxes: list[tuple], at: int) -> list[int]:
+    """The other lines that lie over this one: pieces of one printed line that
+    was read as several. An initial or a raised number is not as high, and
+    the next line of a slanted page shares less of the height."""
+    left, top, right, bottom = boxes[at]
+    found = []
+    for i, (l, t, r, b) in enumerate(boxes):
+        low, high = sorted((b - t, bottom - top))
+        if i != at and low > _AS_HIGH * high and r > left and l < right \
+                and min(b, bottom) - max(t, top) > _SAME_PRINT * low:
+            found.append(i)
+    return found
+
+
+def covers(text: str, piece: str) -> bool:
+    """Whether *text* says what *piece* says too, save for a letter or two."""
+    whole, part = (re.sub(r"[\W_]", "", s).casefold() for s in (text, piece))
+    return bool(part) and (part in whole or sum(
+        m.size for m in _matcher(whole, part).get_matching_blocks()
+        if m.size > 1) >= 0.8 * len(part))
 
 
 def is_read_apart(text: str, lines: list[str], boxes: list[tuple]) -> bool:
@@ -148,6 +178,18 @@ def is_read_apart(text: str, lines: list[str], boxes: list[tuple]) -> bool:
     return any(line and line != whole and whole.startswith(line)
                and follows(whole[len(line):], i)
                for i, line in enumerate(plain))
+
+
+def lines_within(text: str, lines: list[str], most: int = 5) -> list[int]:
+    """The lines that hold a part of *text*, or the one that is most like it:
+    what may have become of a line that is read differently."""
+    whole = "".join(text.split())
+    parts = [i for i, line in enumerate(lines)
+             if len(plain := "".join(line.split())) > 2 and plain in whole]
+    if parts or not lines:
+        return parts[:most]
+    best = max(range(len(lines)), key=lambda i: _ratio(lines[i], text))
+    return [best] if _ratio(lines[best], text) >= 0.5 else []
 
 
 # ── Placing ───────────────────────────────────────────────────────────────────

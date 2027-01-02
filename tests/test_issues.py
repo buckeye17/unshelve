@@ -476,3 +476,71 @@ def test_lines_are_beside_each_other_in_columns():
                         ("a 1", False), ("b 2 a 1", False), ("a 1 c 3", False),
                         ("a 1 b 2 x", False), ("", False)):
         assert is_read_apart(text, lines, boxes) == apart, text
+
+
+# ── What is done already ──────────────────────────────────────────────────────
+
+def test_what_the_page_does_not_need_any_more_is_not_asked(book):
+    """A stray bit that was removed and is not read any more, and a line that
+    says what it should, on another line by now."""
+    stray = _raise(book, read=LINES[0], line=0, text="")
+    said = _raise(book, read="xqz", line=7, text=LINES[1])
+    issues.correct_line(book, "s0.png", 2, "")
+    assert _again(book, "s0.png", LINES[1:2]) == []
+    project = books.read_book(book)
+    assert not issues.unsettled(project)
+    assert not project["pages"][0]["corrections"]
+    assert {stray, said} <= {i["id"] for i in project["issues"]}
+
+
+def test_a_stray_bit_that_is_still_there_is_asked_about(book):
+    number = _raise(book, read=LINES[0], line=0, text="")
+    _again(book, "s0.png", [LINES[0] + ".", *LINES[1:]])
+    assert [i["id"] for i in issues.unsettled(books.read_book(book))] \
+        == [number]
+
+
+# ── One print in pieces ───────────────────────────────────────────────────────
+
+def _pieces(folder, first="9:11-26", second="5 193"):
+    """An index whose second line was read as two that lie over each other."""
+    lines = [("9:11-19 192", 50, 100), (first, 50, 144), (second, 80, 145),
+             ("9:11f 122", 50, 188)]
+    ImageCache(folder / ".unshelve").save_ocr("s0.png", {
+        "tool": "ppocr_tool", "params": PARAMS, "blocks": [], "full_text": "",
+        "words": [{"text": text, "line": n,
+                   "bbox": (x, y, x + 10 * len(text), y + 24)}
+                  for n, (text, x, y) in enumerate(lines)]})
+
+
+@pytest.mark.parametrize("first, before, own", [
+    ("9:11-26", None, "9:11\u201326 193"), ("2:13", "2:13 37", "2:13 37")])
+def test_the_users_text_takes_the_place_of_all_pieces(book, first, before, own):
+    _pieces(book, first)
+    if before:
+        issues.correct_line(book, "s0.png", 1, before)
+    number = _raise(book, read="5 193", line=2, text="")
+    was = issues.text_of(books.read_book(book), "s0.png").lines
+    issues.answer(book, number, "own", own)
+    lines = issues.text_of(books.read_book(book), "s0.png").lines
+    assert [line for line in lines if line] == ["9:11-19 192", own, "9:11f 122"]
+    issues.reopen(book, number)
+    assert issues.text_of(books.read_book(book), "s0.png").lines == was
+
+
+def test_a_piece_that_the_text_does_not_cover_stays(book):
+    _pieces(book)
+    number = _raise(book, read="5 193", line=2, text="")
+    issues.answer(book, number, "own", "193")
+    assert issues.text_of(books.read_book(book), "s0.png").lines[1:3] \
+        == ["9:11-26", "193"]
+
+
+def test_pieces_are_as_high_and_on_the_same_line():
+    from pipeline.book.corrections import same_print
+    line = (277, 3180, 904, 3250)
+    for other, same in (((880, 3184, 1300, 3252), True),
+                        ((880, 3140, 1300, 3215), False),   # a slanted page
+                        ((890, 3182, 930, 3210), False),    # a raised number
+                        ((910, 3180, 1300, 3250), False)):  # a column
+        assert same_print([line, other], 0) == ([1] if same else []), other

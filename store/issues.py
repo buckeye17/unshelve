@@ -17,8 +17,9 @@ from pathlib import Path
 from typing import NamedTuple
 
 from config import CACHE_DIR_NAME, PROJECT_FILE_NAME
-from pipeline.book.corrections import (PageText, find_line, is_read_apart,
-                                       page_text)
+from pipeline.book.corrections import (PageText, covers, find_line,
+                                       has_line_like, is_read_apart,
+                                       page_text, same_print)
 from pipeline.book.notation import same_reading, together
 from store import lock
 from store.book import (BookError, _accept_reasons, _leave_out, change,
@@ -89,6 +90,28 @@ def line_of(issue: dict, text: PageText | None) -> int | None:
         return None
     return find_line(text.raw, issue["read"], issue.get("text"),
                      issue.get("line"))
+
+
+# Why a page needs a correction no longer: its line is not there any more, the
+# text says it already, or columns that were one line are read apart
+REMOVED, SAID, APART = "removed", "said", "apart"
+
+
+def done_already(read: str, text: str | None, line: int | None,
+                 page: PageText) -> str | None:
+    """Why the line that was read as *read* needs no correction to *text* any
+    more, as the page is now; None when it may. *line*: where it is now."""
+    if text is None:
+        return None
+    if line is not None and page.lines[line] == text != read:
+        return SAID
+    if text and is_read_apart(text, page.lines, page.boxes):
+        return APART
+    if line is None and not text and not has_line_like(page.raw, read):
+        return REMOVED
+    if line is None and text and text in page.lines:
+        return SAID
+    return None
 
 
 # ── Raising ───────────────────────────────────────────────────────────────────
@@ -173,9 +196,18 @@ def _answer_text(project: dict, issue: dict, choice: str, own: str) -> None:
         says, how = read, "Right as it was read"
     else:
         raise IssueError("Enter what the line says.")
-    _put(project, issue["page"], page, {
-        "read": read, "text": says, "line": line, "by": lock.holder_name,
-        "by_user": True, "issue": issue["id"]})
+    settled = {line: (read, says)}
+    if page and says and choice != AS_READ:
+        # The other pieces of the same print would say it a second time
+        for piece in same_print(page.boxes, line):
+            if page.lines[piece] == says:
+                settled[line] = (read, "")
+            elif covers(says, page.lines[piece]):
+                settled[piece] = (page.raw[piece], "")
+    for at_, (was, becomes) in settled.items():
+        _put(project, issue["page"], page, {
+            "read": was, "text": becomes, "line": at_,
+            "by": lock.holder_name, "by_user": True, "issue": issue["id"]})
     _settle(issue, f"{how}: {says or '(no text)'}")
 
 
@@ -434,12 +466,12 @@ def check_texts(input_dir, filenames: list[str]) -> list[dict]:
     raised = []
     with change(input_dir, "checking the corrections") as project:
         for name in wanted:
-            doubtful, answered, apart = _doubts(project, name)
+            doubtful, answered, needless = _doubts(project, name)
             for issue in answered:
                 _settle(issue, "Read correctly since")
             page = find_page(project, name)
             page["corrections"] = [c for c in page["corrections"]
-                                   if not any(c is a for a in apart)]
+                                   if not any(c is n for n in needless)]
             for correction, line in doubtful:
                 page["corrections"] = [c for c in page["corrections"]
                                        if c is not correction]
@@ -449,23 +481,23 @@ def check_texts(input_dir, filenames: list[str]) -> list[dict]:
 
 def _doubts(project: dict, filename: str):
     """(doubtful corrections with their lines, open issues now answered,
-    corrections that are not needed any more, as their line is now read as
-    several, one for each column)"""
+    corrections that are not needed any more)"""
     page = text_of(project, filename)
     if page is None:
         return [], [], []
-
-    def apart(text: str) -> bool:
-        return is_read_apart(text, page.lines, page.boxes)
     answered = [
         issue for issue in unsettled(project)
         if issue["page"] == filename and issue["kind"] == "text"
-        and issue["text"] is not None and (
-            (at := line_of(issue, page)) is not None
-            and page.lines[at] == issue["text"] != issue["read"]
-            or issue["follow_up"] is None and apart(issue["text"]))]
-    return ([(c, line) for c, line in page.doubtful if not apart(c["text"])],
-            answered, [c for c, _ in page.doubtful if apart(c["text"])])
+        and (why := done_already(issue["read"], issue["text"],
+                                 line_of(issue, page), page))
+        and (why == SAID or issue["follow_up"] is None)]
+    ask, needless = [], []
+    for correction, line in page.doubtful:
+        if done_already(correction["read"], correction["text"], line, page):
+            needless.append(correction)
+        else:
+            ask.append((correction, line))
+    return ask, answered, needless
 
 
 def _ask_again(project: dict, filename: str, correction: dict,

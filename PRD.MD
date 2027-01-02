@@ -213,7 +213,13 @@ agent's list, or were opened by hand.
 
 A question about a line is only about what is highlighted. In an index or a table each column has lines of its
 own, and the question says so. Where columns were once read as one line and are now read apart, a correction
-of the whole line is not needed any more, and nobody is asked about it (`is_read_apart`).
+of the whole line is not needed any more, and nobody is asked about it (`is_read_apart`). The same goes for what was to be removed
+and is gone, and for what the text says already (`done_already`). Such a question that is still open says that
+nothing is left to correct, and why. Where unshelve can't tell, the question shows what the line should say, what
+the text has now and the page, and asks whether something is missing.
+
+One printed line is sometimes read as several that lie over each other (`same_print`). The question says so, and the
+text that the user types for it takes the place of all the pieces that it covers.
 
 "Flag for follow-up" puts a question aside, with a note if the user writes one, and the next one
 follows. The flag is kept in the book (`follow_up` of an issue, or of a page in Review), and the question

@@ -15,10 +15,13 @@ from components.ui import (count, dollars, heading, in_words, key, keys,
                            link, marked, name_to_copy, quiet, scale, sheet, soft, table,
                            typed)
 from config import CLOSE_UPS_SUBDIR
-from pipeline.book.corrections import beside, word_changes
+from pipeline.book.corrections import (beside, lines_within, same_print,
+                                       word_changes)
 from store.book import find_page, read_book
-from store.issues import (AGENT, AS_READ, DROP, FINE, FIXED, LEAVE_OUT, OWN, RECOMMENDED, WITH_AGENT, line_of, text_of)
-from store.questions import (BLANK, GAP, GONE, LINE, LOOK, PAGE, SAME, STRAY,
+from store.issues import (AGENT, APART, AS_READ, DROP, FINE, FIXED, LEAVE_OUT,
+                          OWN, RECOMMENDED, REMOVED, SAID, WITH_AGENT,
+                          done_already, line_of, text_of)
+from store.questions import (BLANK, DONE, GAP, GONE, LINE, LOOK, PAGE, SAME, STRAY,
                              TWICE, UNFINISHED, Question, open_questions)
 
 # Keys that settle nothing: come back to it, one by one, its new scan or
@@ -123,7 +126,8 @@ def name_of(question: Question, places: dict[str, int]) -> str:
         GAP: "A page may be missing", TWICE: f"Page {page} scanned twice",
         PAGE: f"Page {page}", LINE: f"A line on page {page}",
         SAME: "The same word in several lines", STRAY: "Stray bits of text",
-        GONE: "Corrections without a line",
+        GONE: f"An old correction on page {page}",
+        DONE: "Nothing left to correct",
         UNFINISHED: "Pages the agent left unfinished",
         BLANK: "Pages that may be blank", LOOK: "Pages in doubt",
     }[question.kind]
@@ -137,7 +141,7 @@ def _question(project, number, question, places) -> list:
     issue = question.issues[0]
     page = find_page(project, issue["page"])
     make = {GAP: _gap, TWICE: _twice}.get(question.kind, _page)
-    if question.kind in (LINE, SAME, STRAY, GONE):
+    if question.kind in (LINE, SAME, STRAY, GONE, DONE):
         make = _line
     return make(project, number, question, issue, page, places[issue["page"]])
 
@@ -181,17 +185,11 @@ def _line(project, number, question, issue, page, place) -> list:
     except (OSError, KeyError, ValueError):
         pass
     at = line_of(issue, text)
+    done = text and done_already(issue["read"], issue["text"], at, text)
+    if done:
+        return _done(project, number, question, issue, place, done)
     if text is not None and at is None:
-        before, after = word_changes(issue["read"], issue["text"] or "")
-        return [
-            heading(f"A corrected line is not on page {place} any more. "
-                    f"Drop the correction?"),
-            *_says("The page was read again, and its lines came out "
-                   "differently."),
-            html.Div([_row("Was read as", marked(before)),
-                      _row("Corrected to", marked(after) or "(no text)")]),
-            keys(_answer(DROP, "Enter", "Drop the correction", main=True)),
-            _whole(number, place), *_come_back(project, number, question)]
+        return _gone(project, number, question, issue, place, text)
     reads = text.lines[at] if text is not None else issue["read"]
     guess = issue["text"]
     print_ = [] if text is None else [html.Img(
@@ -201,6 +199,15 @@ def _line(project, number, question, issue, page, place) -> list:
         print_.append(soft(
             "This is only about the highlighted text. What is beside it, in "
             "another column, is a line of its own."))
+    pieces = [text.lines[i] for i in same_print(text.boxes, at)
+              if text.lines[i]] if print_ else []
+    if pieces:
+        others = " and ".join(f"\u201c{piece}\u201d" for piece in pieces)
+        print_.append(html.P(
+            f"This print was read in pieces. The text has {others} as well, "
+            f"and the question is only about \u201c{reads}\u201d. If you type "
+            f"the text yourself, type all that is highlighted: it takes the "
+            f"place of the pieces."))
     photo = close_ups.photo_of(project["input_dir"], issue)
     if photo:
         print_.append(html.Figure([html.Img(
@@ -231,6 +238,54 @@ def _line(project, number, question, issue, page, place) -> list:
         keys(_answer(RECOMMENDED, "Enter", use, main=True),
              _answer(AS_READ, "K", "Keep as read")),
         _whole(number, place), *_come_back(project, number, question)]
+
+
+def _done(project, number, question, issue, place, why: str) -> list:
+    """Something was to be corrected that the page has right by now."""
+    return [
+        heading(f"There is nothing left to correct on page {place}. Close "
+                f"this question?"),
+        *_says("It is about an earlier reading of the page. The page was read "
+               "again since.", {
+            REMOVED: f"\u201c{issue['read']}\u201d was to be removed from the "
+                     f"text. It is not in the text any more.",
+            SAID: f"A line was to say \u201c{issue['text']}\u201d. It says so "
+                  f"now.",
+            APART: "It corrected a line that ran across the columns of the "
+                   "page. Each column has lines of its own now, and together "
+                   "they say what this line was to say."}[why]),
+        keys(_answer(DROP, "Enter", "Close the question", main=True)),
+        _whole(number, place), *_come_back(project, number, question)]
+
+
+def _gone(project, number, question, issue, place, text) -> list:
+    """What was to be corrected is not there as it was, and the text does not
+    say what it should either."""
+    wanted = issue["text"]
+    before, after = word_changes(issue["read"], wanted or "")
+    now = [text.lines[i] for i in lines_within(
+        wanted or issue["read"], text.lines)]
+    return _beside([
+        heading(f"Is page {place} right without this old correction?"),
+        *_says("The page was read again, and the line that was corrected came "
+               "out differently, so unshelve can't tell where the correction "
+               "belongs.",
+               "Look for these words on the page. Is something in "
+               "\u201cIn the text now\u201d missing or wrong?"
+               if now else "Look for these words on the page."),
+        html.Div([_row("Read before as", marked(before)),
+                  _row("Should say", marked(after) or (
+                      "(nothing: it was to be removed)" if wanted == "" else
+                      "(no suggestion)")),
+                  _row("In the text now", [html.Div(line) for line in now]
+                       or "(no line like it)")], className="readings"),
+        *([] if wanted is not None else _says(issue["saw"])),
+        _own("What the agent should put right, if something is wrong", ""),
+        keys(_answer(DROP, "Enter", "The page is right", main=True),
+             _answer(AGENT, "G", "Ask the agent to fix it"),
+             _repair(number, place)),
+        *_come_back(project, number, question),
+    ], _pictures(project, number, [place]))
 
 
 def _read_from_close_up(found: dict) -> list:
@@ -461,11 +516,11 @@ def _together(project, number, question, places) -> list:
     all_ = "both" if len(found) == 2 else f"all {many}"
     those = many.capitalize()
     asks, why, enter, second = {
-        GONE: (f"{those} corrected lines are not on their pages any more. "
-               f"Drop the corrections?",
-               "The pages were read again and their lines came out "
-               "differently, so these corrections have no place.",
-               (DROP, f"Drop {all_}"), None),
+        DONE: (f"{those} questions have nothing left to correct. Close "
+               f"{all_}?",
+               "They are about an earlier reading of these pages. The pages "
+               "were read again since, and the text is right there by now.",
+               (DROP, f"Close {all_}"), None),
         STRAY: (f"{those} stray bits of text would be removed. Is that right?",
                 "They are parts of other lines, or no print at all.",
                 (RECOMMENDED, f"Remove {all_}"), (AS_READ, "K", "Keep them")),
@@ -490,7 +545,7 @@ def _together(project, number, question, places) -> list:
     return [
         heading(asks), *_says(f"{why} {one}".strip()),
         _lines(project, number, question, places)
-        if kind in (GONE, STRAY, SAME) else
+        if kind in (DONE, STRAY, SAME) else
         _grid(project, number, question, places),
         keys(*answers, _answer(EACH, "E", "Look at each one")),
         *_come_back(project, number, question)]
@@ -504,12 +559,12 @@ def _tick(issue: dict, label: str):
 
 def _lines(project, number, question, places):
     rows = []
-    gone = question.kind == GONE
+    done = question.kind == DONE
     for issue in question.issues:
         place = places[issue["page"]]
         before, after = word_changes(issue["read"], issue["text"] or "")
         page = find_page(project, issue["page"])
-        shown = [] if gone else [html.Img(
+        shown = [] if done else [html.Img(
             src=page_images.line_address(number, issue, project, page),
             className="print", alt="The printed line")]
         rows.append(html.Tr([
@@ -519,8 +574,8 @@ def _lines(project, number, question, places):
             html.Td(marked(after) or html.Span("(no text)",
                                                className="soft"))]))
     return table([("", "6%"), ("Page", "9%"),
-                  ("Was read as" if gone else "Read as", "46%"),
-                  ("Was corrected to" if gone else "Would say", "39%")], rows,
+                  ("Was read as" if done else "Read as", "46%"),
+                  ("Was to say" if done else "Would say", "39%")], rows,
                  "small")
 
 

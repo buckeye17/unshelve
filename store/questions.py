@@ -13,12 +13,16 @@ from store.issues import (AGENT, DROP, FINE, FIXED, LEAVE_OUT, OPEN, OWN,
 
 # How the web app shows a question
 LINE, PAGE, GAP, TWICE = "line", "page", "gap", "twice"
-GONE, STRAY, SAME, UNFINISHED = "gone", "stray", "same", "unfinished"
+STRAY, SAME, UNFINISHED = "stray", "same", "unfinished"
+# The line that a correction is for is not there any more: the page needs the
+# correction no longer, or that can't be told
+DONE, GONE = "done", "gone"
 BLANK, LOOK = "blank", "look"
-TOGETHER = (GONE, STRAY, SAME, UNFINISHED, BLANK, LOOK)
+TOGETHER = (DONE, STRAY, SAME, UNFINISHED, BLANK, LOOK)
 
 # In which order they are asked: first what may change the pages of the book
-_ORDER = (GAP, TWICE, PAGE, LINE, SAME, STRAY, GONE, UNFINISHED, BLANK, LOOK)
+_ORDER = (GAP, TWICE, PAGE, LINE, GONE, SAME, STRAY, UNFINISHED, BLANK, LOOK,
+          DONE)
 
 _NOT_DONE = re.compile(r"unshelve's agent did not finish (.+?)(?: this page)?: ")
 _POSSIBLE_BLANK = "possible blank"
@@ -39,8 +43,8 @@ class Question(NamedTuple):
     def suggested(self) -> str:
         """The answer that Enter gives."""
         return {GAP: FINE, TWICE: LEAVE_OUT, PAGE: FINE, SAME: RECOMMENDED,
-                STRAY: RECOMMENDED, GONE: DROP, UNFINISHED: AGENT, BLANK: BLANK,
-                LOOK: FINE}.get(self.kind) or (
+                STRAY: RECOMMENDED, GONE: DROP, DONE: DROP, UNFINISHED: AGENT,
+                BLANK: BLANK, LOOK: FINE}.get(self.kind) or (
                     OWN if self.issues[0]["text"] is None else RECOMMENDED)
 
 
@@ -84,8 +88,9 @@ def _kind(project: dict, issue: dict) -> tuple[str, object]:
         return TWICE, None
     if issue["kind"] == "page":
         return (UNFINISHED if _NOT_DONE.match(issue["saw"]) else PAGE), None
-    if issue["by"] == UNSHELVE and is_gone(project, issue):
-        return GONE, None
+    gone = _gone(project, issue)
+    if gone:
+        return gone, None
     if issue["text"] == "":
         return STRAY, None
     if issue["text"] is not None and issue["by"] != UNSHELVE:
@@ -97,13 +102,18 @@ def _kind(project: dict, issue: dict) -> tuple[str, object]:
     return LINE, None
 
 
-def is_gone(project: dict, issue: dict) -> bool:
-    """Whether the line that the issue is about is not on the page any more."""
+def _gone(project: dict, issue: dict) -> str | None:
+    """DONE, GONE, or None for a line that is there to be corrected."""
     try:
         text = issues.text_of(project, issue["page"])
     except (OSError, KeyError, ValueError):
-        return False
-    return text is not None and issues.line_of(issue, text) is None
+        return None
+    if text is None:
+        return None
+    line = issues.line_of(issue, text)
+    if issues.done_already(issue["read"], issue["text"], line, text):
+        return DONE
+    return GONE if line is None else None
 
 
 def _in_review(project: dict) -> list[dict]:

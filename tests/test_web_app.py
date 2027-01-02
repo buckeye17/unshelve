@@ -31,7 +31,7 @@ from store import book as books
 from store import changes, issues, journal, lock, questions
 from store.cache import ImageCache
 from tests.test_corrections import LINES
-from tests.test_issues import _again, book  # noqa: F401
+from tests.test_issues import _again, _read, book  # noqa: F401
 from tests.test_own_agent import OPUS, _measure
 
 
@@ -296,14 +296,55 @@ def test_what_the_agent_did_not_finish_goes_back_to_it(book):  # noqa: F811
     assert len(_open(book)[0].issues) == 2
 
 
-def test_corrections_whose_line_is_gone_are_dropped_together(book):  # noqa: F811
+def test_a_correction_without_a_place_says_what_to_look_for(book, number):  # noqa: F811
     for page in "12":
         commands.correct_text(str(book), page, "tbe", "the", why="It is an h")
         _again(book, f"s{2 * (int(page) - 1)}.png", LINES[1:])
+    first, second = _open(book)
+    assert first.kind == second.kind == questions.GONE
+    shown = _screen(f"/book/{number}/questions")
+    for words in ("right without this old correction", "Should say",
+                  "In the text now", "The page is right",
+                  "Ask the agent to fix it"):
+        assert words in shown, words
+    questions.settle(book, first, first.suggested)
+    questions.settle(book, second, issues.AGENT, text="The line is missing")
+    left, = issues.unsettled(books.read_book(book))
+    assert left["state"] == issues.WITH_AGENT
+    assert left["note"] == "The line is missing"
+
+
+def test_what_needs_no_correction_any_more_says_so(book, number):  # noqa: F811
+    """As when a stray bit was to be removed, and is not read any more."""
+    for page in "12":
+        issues.raise_issue(book, f"s{2 * (int(page) - 1)}.png", "text",
+                           "A stray bit", read=LINES[0], line=0, text="")
+    address = f"/book/{number}/questions"
+    assert "stray bits of text would be removed" in _screen(address)
+    for name in ("s0.png", "s2.png"):
+        _read(book, name, LINES[1:])
     question, = _open(book)
-    assert question.kind == questions.GONE and len(question.issues) == 2
+    assert question.kind == questions.DONE and len(question.issues) == 2
+    shown = _screen(address)
+    assert "Two questions have nothing left to correct" in shown
+    assert "Close both" in shown
+    number_ = question.issues[0]["id"]
+    questions.settle(book, question, question.suggested, chosen=[number_])
+    shown = _screen(address)
+    assert "nothing left to correct on page" in shown
+    assert "It is not in the text any more" in shown
+    question, = _open(book)
     questions.settle(book, question, question.suggested)
     assert not issues.unsettled(books.read_book(book))
+
+
+def test_a_line_read_in_pieces_says_so(book, number):  # noqa: F811
+    from tests.test_issues import _pieces
+    _pieces(book)
+    issues.raise_issue(book, "s0.png", "text", "?", read="5 193", line=2,
+                       text="")
+    shown = _screen(f"/book/{number}/questions")
+    assert "read in pieces" in shown and "type all that is highlighted" in shown
 
 
 def test_pages_in_review_are_asked_only_without_an_agent(book, number):  # noqa: F811
