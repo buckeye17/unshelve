@@ -1,6 +1,7 @@
 """The screen where the user is asked, one question at a time."""
 from __future__ import annotations
 
+from pathlib import Path
 from textwrap import shorten
 from urllib.parse import quote
 
@@ -8,18 +9,22 @@ from dash import html
 import dash_mantine_components as dmc
 
 import page_images
-from agent import new_scans, shelf
-from components.ui import (count, heading, in_words, key, keys, link, marked,
-                           quiet, scale, sheet, soft, table,
+from agent import close_ups, new_scans, shelf
+from agent.costs import CostError
+from components.ui import (count, dollars, heading, in_words, key, keys,
+                           link, marked, name_to_copy, quiet, scale, sheet, soft, table,
                            typed)
+from config import CLOSE_UPS_SUBDIR
 from pipeline.book.corrections import word_changes
 from store.book import find_page, read_book
 from store.issues import (AGENT, AS_READ, DROP, FINE, FIXED, LEAVE_OUT, OWN, RECOMMENDED, WITH_AGENT, line_of, text_of)
 from store.questions import (BLANK, GAP, GONE, LINE, LOOK, PAGE, SAME, STRAY,
                              TWICE, UNFINISHED, Question, open_questions)
 
-# Keys that settle nothing: come back to it, one by one, its new scan, take back
-FLAG, EACH, NEW_SCAN, BACK = "flag", "each", "new scan", "back"
+# Keys that settle nothing: come back to it, one by one, its new scan or
+# close-up, take back
+FLAG, EACH, NEW_SCAN, CLOSE_UP, BACK = \
+    "flag", "each", "new scan", "close-up", "back"
 
 START = {"book": None, "apart": [], "done": [], "last": None}
 
@@ -190,12 +195,19 @@ def _line(project, number, question, issue, page, place) -> list:
     print_ = [] if text is None else [html.Img(
         src=page_images.line_address(number, issue, project, page),
         className="print", alt=f"The printed line. It was read as: {reads}")]
+    photo = close_ups.photo_of(project["input_dir"], issue)
+    if photo:
+        print_.append(html.Figure([html.Img(
+            src=page_images.close_up_address(number, issue),
+            className="print photo", alt="Your close-up of it"),
+            html.Figcaption("Your close-up", className="soft")]))
+    why = _read_from_close_up(issue["close_up"]) if issue.get("close_up") \
+        else _says(issue["saw"], issue["recommends"])
     if guess is None:
         return [
             heading(f"What does this line on page {place} say?"), *print_,
             html.Div([_row("Read as", reads), _own_text(reads, main=True)],
-                     className="readings"),
-            *_says(issue["saw"], issue["recommends"]),
+                     className="readings"), *why,
             keys(_answer(AS_READ, "K", "Keep as read")),
             _whole(number, place), *_come_back(project, number, question)]
     before, after = word_changes(reads, guess)
@@ -209,11 +221,18 @@ def _line(project, number, question, issue, page, place) -> list:
         heading(asks), *print_,
         html.Div([_row("Read as", marked(before)),
                   _row("Suggestion", marked(after) or "(no text)"),
-                  _own_text(guess or reads)], className="readings"),
-        *_says(issue["saw"], issue["recommends"]),
+                  _own_text(guess or reads)], className="readings"), *why,
         keys(_answer(RECOMMENDED, "Enter", use, main=True),
              _answer(AS_READ, "K", "Keep as read")),
         _whole(number, place), *_come_back(project, number, question)]
+
+
+def _read_from_close_up(found: dict) -> list:
+    return [html.P(f"Read from your close-up. {found['sure']} {found['why']}")
+            if found["settled"] else
+            html.P(f"The close-up did not settle it. {found['why']} Take "
+                   f"another one, closer or sharper, and save it under the "
+                   f"same name.")]
 
 
 def _gap(project, number, question, issue, page, place) -> list:
@@ -221,14 +240,26 @@ def _gap(project, number, question, issue, page, place) -> list:
     return _beside([
         heading("A page may be missing here. Do you have it?"),
         *_says(issue["saw"], issue["recommends"]),
-        soft("To add it, save its scan in the folder ", html.Code(new_scans.where(project["input_dir"])),
-             ", with a name that comes right after ",
-             html.Code(issue["page"]), "."),
+        *_name_it(project, issue),
         keys(_answer(FINE, "Enter", "Go on without it", main=True),
              _answer(FIXED, "A", "I have added it"),
              _open_rescans(number)),
         *_come_back(project, number, question),
     ], _pictures(project, number, around))
+
+
+def _name_it(project, issue) -> list:
+    """Where the scan of a missing page goes, and under which name."""
+    where = html.Code(new_scans.where(project["input_dir"]))
+    names = new_scans.names_after(project, issue["page"])
+    if not names:
+        return [soft("To add it, save its scan in the folder ", where, ", with "
+                     "a name that comes right after ",
+                     html.Code(issue["page"]), ".")]
+    return [soft("To add it, save its scan in the folder ", where, " under "
+                 "the first of these names, and the other side of the leaf "
+                 "under the second. Keep the ending, such as .jpg."),
+            *(html.P(name_to_copy(name)) for name in names)]
 
 
 def _twice(project, number, question, issue, page, place) -> list:
@@ -314,25 +345,77 @@ def _come_back(project, number: int, question: Question) -> list:
     back = key("B", "Back to the follow-ups", href=f"/book/{number}/follow-up")
     if question.kind == GAP:
         return [keys(back)]
-    names = list(dict.fromkeys(i["page"] for i in question.issues))
-    return [*_new_scans(project, number, names), keys(back)]
+    return [*_close_ups(project, number, [question]),
+            *_new_scans(project, number, [question]), keys(back)]
 
 
-def _new_scans(project, number: int, names: list[str]) -> list:
+def _close_ups(project, number: int, flagged: list[Question]) -> list:
+    """What to do with photos of the lines that these questions are about."""
+    lines = close_ups.lines_in_question(
+        project, [i for q in flagged for i in q.issues])
+    if not lines:
+        return []
+    try:
+        costs = f" Reading one costs up to about " \
+                f"{dollars(close_ups.most_for_one())}."
+    except CostError:
+        costs = ""
+    where = html.Code(new_scans.where(project["input_dir"], CLOSE_UPS_SUBDIR))
+    one = len(lines) == 1
+    return [
+        soft("Is the line" if one else "Is a line", " too small or blurred? "
+             "Take a close-up photo of it, with a line or two above and "
+             "below. Save it in the folder ", where, " under the name given "
+             "here, and keep the ending, such as .jpg. A model then reads "
+             f"it and suggests what the line says.{costs}"),
+        html.P(name_to_copy(close_ups.name_of(lines[0])))
+        if len(flagged) == 1 and one else None,
+        keys(key("C", "Open the close-ups folder", {
+                "type": "open-file", "book": number, "kind": "close-ups"}),
+             _answer(CLOSE_UP, "R", "Read the close-up" if one else
+                     "Read the close-ups"))]
+
+
+def _names(project, flagged: list[Question], places: dict[str, int]):
+    """What new pictures are to be called, for each page and line."""
+    lines = {id(i) for i in close_ups.lines_in_question(
+        project, [i for q in flagged for i in q.issues])}
+    rows = []
+    for q in flagged:
+        for issue in q.issues:
+            scans = new_scans.names_after(project, issue["page"]) \
+                if q.kind == GAP else [Path(issue["page"]).stem]
+            at = f"{'After page' if q.kind == GAP else 'Page'} " \
+                 f"{places[issue['page']]}" + (
+                     f", line {(issue['line'] or 0) + 1}"
+                     if id(issue) in lines else "")
+            photo = [close_ups.name_of(issue)] if id(issue) in lines else []
+            rows.append(html.Tr([
+                html.Th(at, scope="row"),
+                *(html.Td([html.Div(name_to_copy(name)) for name in names])
+                  for names in (photo, scans))]))
+    return table([("Names for new pictures", "28%"),
+                  ("Close-up of the line", "38%"),
+                  ("Scan of the page", "34%")], rows)
+
+
+def _new_scans(project, number: int, flagged: list[Question]) -> list:
     """What to do with new scans of these pages, or how far they are."""
     from components.book import run_ended, running
-    folder = project["input_dir"]
+    folder, names = project["input_dir"], _pages_of(flagged)
     if says := running(folder):
         return [typed([says]), soft("The pages change here when it is done.")]
     where = html.Code(new_scans.where(folder))
     return [
         *(html.P(html.Mark(said)) for said in run_ended(folder)),
-        soft("Scanned it again? Save the scan in the folder ", where, " as ",
-             html.Code(names[0]), ", the name of the old one.")
+        soft("Scanned the whole page again? Save the scan in the folder ",
+             where, " under the name of the old one, and keep its ending.")
         if len(names) == 1 else
-        soft("Scanned pages again? Save the scans in the folder ", where, ", each under "
-             "the name of the old one. All that are new are processed "
-             "together."),
+        soft("Scanned whole pages again? Save the scans in the folder ",
+             where, ", each under the name of the old one, and keep their "
+             "endings. All that are new are processed together."),
+        html.P(name_to_copy(Path(names[0]).stem))
+        if len(flagged) == 1 and len(names) == 1 else None,
         keys(_open_rescans(number),
              _answer(NEW_SCAN, "S", "Process the new scan" if len(names) == 1
                      else "Process the new scans"))]
@@ -493,8 +576,9 @@ def _follow_ups(project, number: int, asked: dict, flagged: list[Question],
                                      **{"aria-label": f"Answer: "
                                         f"{_named(q, places)}"}))])
                        for q in flagged]) if flagged else None,
-            *(_new_scans(project, number, _pages_of(flagged))
-              if flagged else []),
+            *([_names(project, flagged, places),
+               *_close_ups(project, number, flagged),
+               *_new_scans(project, number, flagged)] if flagged else []),
             keys(key("Enter", "Answer the other questions", main=True,
                      href=f"/book/{number}/questions") if new else None,
                  key("B" if new else "Enter", "Back to the books", href="/",
@@ -522,6 +606,12 @@ def _found(project, question: Question) -> list:
         f"Read as: {issue['read']}" if issue["read"] else issue["saw"]
     new = sum(new_scans.in_use(project["input_dir"], name)
               for name in _pages_of([question]))
+    if issue.get("close_up"):
+        return [shorten(says, 160, placeholder=" …"), html.Div(
+            f"Your close-up says: {issue['text']}"
+            if issue["close_up"]["settled"] else
+            "The close-up did not settle it.", dir="auto",
+            className="new-scan")]
     return [shorten(says, 160, placeholder=" …"), html.Div(
         "It has a new scan now." if len(question.issues) == 1 else
         f"{count(new, 'page')} with a new scan now.", className="new-scan")

@@ -52,6 +52,24 @@
         if (scale) go(scale.dataset.href + pageAt(scale, e.clientX));
     });
 
+    /* ── Copying the name for a file ──────────────────────────────────────── */
+
+    document.addEventListener("click", async function (e) {
+        const button = e.target.closest("[data-copy]");
+        if (!button) return;
+        const says = button.firstChild, before = "Copy";
+        try {
+            await navigator.clipboard.writeText(button.dataset.copy);
+            says.nodeValue = "Copied";
+        } catch {       // not allowed: the name is there to be selected
+            const name = button.previousElementSibling;
+            getSelection().selectAllChildren(name);
+            says.nodeValue = "Press Ctrl+C";
+        }
+        clearTimeout(button.back);
+        button.back = setTimeout(() => { says.nodeValue = before; }, 2500);
+    });
+
     /* ── The scale ────────────────────────────────────────────────────────── */
 
     function pageAt(scale, x) {

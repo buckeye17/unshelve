@@ -6,10 +6,10 @@ from urllib.parse import unquote
 
 from dash import ALL, Input, Output, State, callback, ctx, no_update
 
-from agent import new_scans, shelf
+from agent import close_ups, new_scans, shelf
 from callbacks.acting import BLOCK_CLICKS, EXPECTED, notice, pressed, redraw
-from components.questions import (BACK, EACH, FLAG, NEW_SCAN, name_of, progress,
-                                  questions_of)
+from components.questions import (BACK, CLOSE_UP, EACH, FLAG, NEW_SCAN,
+                                  name_of, progress, questions_of)
 from store import questions
 from store.book import read_book
 from store.issues import FIXED, IssueError
@@ -74,6 +74,8 @@ def _carry_out(number: int, asked: dict, choice: str, chosen: set | None,
             folder, list(dict.fromkeys(
                 i["page"] for q in found for i in q.issues
                 if q.follow_up is not None)))}}
+    if choice == CLOSE_UP:
+        return {**asked, "last": {"says": close_ups.read(folder)}}
     now = next((q for q in found
                 if (q.key if q.follow_up is not None else "") == flagged), None)
     if now is None:

@@ -14,33 +14,47 @@ from store.files import replace_file
 from store.lock import BookBusy
 
 
-def where(folder) -> str:
+def where(folder, subdir: str = RESCANS_SUBDIR) -> str:
     """The folder for new scans, as seen from that of the book."""
-    return str((images_dir(folder) / RESCANS_SUBDIR).relative_to(folder))
+    return str((images_dir(folder) / subdir).relative_to(folder))
 
 
-def folder_of(folder) -> Path:
+def names_after(project: dict, filename: str) -> list[str]:
+    """Two names, without the ending, for scans that were left out after this
+    page: the two sides of a leaf. Scans are put in the order of their names.
+    None where no name fits in between."""
+    names = [page["filename"] for page in project["pages"]]
+    after, known = names[names.index(filename) + 1:][:1], {
+        Path(name).stem for name in names}
+    first = Path(filename)
+    found = [f"{first.stem}{letter}" for letter in "abcdefgh"]
+    return [name for name in found
+            if name not in known and filename < f"{name}{first.suffix}"
+            and not (after and after[0] < f"{name}~")][:2]
+
+
+def folder_of(folder, subdir: str = RESCANS_SUBDIR) -> Path:
     """Where new scans go: the folder that the user has made for them beside
     the original scans, or one in the book's own folder, made now if need
     be."""
     source = work_copy.source_of(folder)
-    if source and (there := images_dir(source) / RESCANS_SUBDIR).is_dir():
+    if source and (there := images_dir(source) / subdir).is_dir():
         return there
-    here = images_dir(folder) / RESCANS_SUBDIR
+    here = images_dir(folder) / subdir
     here.mkdir(exist_ok=True)
     return here
 
 
-def fetch(folder, names=()) -> None:
-    """Copy what is new beside the original scans: all in rescans/, and the
+def fetch(folder, names=(), subdir: str = RESCANS_SUBDIR) -> None:
+    """Copy what is new beside the original scans: all in *subdir*, and the
     scans of the pages *names*. Without a connection to them, what is here
     counts."""
     source = work_copy.source_of(folder)
     if not source:
         return
     there, here = images_dir(source), images_dir(folder)
-    wanted = [(file, here / RESCANS_SUBDIR / file.name)
-              for file in images_in(there / RESCANS_SUBDIR)]
+    wanted = [(file, here / subdir / file.name)
+              for file in images_in(there / subdir)]
     wanted += [(there / name, here / name) for name in names]
     for original, copy in wanted:
         try:
@@ -77,7 +91,8 @@ def take(folder, flagged: list[str]) -> str:
     if not again and not added:
         raise BookError(" ".join([
             "There is no new scan.", *(_not_used(place[n]) for n in unused),
-            f"Save it in the folder {where(folder)} as {flagged[0]}."
+            f"Save it in the folder {where(folder)} as "
+            f"{Path(flagged[0]).stem}."
             if len(flagged) == 1 else f"Save each one in the folder {where(folder)} "
                                       f"under the name of the old one."]))
     runtime.submit_pipeline(folder, only_new=True, also=again)

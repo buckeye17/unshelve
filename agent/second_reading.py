@@ -77,8 +77,10 @@ def waiting(project: dict, done, reader: str) -> list[Line]:
     found, texts = [], {}
     for issue in unsettled(project):
         # What the user has decided before is asked by unshelve itself
+        # A close-up shows more than the scan does
         if issue["kind"] != "text" or issue["state"] != OPEN \
-                or issue["by"] == UNSHELVE or issue.get("text") == "":
+                or issue["by"] == UNSHELVE or issue.get("text") == "" \
+                or issue.get("close_up"):
             continue
         name = issue["page"]
         if name not in texts:

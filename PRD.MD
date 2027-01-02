@@ -194,7 +194,7 @@ An old typewriter, in black, white and gray: sheets that are typed on, and keys 
 |---|---|---|
 | `/` | **Books** | Books with questions; the book being worked on, with what the agent does typed line by line; adding books with their price; finished books with their files |
 | `/book/<n>/questions` | **Questions** | One at a time, the next one follows by itself. Alike ones are on one sheet and settled together, except those unticked. An answer can be taken back |
-| `/book/<n>/follow-up` | **Follow-ups** | The questions flagged for follow-up, each with the user's note; `/<key>` behind it shows one of them, to be answered or to process a new scan of its page |
+| `/book/<n>/follow-up` | **Follow-ups** | The questions flagged for follow-up, each with the user's note; `/<key>` behind it shows one of them, to be answered, or to take in a new scan of its page or a close-up of its line |
 | `/book/<n>` | **Book** | Its files, title and author; a summary of what the agent did, then every change with its reason and "Undo"; the tools and settings it was processed with, why they were chosen, and faults the agent found; processing it again |
 | `/book/<n>/page/<p>` | **Page** | The finished page, the scan or the text; what was changed on it; repairs; a note to the agent |
 | `/settings` | **Settings** | How files are made; the most to spend in a month; version |
@@ -224,6 +224,21 @@ are listed. "Process the new scans" (`agent/new_scans.py`) takes in every page t
 - For a book that is worked on in a copy, new scans are fetched from beside the original ones too. The newer
   one counts. Nothing is written there.
 - A scan that was replaced in `jpgs/` itself is found too, for the pages that are flagged.
+
+"Read the close-ups" (`agent/close_ups.py`) is for a line that is too small or blurred on the scan, or in a
+language that the user doesn't know:
+
+- The user photographs the line and saves the photo in `closeups/`, beside the scans, as
+  `<page> line <number>`. It is fetched from beside the original scans like a new scan.
+- The model for the pages in Review reads it together with the line on the scan. It says what the line is, how
+  sure it is, and why, and whether a text that is quoted there, such as a Bible verse, agrees.
+- That is the suggestion of the question from then on, with the photo above it. The user decides; the agent
+  leaves such a line alone. What can't be made out is no suggestion.
+- Each photo is read once, only when the button is pressed, and the button says about what it costs. The
+  limit for a line is $0.15. The page itself stays as it is.
+
+The app gives the names for new scans, missing pages and close-ups, each with a button to copy it. They are
+without the ending, which may differ and which Windows may hide.
 
 "Look at each one" takes a group apart. For books that no agent looks after, pages in Review are asked
 about too.

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from agent import commands, costs, jobs
-from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Worker, _named,
+from agent.book_run import (DEFAULT_EFFORT, DEFAULT_MODEL, Worker, named,
                             agent_name, layout_of, measured, out_of_date,
                             price_mark, process, run_book)
 from agent.chat import Answer, ModelError, Tool, open_chat
@@ -528,7 +528,7 @@ def calibrate(model: str = DEFAULT_MODEL, effort: str = DEFAULT_EFFORT,
     opener(price.provider, model, effort, "Test", [], ["Test"]).count()
     fresh = known and not out_of_date(known, price)
     if not (whole_book and fresh):
-        with costs.only_run(), _named(agent_name(model)):
+        with costs.only_run(), named(agent_name(model)):
             known = _measure(model, effort, say, opener)
         if known is None:
             return False

@@ -341,7 +341,7 @@ class Worker:
         and Stopped."""
         if self.follow.stopped():
             raise Stopped
-        with _named(agent_name(self.spending[job.kind].price.model)):
+        with named(agent_name(self.spending[job.kind].price.model)):
             return self._do(job)
 
     def _do(self, job: Job) -> Outcome:
@@ -398,7 +398,7 @@ class Worker:
         read, became = second_reading.readings(outcome.text), {}
         position = {page["filename"]: i
                     for i, page in enumerate(project["pages"], 1)}
-        with _named(agent_name(price.model)):
+        with named(agent_name(price.model)):
             for number, line in enumerate(lines, 1):
                 if number not in read:
                     continue
@@ -496,7 +496,7 @@ def run_book(folder: str, model: str | None = None,
                "Test", [], ["Test"]).count()
     result = measured_together(engines)
     names = dict.fromkeys(engine.price.model for engine in used.values())
-    with costs.only_run(), _named(agent_name(", ".join(names))):
+    with costs.only_run(), named(agent_name(", ".join(names))):
         # What the work costs is known once the book is processed
         run_limit = Limit("this run", limit if limit is not None else
                           max(spare, _UNMEASURED))
@@ -597,7 +597,7 @@ def describe_work(work: dict[str, list[int]], engines: dict[str, Engine],
 
 
 @contextmanager
-def _named(name: str):
+def named(name: str):
     """The name that the journal and the issues give."""
     before, lock.holder_name = lock.holder_name, name
     try:
@@ -639,7 +639,7 @@ def _set_up(worker: Worker, done: Done) -> None:
     worker.say(f"Setup: {words}")
     worker.follow.progress("Processing the book", worker.spent)
     if not open_book(worker.folder)["setup"]:
-        with _named(agent_name(worker.spending[SETUP].price.model)):
+        with named(agent_name(worker.spending[SETUP].price.model)):
             set_setup(worker.folder, [], "The setup did not get done. Steps "
                       "without a reason are as for any book.")
 
@@ -844,7 +844,7 @@ def _see_to(worker: Worker, done: Done, what: str) -> bool:
         return False
     if what in _other_steps(project, worker.folder):
         cfg = find_stage(open_book(worker.folder), what)
-        with _named(agent_name(worker.spending[SETUP].price.model)):
+        with named(agent_name(worker.spending[SETUP].price.model)):
             for position in found if cfg["enabled"] else ():
                 own = page_overrides(project["pages"][position - 1][
                     "transforms"])[what]

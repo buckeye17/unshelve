@@ -74,7 +74,7 @@ def layout() -> dmc.MantineProvider:
             html.Div(id="outdated"),
             html.Div(id="notice"),
             html.Main(id="screen"),
-            html.Div(html.P("Working on this page…"), id="busy",
+            html.Div(html.P("Working on it…"), id="busy",
                      className="busy"),
         ], className="desk"))
 

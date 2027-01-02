@@ -9,6 +9,7 @@ from dash import Output, ctx, html
 from dash.exceptions import PreventUpdate
 
 from agent.book_queue import QueueError
+from agent.chat import ModelError
 from agent.costs import CostError
 from agent.pictures import NoPicture
 from pipeline.edits import EditRefused
@@ -17,7 +18,7 @@ from store.lock import BookBusy
 
 # Their texts are for the user
 EXPECTED = (BookError, BookBusy, EditRefused, QueueError, CostError,
-            NoPicture, OSError)
+            ModelError, NoPicture, OSError)
 
 
 def notice(text: str, wrong: bool = False) -> list:

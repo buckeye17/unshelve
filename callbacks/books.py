@@ -11,6 +11,7 @@ from agent import book_queue as queue
 from agent import new_scans, preferences, shelf
 from callbacks.acting import EXPECTED, notice, pressed, redraw
 from components import books as screen
+from config import CLOSE_UPS_SUBDIR, RESCANS_SUBDIR
 
 
 @callback(
@@ -59,6 +60,10 @@ def cb_do(n_clicks):
     return redraw(), no_update
 
 
+# For what the user adds to the scans
+_FOLDERS = {"rescans": RESCANS_SUBDIR, "close-ups": CLOSE_UPS_SUBDIR}
+
+
 @callback(
     Output("notice", "children", allow_duplicate=True),
     Input({"type": "open-file", "book": ALL, "kind": ALL}, "n_clicks"),
@@ -70,7 +75,8 @@ def cb_open_file(n_clicks):
     try:
         folder = shelf.folder(wanted["book"])
         path = Path(folder) if wanted["kind"] == "folder" else \
-            new_scans.folder_of(folder) if wanted["kind"] == "rescans" else \
+            new_scans.folder_of(folder, _FOLDERS[wanted["kind"]]) \
+            if wanted["kind"] in _FOLDERS else \
             shelf.files(folder)[wanted["kind"]]
         show(path)
     except (KeyError, *EXPECTED):

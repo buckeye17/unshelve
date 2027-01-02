@@ -160,6 +160,16 @@ class Page(BaseModel):
     commit: Optional[str] = None
 
 
+class CloseUp(BaseModel):
+    """What a model read on a photo that the user took of a line (see
+    agent.close_ups)."""
+    file: str
+    taken: float                        # the time of the file
+    sure: str = ""                      # as a sentence
+    why: str = ""
+    settled: bool = True                # False: it could not be read
+
+
 class Issue(BaseModel):
     """Something the user has to settle before the book is exported (see
     store.issues)."""
@@ -184,6 +194,7 @@ class Issue(BaseModel):
     read: Optional[str] = None
     line: Optional[int] = None
     text: Optional[str] = None
+    close_up: Optional[CloseUp] = None
     # Kind "missing scan": how many scans there were
     scans: Optional[int] = None
 

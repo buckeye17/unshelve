@@ -111,7 +111,7 @@ def _add(project: dict, filename: str, kind: str, saw: str,
              "recommends": recommends, "by": lock.holder_name, "at": _now(),
              "state": OPEN, "answer": "", "note": "", "settled_at": None,
              "follow_up": None,
-             "read": None, "line": None, "text": None,
+             "read": None, "line": None, "text": None, "close_up": None,
              "scans": len(project["pages"]), **details}
     issues.append(issue)
     return issue
@@ -305,6 +305,39 @@ def second_reading_of_correction(input_dir, filename: str, line: int,
             "read": page.raw[line], "text": second, "line": line,
             "by": lock.holder_name, "by_user": False, "issue": None}, line)
         return Reading(second, False, True)
+
+
+# From here on a reading is taken for a neighbour of the line, if that is more
+# like it. Garbled lines have little in common with what they say
+_NEIGHBOUR = 0.6
+
+
+def read_from_close_up(input_dir, number: int, says: str,
+                       close_up: dict) -> str | None:
+    """What a model read on the user's own photo of a line is the suggestion
+    from now on. The user still decides. *close_up*: as store.project.CloseUp.
+    None where it did not read the line; then the question says why."""
+    with change(input_dir) as project:
+        issue = find_issue(project, number)
+        page = text_of(project, issue["page"])
+        line = line_of(issue, page)
+        if issue["state"] != OPEN or line is None:
+            return None
+        found = [SequenceMatcher(None, says.lower(), page.raw[k].lower(),
+                                 autojunk=False).ratio()
+                 if 0 <= k < len(page.raw) else 0.0
+                 for k in (line, line - 1, line + 1)]
+        wrong = f"It could not make out all of it, and read: {says}" \
+            if UNREADABLE in says else \
+            f"It seems to have read another line: {says}" \
+            if max(found[1:]) >= _NEIGHBOUR and max(found) != found[0] else ""
+        issue["close_up"] = {
+            **close_up, "settled": not wrong,
+            "why": " ".join(filter(None, (wrong, close_up["why"])))}
+        if wrong:
+            return None
+        issue["text"] = says
+        return says
 
 
 def hand_back(input_dir, number: int, why: str) -> None:

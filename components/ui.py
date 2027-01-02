@@ -74,8 +74,17 @@ def quiet(label, id_=None, pressed: bool | None = None,
                           className="quiet", **more)
     if pressed is not None:
         more["aria-pressed"] = "true" if pressed else "false"
-    return dmc.UnstyledButton(label, id=id_, className="quiet", n_clicks=0,
-                              **more)
+    if id_:
+        more["id"] = id_
+    return dmc.UnstyledButton(label, className="quiet", n_clicks=0, **more)
+
+
+def name_to_copy(name: str):
+    """What a file is to be called, with a button that copies it
+    (assets/keyboard.js)."""
+    return html.Span([html.Code(name), quiet(
+        "Copy", **{"data-copy": name, "aria-label": f"Copy {name}"})],
+        className="to-copy")
 
 
 def link(label, href: str, **more):

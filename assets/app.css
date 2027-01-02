@@ -206,6 +206,9 @@ aside li.now { font-weight: 700; }
 .reading { display: grid; grid-template-columns: 152px minmax(0, 1fr); gap: 16px; align-items: baseline; overflow-wrap: anywhere; }
 @media (max-width: 700px) { .reading { grid-template-columns: 1fr; gap: 0; } }
 .print { display: block; max-width: 100%; box-sizing: border-box; border: 1px solid var(--line); background: #FFF; }
+.photo { max-height: 60vh; }
+.to-copy { display: inline-flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+td .to-copy { margin-bottom: 6px; }
 td .print { width: 100%; margin-bottom: 8px; }
 .with-pictures { display: flex; flex-wrap: wrap; gap: 28px 40px; align-items: flex-start; }
 .words { flex: 1 1 340px; min-width: 0; display: flex; flex-direction: column; gap: 22px; overflow-wrap: anywhere; }

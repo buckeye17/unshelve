@@ -34,6 +34,11 @@ def line_address(number: int, issue: dict, project: dict, page: dict) -> str:
            f"-{bytes(_HIGHLIGHTER).hex()}"
 
 
+def close_up_address(number: int, issue: dict) -> str:
+    return f"/picture/{number}/close-up/{issue['id']}" \
+           f"?s={issue['close_up']['taken']}"
+
+
 def _stamp(project: dict, page: dict, view: str) -> str:
     folder, name = Path(project["input_dir"]), page["filename"]
     path = scan_path(folder, name) if view == SCAN else \
@@ -143,3 +148,15 @@ def register(server) -> None:
         except (BookError, NoPicture, OSError):
             image = None
         return abort(404) if image is None else send(image, _LARGE)
+
+    @server.route("/picture/<int:number>/close-up/<int:issue>")
+    def close_up_route(number: int, issue: int):
+        from agent import close_ups
+        try:
+            folder = shelf.folder(number)
+            photo = close_ups.photo_of(
+                folder, find_issue(read_book(folder), issue))
+            image = photo and close_ups.open_photo(photo)
+        except (BookError, OSError):
+            image = None
+        return send(image, _LARGE) if image else abort(404)

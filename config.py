@@ -11,6 +11,7 @@ IMAGES_SUBDIR = "jpgs"
 # Beside the scans: pages that were scanned again. Each is used in place of the
 # scan with its name, which stays as it is.
 RESCANS_SUBDIR = "rescans"
+CLOSE_UPS_SUBDIR = "closeups"       # photos of single lines
 
 
 def gpu_available() -> bool:
