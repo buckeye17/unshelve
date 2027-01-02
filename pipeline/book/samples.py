@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from config import images_dir
+from config import scan_path
 
 MOST = 12
 
@@ -53,11 +53,11 @@ def pick(project: dict, count: int = MOST) -> list[tuple[int, str]]:
     pages = [(i, page) for i, page in enumerate(project["pages"], 1)
              if not page.get("is_blank") and not page.get("left_out")
              and not is_cover(page)]
-    folder = images_dir(Path(project["input_dir"]))
+    folder = project["input_dir"]
     # The first and last scans are covers more often than not
     inner = pages[1:-1] if len(pages) > count + 2 else pages
     with ThreadPoolExecutor(_READERS) as pool:
-        scans = pool.map(lambda one: look(folder / one[1]["filename"]), inner)
+        scans = pool.map(lambda one: look(scan_path(folder, one[1]["filename"])), inner)
         seen = {i: scan for (i, _), scan in zip(inner, scans) if scan}
     return sorted(choose(seen, count).items())
 

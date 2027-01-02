@@ -16,7 +16,7 @@ from PIL import Image
 import page_images
 import runtime
 from agent import book_queue as queue
-from agent import commands, costs, preferences, shelf
+from agent import commands, costs, new_scans, preferences, shelf
 from callbacks import acting, shell
 from callbacks import book as book_does
 from callbacks import books as books_do
@@ -26,7 +26,7 @@ from callbacks import settings as settings_do
 from components import book as book_screen
 from components import books as books_screen
 from components import questions as question_screen
-from pipeline import edits
+from config import scan_path
 from store import book as books
 from store import changes, issues, journal, lock, questions
 from store.cache import ImageCache
@@ -425,42 +425,105 @@ def test_a_page_in_review_is_flagged(book, number, press):  # noqa: F811
     assert books.read_book(book)["pages"][1]["follow_up"] is None
 
 
-def test_a_page_that_was_scanned_again(book, number, press, tmp_path,  # noqa: F811
-                                       monkeypatch):
-    started, again = [], []
-    monkeypatch.setattr(runtime, "submit_pipeline",
-                        lambda folder, only_new: started.append(only_new))
-    monkeypatch.setattr(edits, "reset_page",
-                        lambda folder, name: again.append(name))
-    commands.raise_issue(str(book), "2", "page", saw="Blurred", recommends="?")
-    cache = ImageCache(book / ".unshelve")
-    scan = book / "s2.png"
-    cache.save_blank("s2.png", {"mtime": scan.stat().st_mtime})
-    asked, *_ = _answer(press, number, question_screen.FLAG, text="Again")
-    at = _at(number, _open(book)[0])
+def _scanned(folder, name, at, pixels=255):
+    """A scan that was made at this time."""
+    folder.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(np.full((60, 42, 3), pixels, np.uint8)).save(folder / name)
+    os.utime(folder / name, (at, at))
 
-    def process():
-        return str(_answer(press, number, question_screen.NEW_SCAN, asked,
-                           at=at)[2])
-    assert "There is no new scan" in process() and not again
-    later = time.time() + 60
-    os.utime(scan, (later, later))
-    process()
-    assert again == ["s2.png"] and started == [True]
+
+@pytest.fixture
+def started(book, monkeypatch):  # noqa: F811
+    """What was processed: (only new, also). The scans there are the ones
+    that the book was made of."""
+    runs = []
+    monkeypatch.setattr(runtime, "submit_pipeline", lambda folder, only_new,
+                        also=(): runs.append((only_new, list(also))))
+    for scan in book.glob("*.png"):
+        ImageCache(book / ".unshelve").save_blank(
+            scan.name, {"mtime": scan.stat().st_mtime})
+    return runs
+
+
+def _take(press, number, asked=None, at=None) -> str:
+    """What the app says to the button for new scans."""
+    asked, _, problem = _answer(press, number, question_screen.NEW_SCAN, asked,
+                                at=at or _at(number))
+    return asked["last"]["says"] if problem == [] else str(problem)
+
+
+def test_pages_that_were_scanned_again(book, number, press, started):  # noqa: F811
+    for page in "24":
+        commands.raise_issue(str(book), page, "page", saw="Blurred",
+                             recommends="?")
+        asked, *_ = _answer(press, number, question_screen.FLAG, text="Again")
+    shown = _screen(_at(number), asked)
+    assert "Process the new scans" in shown and "'rescans'" in shown
+    assert "There is no new scan" in _take(press, number) and not started
+    # Older than the first scan, and another kind of image
+    _scanned(book / "rescans", "s2.jpg", 1_000_000)
+    assert _take(press, number) == "New scan of page 2."
+    assert started == [(True, ["s2.png"])]
+    assert scan_path(book, "s2.png") == book / "rescans" / "s2.jpg"
     # It may still not be right: the user decides
-    assert ": Again" in _screen(at, asked)
-    # In a copy of the book, the new scan may have been put beside the old ones
-    cache.save_blank("s2.png", {"mtime": later})
-    library = tmp_path / "library"
-    library.mkdir()
-    (library / "s2.png").write_bytes(b"new")
+    assert len(_open(book)) == 2
+    ImageCache(book / ".unshelve").save_blank("s2.png", {"mtime": 1_000_000})
+    assert "It has a new scan now." in _screen(_at(number), asked)
+    assert "There is no new scan" in _take(press, number)
+    # In place of the first one; of a page that was not flagged; of no page
+    _scanned(book, "s6.png", 1_000_000)
+    _scanned(book / "rescans", "s8.png", 1_000_000)
+    _scanned(book / "rescans", "s66.png", 1_000_000)
+    says = _take(press, number, at=_at(number, _open(book)[0]))
+    assert "New scans of pages 4 and 6. Page 6 was not flagged." in says
+    assert "No page is called s66.png, so it was added as page 5" in says
+    assert started[1:] == [(True, ["s6.png", "s8.png"])]
+    books.set_blank(book, ["s4.png"], True)
+    _scanned(book / "rescans", "s4.png", 1_000_000)
+    assert "Page 3 has a new scan, but is marked as blank" \
+        in _take(press, number)
+
+
+def test_the_follow_ups_show_how_far_new_scans_are(book, number, press,  # noqa: F811
+                                                   monkeypatch):
+    commands.raise_issue(str(book), "2", "page", saw="Blurred", recommends="?")
+    _answer(press, number, question_screen.FLAG)
+    one, every = _at(number, _open(book)[0]), _at(number)
+    assert [shell.cb_screen(at, None, None, "")[2] for at in (every, one)] \
+        == [None, False]
+    monkeypatch.setattr(book_screen, "running", lambda folder: "1 of 2 pages")
+    for at in (every, one):
+        assert "1 of 2 pages" in _screen(at)
+        assert "Process the new scan" not in _screen(at)
+    # Drawn anew for each page there, but not under the user's hands here
+    assert [shell.cb_screen(at, None, None, "")[2] for at in (every, one)] \
+        == ["1 of 2 pages", True]
+
+
+def test_new_scans_beside_the_originals_are_fetched(book, number, press,  # noqa: F811
+                                                    started, tmp_path):
+    """For a book that is worked on in a copy."""
+    commands.raise_issue(str(book), "2", "page", saw="Blurred", recommends="?")
+    _answer(press, number, question_screen.FLAG)
+    library = tmp_path / "library" / "jpgs"
+    for scan in book.glob("*.png"):
+        _scanned(library, scan.name, scan.stat().st_mtime)
     (book / "source.unshelve.json").write_text(
-        json.dumps({"source": str(library)}))
-    os.utime(library / "s2.png", (later - 99, later - 99))
-    assert "There is no new scan" in process()
-    os.utime(library / "s2.png", (later + 60, later + 60))
-    process()
-    assert len(again) == 2 and scan.read_bytes() == b"new"
+        json.dumps({"source": str(library.parent)}))
+    assert new_scans.folder_of(book) == book / "rescans"
+    assert "There is no new scan" in _take(press, number)
+    later = time.time() + 60
+    _scanned(library / "rescans", "s2.png", later, pixels=9)
+    assert new_scans.folder_of(book) == library / "rescans"
+    assert _take(press, number) == "New scan of page 2."
+    assert np.array(Image.open(book / "rescans" / "s2.png")).max() == 9
+    # A newer one here stays; without the drive, it counts as well
+    _scanned(book / "rescans", "s2.png", later + 60, pixels=5)
+    library.parent.rename(tmp_path / "gone")
+    assert _take(press, number) == "New scan of page 2."
+    (tmp_path / "gone").rename(library.parent)
+    assert _take(press, number) == "New scan of page 2."
+    assert np.array(Image.open(book / "rescans" / "s2.png")).max() == 5
 
 
 # ── What the agent did ────────────────────────────────────────────────────────

@@ -35,6 +35,7 @@ from agent.conversation import FINISHED, converse
 from agent.costs import CostError, Limit, OverLimit, Spending
 from agent.jobs import CLEAN, FLAGGED, KIND_NAMES, KINDS, TEXT
 from agent.toolbox import as_tool
+from config import scan_path
 from pipeline.book.corrections import _distance, _ratio
 from pipeline.book.review import shape
 from store.book import (change, find_page, find_scans, find_stage, open_book,
@@ -136,7 +137,7 @@ def _copy_scans(book: str, folder: Path) -> None:
                         f"folder that has the books.")
     (folder / "jpgs").mkdir(parents=True, exist_ok=True)
     for scan in find_scans(source):     # the folder can hold other things too
-        shutil.copy2(scan, folder / "jpgs" / scan.name)
+        shutil.copy2(scan_path(source, scan.name), folder / "jpgs" / scan.name)
 
 
 def _process_with_text(folder: Path, say) -> None:
@@ -185,9 +186,10 @@ def _working_copy(book: str, round: int, wanted: list[Item],
     (folder / "jpgs").mkdir()
     for scan in find_scans(source):
         try:        # nothing ever writes to a scan
-            os.link(scan, folder / "jpgs" / scan.name)
+            os.link(scan_path(source, scan.name), folder / "jpgs" / scan.name)
         except OSError:
-            shutil.copy2(scan, folder / "jpgs" / scan.name)
+            shutil.copy2(scan_path(source, scan.name),
+                         folder / "jpgs" / scan.name)
     stems = {Path(name).stem for name in names if name}
     for file in (source / ".unshelve").iterdir():
         if file.is_file() and file.suffix != ".lock" and (

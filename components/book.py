@@ -47,12 +47,6 @@ def make(number: int):
     ], className="screen")
 
 
-def is_processed(number: int) -> bool:
-    """Whether this app processes the book just now."""
-    run = _run(shelf.folder(number))
-    return bool(run and run["running"])
-
-
 def state(number: int) -> list:
     """What the screen shows that changes by itself."""
     folder = shelf.folder(number)
@@ -66,7 +60,7 @@ def state(number: int) -> list:
     # A book that is worked on changes all the time; how far it is, is enough
     at_work = book.get("state") == queue.WORKING
     return [None if at_work else stamp, book.get("state"), book.get("says"),
-            _running(folder), [str(p) for p in shelf.files(folder).values()]]
+            running(folder), [str(p) for p in shelf.files(folder).values()]]
 
 
 # ── The head ──────────────────────────────────────────────────────────────────
@@ -116,7 +110,7 @@ def _what_to_do(number: int, project: dict, book: dict | None, known):
     files = shelf.files(folder, book)
     show = key("F", "Open the folder", {
         "type": "open-file", "book": number, "kind": "folder"})
-    if _running(folder):
+    if running(folder):
         return keys(_do("S", "Stop processing", "stop")
                     if runtime.running_book() else None, show)
     at = book and book["state"]
@@ -176,7 +170,7 @@ def _run(folder) -> dict | None:
     return runtime.poll_pipeline(seen=1 << 60)[0]
 
 
-def _running(folder) -> str | None:
+def running(folder) -> str | None:
     """What this app itself does with the book just now: not the agent."""
     export = runtime.poll_export()
     if not export.get("done", True) \
@@ -190,9 +184,16 @@ def _running(folder) -> str | None:
         if run["cancelling"] else f"{says}: {run[done]} of {run[total]} pages"
 
 
+def run_ended(folder) -> list[str]:
+    """What went wrong when this app last processed the book."""
+    run = _run(folder)
+    return [*filter(None, (*run["errors"][:5], run["text_error"]))] \
+        if run else []
+
+
 def _going_on(project: dict, book: dict | None) -> list:
     folder = project["input_dir"]
-    if says := _running(folder):
+    if says := running(folder):
         return [typed([says])]
     lines = []
     if book and book["state"] == queue.WORKING:
@@ -214,8 +215,7 @@ def _going_on(project: dict, book: dict | None) -> list:
         lines += filter(None, (ended["error"] and
                                f"The files were not made: {ended['error']}",
                                ended["warning"]))
-    if run := _run(folder):
-        lines += filter(None, (*run["errors"][:5], run["text_error"]))
+    lines += run_ended(folder)
     return [html.P(line) for line in lines]
 
 
@@ -388,7 +388,7 @@ def _differently(project: dict, config: dict) -> str | None:
 
 def _again(project: dict, book: dict | None) -> list:
     from version import makes_pages_anew
-    if book and book["state"] != queue.DONE or _running(project["input_dir"]) \
+    if book and book["state"] != queue.DONE or running(project["input_dir"]) \
             or unprocessed_pages(project):
         return []
     record = project.get("processed")

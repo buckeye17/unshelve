@@ -13,6 +13,30 @@ def test_images_dir_prefers_jpgs_subfolder(tmp_path):
     assert images_dir(tmp_path) == tmp_path / "jpgs"
 
 
+def test_a_rescan_is_used_in_place_of_the_scan(tmp_path):
+    from config import scan_path
+    from pipeline.book.covers import is_outer_scan
+    from store.book import find_scans
+    scans, again = tmp_path / "jpgs", tmp_path / "jpgs" / "rescans"
+    again.mkdir(parents=True)
+    for name in ("a.jpg", "b.jpg", "b.png", "c.jpg", "d.jpg"):
+        (scans / name).touch()
+    for name in ("b.png", "c.PNG", "bb.jpg", "notes.txt"):
+        (again / name).touch()
+    assert scan_path(tmp_path, "a.jpg") == scans / "a.jpg"
+    assert scan_path(tmp_path, "b.jpg") == scans / "b.jpg"     # another page
+    assert scan_path(tmp_path, "b.png") == again / "b.png"
+    assert scan_path(tmp_path, "c.jpg") == again / "c.PNG"
+    assert scan_path(tmp_path, "bb.jpg") == again / "bb.jpg"
+    # One for each page, with the page's name
+    assert [f.name for f in find_scans(tmp_path)] \
+        == ["a.jpg", "b.jpg", "b.png", "bb.jpg", "c.jpg", "d.jpg"]
+    # Only the ends of the book can be covers, not those of rescans
+    (again / "d.png").touch()
+    assert [is_outer_scan(again / name) for name in ("b.png", "d.png")] \
+        == [False, True]
+
+
 def test_images_dir_falls_back_to_flat_folder(tmp_path):
     from config import images_dir
     assert images_dir(tmp_path) == tmp_path

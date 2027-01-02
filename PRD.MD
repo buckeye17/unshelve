@@ -212,9 +212,16 @@ agent's list, or were opened by hand.
 "Flag for follow-up" puts a question aside, with a note if the user writes one, and the next one
 follows. The flag is kept in the book (`follow_up` of an issue, or of a page in Review), and the question
 stays open: the book is not exported before it is answered. When all others are answered, the flagged ones
-are listed. "Process the new scan" (`agent/new_scans.py`) is for a page that was scanned again under the
-same name: it is processed without what was set by hand for the old scan, and its text is read again. In a
-book that is worked on in a copy, the new scan may be put into either folder; the newer one counts.
+are listed. "Process the new scans" (`agent/new_scans.py`) takes in every page that was scanned again:
+
+- The new scans are in `rescans/`, beside the first ones (`jpgs/rescans/`), under the same names. They are
+  used in place of the first scans, which stay (`config.scan_path`). The kind of image may differ.
+- One whose name is of no page is added as a page, where its name belongs, and the user is told.
+- A page with a new scan counts as not processed (`store.book.unprocessed_pages`), so that no book is made
+  with the old one. It is processed without what was set by hand for the old scan, and its text is read again.
+- For a book that is worked on in a copy, new scans are fetched from beside the original ones too. The newer
+  one counts. Nothing is written there.
+- A scan that was replaced in `jpgs/` itself is found too, for the pages that are flagged.
 
 "Look at each one" takes a group apart. For books that no agent looks after, pages in Review are asked
 about too.

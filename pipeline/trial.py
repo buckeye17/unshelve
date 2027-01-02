@@ -59,11 +59,11 @@ def run(project: dict, pages: list[dict], size: tuple[int, int],
 
 
 def _worker(args: tuple) -> Tried:
-    from config import images_dir
+    from config import scan_path
     from store.cache import load_image
     from store.project import page_overrides
     input_dir, page, configs, trial, step, size = args
-    path = images_dir(Path(input_dir)) / page["filename"]
+    path = scan_path(input_dir, page["filename"])
     overrides = page_overrides(page["transforms"])
     overrides.pop(step, None)
     at = next((i for i, c in enumerate(configs) if c["stage"] == step), 0)

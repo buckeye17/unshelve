@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 from config import (CACHE_DIR_NAME, DEFAULT_STAGE_CONFIGS, PROJECT_FILE_NAME,
-                    STAGE_ORDER, SUPPORTED_EXTENSIONS, images_dir)
+                    RESCANS_SUBDIR, STAGE_ORDER, images_dir, images_in, scan_path)
 from store import lock
 from store.cache import ImageCache
 from store.lock import BookBusy, book_lock
@@ -59,9 +59,16 @@ def open_book(input_dir, notices: list[str] | None = None) -> dict:
 
 
 def find_scans(input_dir) -> list[Path]:
-    """The page images: in jpgs/, or in the folder itself."""
-    return sorted((f for f in images_dir(input_dir).iterdir()
-                   if f.suffix.lower() in SUPPORTED_EXTENSIONS),
+    """An image for each page: those in jpgs/, or in the folder itself, and
+    those in rescans/ that are of no page there. The others in rescans/ are
+    found by config.scan_path."""
+    folder = images_dir(input_dir)
+    if not folder.is_dir():
+        raise FileNotFoundError(folder)
+    first = images_in(folder)
+    known = {f.stem.lower() for f in first}
+    return sorted([*first, *(f for f in images_in(folder / RESCANS_SUBDIR)
+                             if f.stem.lower() not in known)],
                   key=lambda f: f.name)
 
 
@@ -88,10 +95,53 @@ def kept_pages(project: dict) -> list[dict]:
 
 
 def unprocessed_pages(project: dict) -> list[dict]:
-    """The pages a run still has to make an image for."""
+    """The pages a run still has to make an image for, also because they were
+    scanned again."""
     cache = ImageCache(Path(project["input_dir"]) / CACHE_DIR_NAME)
+    again = {page["filename"] for page in scanned_again(project)}
     return [page for page in kept_pages(project) if not page.get("is_blank")
-            and not cache.processed_path(page["filename"]).exists()]
+            and (page["filename"] in again or
+                 not cache.processed_path(page["filename"]).exists())]
+
+
+def scanned_again(project: dict) -> list[dict]:
+    """The pages with a scan in rescans/ that was not processed yet."""
+    folder = project["input_dir"]
+    there = {f.stem.lower() for f in images_in(
+        images_dir(folder) / RESCANS_SUBDIR)}
+    return [page for page in project["pages"]
+            if Path(page["filename"]).stem.lower() in there
+            and scan_path(folder, page["filename"]).parent.name == RESCANS_SUBDIR
+            and is_new_scan(folder, page["filename"])]
+
+
+# Seconds: some drives keep the time of a file only roughly
+CLOCKS_DIFFER = 2
+
+
+def is_new_scan(input_dir, filename: str) -> bool:
+    """Whether the page's scan is another one than that which was processed."""
+    scan = scan_path(input_dir, filename)
+    cache = ImageCache(Path(input_dir) / CACHE_DIR_NAME)
+    try:
+        now = scan.stat().st_mtime
+        # The pass that looks for blank pages notes which scan it looked at
+        seen = (cache.load_blank(filename) or {}).get("mtime")
+        if seen is not None:
+            return abs(now - seen) > CLOCKS_DIFFER
+        return scan.parent.name == RESCANS_SUBDIR \
+            or now > cache.processed_path(filename).stat().st_mtime
+    except OSError:
+        return scan.exists()
+
+
+def drop_choices(input_dir, filenames) -> None:
+    """Forget what was set by hand on these pages, as their scans are others
+    now. They are about to be processed."""
+    with change(input_dir) as project:
+        for name in filenames:
+            page = find_page(project, name)
+            page["transforms"], page["cropped_as"] = store_transforms({}), None
 
 
 def _read(input_dir: Path, set_aside: bool = False,

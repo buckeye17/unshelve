@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
-from config import CACHE_DIR_NAME, images_dir
+from config import CACHE_DIR_NAME, scan_path
 from store.cache import ImageCache
 
 FINISHED, SCAN, CROPPING, SMALL = "finished", "scan", "cropping", "small"
@@ -34,7 +34,7 @@ def line_address(number: int, issue: dict, project: dict, page: dict) -> str:
 
 def _stamp(project: dict, page: dict, view: str) -> str:
     folder, name = Path(project["input_dir"]), page["filename"]
-    path = images_dir(folder) / name if view == SCAN else \
+    path = scan_path(folder, name) if view == SCAN else \
         ImageCache(folder / CACHE_DIR_NAME).processed_path(name)
     try:
         stamp = f"{path.stat().st_mtime_ns:x}"

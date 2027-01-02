@@ -30,9 +30,8 @@ _MIN_COLOUR_FRAC = 0.03
 
 @lru_cache(maxsize=8)
 def _outer_scans(folder: str, _mtime: float) -> frozenset[str]:
-    from config import SUPPORTED_EXTENSIONS
-    names = sorted(f.name for f in Path(folder).iterdir()
-                   if f.suffix.lower() in SUPPORTED_EXTENSIONS)
+    from config import images_in
+    names = [f.name for f in images_in(folder)]
     return frozenset((names[0], names[-1])) if len(names) > 2 else frozenset()
 
 
@@ -40,12 +39,16 @@ def is_outer_scan(file_path: str | Path | None) -> bool:
     """True for the first and the last scan in the book's folder."""
     if not file_path:
         return False
+    from config import RESCANS_SUBDIR
     path = Path(file_path)
+    # A page that was scanned again is where the first scan of it was
+    folder = path.parent.parent if path.parent.name == RESCANS_SUBDIR \
+        else path.parent
     try:
-        return path.name in _outer_scans(str(path.parent),
-                                         path.parent.stat().st_mtime)
+        outer = _outer_scans(str(folder), folder.stat().st_mtime)
     except OSError:
         return False
+    return path.stem.lower() in {Path(name).stem.lower() for name in outer}
 
 
 def looks_like_cover(image: np.ndarray) -> bool:

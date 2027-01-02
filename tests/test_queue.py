@@ -521,6 +521,12 @@ def test_a_page_scanned_again_stays_in_the_copy(read, remote):
     os.utime(original, (later + 60, later + 60))
     bring()
     assert scan.read_bytes() == b"newer"
+    (read / "jpgs" / "rescans").mkdir()
+    (read / "jpgs" / "rescans" / "s1.png").write_bytes(b"again")
+    bring()
+    assert (scan.parent / "rescans" / "s1.png").read_bytes() == b"again"
+    assert (scan.parent / "s1.png").read_bytes() \
+        == (read / "jpgs" / "s1.png").read_bytes()
 
 
 def test_books_of_the_same_name_do_not_meet(read, remote, tmp_path):

@@ -8,6 +8,7 @@ from urllib.parse import unquote
 from dash import Input, Output, State, callback, clientside_callback, no_update
 from dash.exceptions import PreventUpdate
 
+from agent import shelf
 from callbacks.acting import EXPECTED, redraw
 from components import shell
 from components.ui import heading, key, keys, sheet, soft
@@ -76,8 +77,10 @@ def _state(pathname: str):
     if not match or match[2] and not match[2].startswith("follow-up"):
         return None
     try:
-        if match[2]:    # until the text of a new scan has been read
-            return book.is_processed(int(match[1]))
+        if match[2]:    # how far the new scans are
+            says = book.running(shelf.folder(int(match[1])))
+            # While the user may be typing an answer, only whether they are
+            return bool(says) if match[3] else says
         return book.state(int(match[1]))
     except EXPECTED as exc:
         return str(exc)

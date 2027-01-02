@@ -8,6 +8,9 @@ from pathlib import Path
 # layout); a flat folder of images is also accepted. Everything else — the
 # .unshelve cache, the project file, export outputs — lives at the top level.
 IMAGES_SUBDIR = "jpgs"
+# Beside the scans: pages that were scanned again. Each is used in place of the
+# scan with its name, which stays as it is.
+RESCANS_SUBDIR = "rescans"
 
 
 def gpu_available() -> bool:
@@ -35,6 +38,29 @@ def images_dir(input_dir) -> Path:
     p = Path(input_dir)
     sub = p / IMAGES_SUBDIR
     return sub if sub.is_dir() else p
+
+
+def images_in(folder) -> list[Path]:
+    """The images in this very folder, by name; none if there is no folder."""
+    try:
+        return sorted((f for f in Path(folder).iterdir()
+                       if f.suffix.lower() in SUPPORTED_EXTENSIONS),
+                      key=lambda f: f.name)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def scan_path(input_dir, filename: str) -> Path:
+    """Where the scan of a page is: the one in rescans/, or else the first
+    one. A page scanned again may have become another kind of image, such as
+    .png for a .jpg."""
+    folder = images_dir(input_dir)
+    first, again = folder / filename, folder / RESCANS_SUBDIR / filename
+    if again.exists():
+        return again
+    return next((f for f in images_in(again.parent)
+                 if f.stem.lower() == first.stem.lower()
+                 and not (folder / f.name).exists()), first)
 
 
 BASE_DIR = Path(__file__).parent

@@ -6,7 +6,7 @@ from urllib.parse import unquote
 
 from dash import ALL, Input, Output, State, callback, ctx, no_update
 
-from agent import shelf
+from agent import new_scans, shelf
 from callbacks.acting import BLOCK_CLICKS, EXPECTED, notice, pressed, redraw
 from components.questions import (BACK, EACH, FLAG, NEW_SCAN, name_of, progress,
                                   questions_of)
@@ -68,7 +68,13 @@ def _carry_out(number: int, asked: dict, choice: str, chosen: set | None,
     then."""
     folder = shelf.folder(number)
     project = read_book(folder)
-    now = next((q for q in questions_of(project, number, asked)
+    found = questions_of(project, number, asked)
+    if choice == NEW_SCAN:
+        return {**asked, "last": {"says": new_scans.take(
+            folder, list(dict.fromkeys(
+                i["page"] for q in found for i in q.issues
+                if q.follow_up is not None)))}}
+    now = next((q for q in found
                 if (q.key if q.follow_up is not None else "") == flagged), None)
     if now is None:
         raise IssueError("This question is not open any more.")
@@ -84,12 +90,6 @@ def _carry_out(number: int, asked: dict, choice: str, chosen: set | None,
         questions.flag(folder, names, text)
         return {**asked, "last": {
             "flagged": names, "says": f"Flagged for follow-up: {name}."}}
-    if choice == NEW_SCAN:
-        from agent import new_scans
-        new_scans.take(folder, list(dict.fromkeys(
-            i["page"] for i in now.issues
-            if chosen is None or i.get("id", i["page"]) in chosen)))
-        return {**asked, "last": None}
     added = choice == FIXED and now.kind == questions.GAP
     if added:
         _look_for_new_scans(folder, now.issues[0])
@@ -106,9 +106,10 @@ def _look_for_new_scans(folder: str, issue: dict) -> None:
     """The user has put the missing scan into the folder: add it to the book.
     Raises IssueError when there is none."""
     from store.book import open_book
+    new_scans.fetch(folder)
     if len(open_book(folder)["pages"]) <= (issue["scans"] or 0):
-        raise IssueError(f"There is no new scan in the folder. Put it beside "
-                         f"the others, with a name that comes right after "
+        raise IssueError(f"There is no new scan. Save it in the folder for "
+                         f"rescans, with a name that comes right after "
                          f"{issue['page']}.")
 
 

@@ -186,10 +186,10 @@ def reapply_page_with_override(
     from pipeline.registry import get_tool, page_tool
     from store.cache import ImageCache, load_image
     from store.project import page_overrides, store_entry
-    from config import images_dir
+    from config import scan_path
 
     cache = ImageCache(input_dir / ".unshelve")
-    file_path = str(images_dir(input_dir) / filename)
+    file_path = str(scan_path(input_dir, filename))
     current = load_image(Path(file_path))
 
     stored = stored_transforms or {}
@@ -255,11 +255,11 @@ def reset_page(input_dir: Path, filename: str,
                stage_configs: list[dict]) -> dict:
     """Process one page again with the book's settings, dropping every choice
     made for it alone. Returns its transforms in store format."""
-    from config import images_dir
+    from config import scan_path
     from store.cache import ImageCache, load_image
     from store.project import store_transforms
 
-    path = images_dir(input_dir) / filename
+    path = scan_path(input_dir, filename)
     transforms = process_page(
         load_image(path), [c for c in stage_configs if c["stage"] != "ocr"],
         file_path=str(path), cache_dir=Path(input_dir) / ".unshelve",
@@ -275,7 +275,7 @@ def ensure_stage_image(input_dir: Path, filename: str,
     """Path of the page's image as it left stage *upto*, recreated from the
     stored values when a batch run did not keep it. None when the stage has
     no stored result (nothing to show)."""
-    from config import images_dir
+    from config import scan_path
     from pipeline.registry import get_tool
     from store.cache import ImageCache, load_image
 
@@ -286,7 +286,7 @@ def ensure_stage_image(input_dir: Path, filename: str,
     stored = transforms or {}
     if not (stored.get(upto) or {}).get("params"):
         return None
-    scan = images_dir(input_dir) / filename
+    scan = scan_path(input_dir, filename)
     if not scan.exists():
         return None
 
@@ -451,20 +451,19 @@ def process_all(
 
 def _process_all(project: dict, stage_configs: list[dict], progress_queue,
                  scope: str, all_pages: list[dict] | None, cancel) -> None:
-    from config import images_dir
+    from config import scan_path
     from store.project import page_overrides
     from version import run_record
 
     input_dir = Path(project["input_dir"])
     record = run_record()       # the workers load the code as it is now
-    img_dir = images_dir(input_dir)
     cache_dir = input_dir / ".unshelve"
     pages = project["pages"]
 
     args_list = [
         (
             page["index"],
-            str(img_dir / page["filename"]),
+            str(scan_path(input_dir, page["filename"])),
             page["filename"],
             stage_configs,
             str(cache_dir),

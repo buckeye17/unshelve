@@ -699,9 +699,9 @@ def _made_by_older_code(project: dict) -> int:
 def _unfinished(project: dict) -> bool:
     """Whether an image or a text is missing."""
     cache = _cache(project)
-    return any(not cache.processed_path(page["filename"]).exists()
-               or not cache.ocr_path(page["filename"]).exists()
-               for page in kept_pages(project) if not page.get("is_blank"))
+    return bool(commands.unprocessed_pages(project)) or any(
+        not cache.ocr_path(page["filename"]).exists()
+        for page in kept_pages(project) if not page.get("is_blank"))
 
 
 def process(folder: str, say, follow: Follow = Follow(), *,

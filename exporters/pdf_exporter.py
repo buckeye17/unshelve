@@ -89,10 +89,9 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
         output_path: Destination .pdf file path.
     """
     from store.cache import ImageCache, load_image
-    from config import images_dir
+    from config import scan_path
 
     input_dir = Path(project["input_dir"])
-    img_dir = images_dir(input_dir)
     cache = ImageCache(input_dir / ".unshelve")
 
     ml, mt, mr, mb = (float(settings.get(f"margin_{side}", 0))
@@ -152,7 +151,7 @@ def export_pdf(project: dict, settings: dict, output_path: Path) -> ExportResult
             image = cache.load_image(proc_path)
         else:
             try:
-                image = load_image(img_dir / filename)
+                image = load_image(scan_path(input_dir, filename))
             except Exception:       # damaged, or no longer there
                 unreadable.append(page["index"] + 1)
                 continue

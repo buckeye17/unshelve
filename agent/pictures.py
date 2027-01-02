@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from config import CACHE_DIR_NAME, images_dir
+from config import CACHE_DIR_NAME, scan_path
 from store.cache import ImageCache
 
 SCAN, FINISHED, BEFORE_CROP = "scan", "finished", "before_crop"
@@ -226,7 +226,7 @@ def page_image(project: dict, page: dict, view: str) -> tuple[Image.Image, str]:
                  FINISHED: "The finished page"}.get(
                      view, f"The page after the step {view}")
     if view == SCAN:
-        path = images_dir(input_dir) / filename
+        path = scan_path(input_dir, filename)
     elif view == FINISHED:
         if page.get("is_blank"):
             raise NoPicture("The page is marked as blank and comes out empty. "

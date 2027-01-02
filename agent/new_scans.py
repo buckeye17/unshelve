@@ -1,60 +1,112 @@
-"""A page that the user has scanned again, under the name it had before."""
+"""Pages that the user has scanned again. The new scans are in rescans/, beside
+the first ones, or in place of them. For a book that is worked on in a copy,
+they may be in either folder; the newer one counts."""
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
 from agent import work_copy
-from config import CACHE_DIR_NAME, images_dir
-from store.book import BookError
-from store.cache import ImageCache
+from config import RESCANS_SUBDIR, images_dir, images_in, scan_path
+from store.book import (CLOCKS_DIFFER, BookError, is_new_scan, kept_pages,
+                        open_book, read_book, scanned_again)
 from store.files import replace_file
 from store.lock import BookBusy
 
 
-def take(folder, names: list[str]) -> list[str]:
-    """Process those of these pages again whose scan is another one now,
-    without what was set by hand for the old one. Their pictures are there when
-    it returns; the passes over the whole book and the reading of the text go
-    on in the background. Returns the pages. Raises BookError when no scan is
-    new."""
+def where(folder) -> str:
+    """The folder for new scans, as seen from that of the book."""
+    return str((images_dir(folder) / RESCANS_SUBDIR).relative_to(folder))
+
+
+def folder_of(folder) -> Path:
+    """Where new scans go: the folder that the user has made for them beside
+    the original scans, or one in the book's own folder, made now if need
+    be."""
+    source = work_copy.source_of(folder)
+    if source and (there := images_dir(source) / RESCANS_SUBDIR).is_dir():
+        return there
+    here = images_dir(folder) / RESCANS_SUBDIR
+    here.mkdir(exist_ok=True)
+    return here
+
+
+def fetch(folder, names=()) -> None:
+    """Copy what is new beside the original scans: all in rescans/, and the
+    scans of the pages *names*. Without a connection to them, what is here
+    counts."""
+    source = work_copy.source_of(folder)
+    if not source:
+        return
+    there, here = images_dir(source), images_dir(folder)
+    wanted = [(file, here / RESCANS_SUBDIR / file.name)
+              for file in images_in(there / RESCANS_SUBDIR)]
+    wanted += [(there / name, here / name) for name in names]
+    for original, copy in wanted:
+        try:
+            if copy.exists() and original.stat().st_mtime \
+                    <= copy.stat().st_mtime + CLOCKS_DIFFER:
+                continue
+            copy.parent.mkdir(exist_ok=True)
+            replace_file(copy, lambda temp: shutil.copy2(original, temp))
+        except OSError:
+            pass
+
+
+def take(folder, flagged: list[str]) -> str:
+    """Process every page with a new scan, in the background, without what was
+    set by hand for the old one. *flagged* are the pages that the user meant
+    to scan again. Returns what was found, for the user. Raises BookError when
+    no scan is new."""
     import runtime
-    from pipeline import edits
     if busy := runtime.running_book():
         raise BookBusy(f"Still processing {Path(busy).name}. Wait for it to "
                        f"finish.")
-    new = [name for name in names if _is_new(Path(folder), name)]
-    if not new:
-        raise BookError(
-            f"There is no new scan. Save it in the folder of the book as "
-            f"{names[0]}, in place of the old one." if len(names) == 1 else
-            "There is no new scan of these pages. Save each one in the folder "
-            "of the book in place of the old one, under the same name.")
-    for name in new:
-        edits.reset_page(folder, name)
-    runtime.submit_pipeline(folder, only_new=True)
-    return new
+    before = {page["filename"] for page in read_book(folder)["pages"]}
+    fetch(folder, flagged)
+    project = open_book(folder)     # adds those that are of no page
+    place = {p["filename"]: i for i, p in enumerate(project["pages"], 1)}
+    added = [name for name in place if name not in before]
+    there = [p["filename"] for p in scanned_again(project)]
+    again = [name for name in place if name not in added and (
+        name in there or name in flagged and is_new_scan(folder, name))]
+    used = {p["filename"] for p in kept_pages(project)
+            if not p.get("is_blank")}
+    unused = [name for name in again if name not in used]
+    again = [name for name in again if name in used]
+    if not again and not added:
+        raise BookError(" ".join([
+            "There is no new scan.", *(_not_used(place[n]) for n in unused),
+            f"Save it in the folder {where(folder)} as {flagged[0]}."
+            if len(flagged) == 1 else f"Save each one in the folder {where(folder)} "
+                                      f"under the name of the old one."]))
+    runtime.submit_pipeline(folder, only_new=True, also=again)
+    says = [f"New scan{'s' * (len(again) > 1)} of {_pages(again, place)}."] \
+        if again else []
+    others = [name for name in again if name not in flagged]
+    if others:
+        says.append(f"{_pages(others, place).capitalize()} "
+                    f"{'was' if len(others) == 1 else 'were'} not flagged.")
+    for name in added:
+        says.append(
+            f"No page is called {name}, so it was added as page "
+            f"{place[name]}. If the name is a typing mistake, leave that page "
+            f"out of the book and save the scan again under the right name.")
+    return " ".join([*says, *(_not_used(place[name]) for name in unused)])
 
 
-def _is_new(folder: Path, name: str) -> bool:
-    """Whether the scan is not the one that was processed. One that was put
-    into the folder that this book is a copy of is fetched."""
-    scan = images_dir(folder) / name
-    if source := work_copy.source_of(folder):
-        try:
-            original = images_dir(source) / name
-            if not scan.exists() or original.stat().st_mtime \
-                    > scan.stat().st_mtime + work_copy.CLOCKS_DIFFER:
-                replace_file(scan, lambda temp: shutil.copy2(original, temp))
-        except OSError:
-            pass        # the drive is not there: what is here counts
-    cache = ImageCache(folder / CACHE_DIR_NAME)
-    try:
-        now = scan.stat().st_mtime
-        # The pass that looks for blank pages notes which scan it looked at
-        seen = (cache.load_blank(name) or {}).get("mtime")
-        if seen is not None:
-            return abs(now - seen) > work_copy.CLOCKS_DIFFER
-        return now > cache.processed_path(name).stat().st_mtime
-    except OSError:
-        return scan.exists()
+def _pages(names: list[str], place: dict[str, int]) -> str:
+    at = [str(number) for number in sorted(place[name] for name in names)]
+    return f"page {at[0]}" if len(at) == 1 else \
+        f"pages {', '.join(at[:-1])} and {at[-1]}"
+
+
+def _not_used(place: int) -> str:
+    return (f"Page {place} has a new scan, but is marked as blank or left out "
+            f"of the book.")
+
+
+def in_use(folder, name: str) -> bool:
+    """Whether the page was processed with a scan from rescans/."""
+    return scan_path(folder, name).parent.name == RESCANS_SUBDIR \
+        and not is_new_scan(folder, name)

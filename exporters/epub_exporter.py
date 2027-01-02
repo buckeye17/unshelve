@@ -192,14 +192,14 @@ class _Writer:
                                        {"property": f"schema:{name}"})
 
     def _cover(self) -> None:
-        from config import images_dir
+        from config import scan_path
         chosen = self.settings.get("cover_image")
         pages = self.project.get("pages") or []
         places = [Path(chosen)] if chosen else []
         if pages:
             name = pages[0]["filename"]
             places += [self.cache.processed_path(name),
-                       images_dir(Path(self.project["input_dir"])) / name]
+                       scan_path(self.project["input_dir"], name)]
         self.has_cover = False
         for place in places:
             image = _image(place)

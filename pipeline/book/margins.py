@@ -240,7 +240,7 @@ def renormalize_page(input_dir: str | Path, filename: str, pad_px: list[int],
     returns {"pad_px", "scale_params", "size"}.
     """
     from store.cache import ImageCache, load_image
-    from config import images_dir
+    from config import scan_path
 
     input_dir = Path(input_dir)
     cache = ImageCache(input_dir / ".unshelve")
@@ -254,7 +254,7 @@ def renormalize_page(input_dir: str | Path, filename: str, pad_px: list[int],
 
     current = cache.load_image(cache.stage_path(filename, "crop"))
     if current is None:
-        current = load_image(images_dir(input_dir) / filename)
+        current = load_image(scan_path(input_dir, filename))
         for stage in ("orientation", "deskew", "dewarp", "crop"):
             entry = tf.get(stage) or {}
             tool = _tool_for(tf, stage, cfg_by_stage)

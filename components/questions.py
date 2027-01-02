@@ -8,9 +8,10 @@ from dash import html
 import dash_mantine_components as dmc
 
 import page_images
-from agent import shelf
+from agent import new_scans, shelf
 from components.ui import (count, heading, in_words, key, keys, link, marked,
-                           quiet, scale, sheet, soft, table)
+                           quiet, scale, sheet, soft, table,
+                           typed)
 from pipeline.book.corrections import word_changes
 from store.book import find_page, read_book
 from store.issues import (AGENT, AS_READ, DROP, FINE, FIXED, LEAVE_OUT, OWN, RECOMMENDED, WITH_AGENT, line_of, text_of)
@@ -220,12 +221,12 @@ def _gap(project, number, question, issue, page, place) -> list:
     return _beside([
         heading("A page may be missing here. Do you have it?"),
         *_says(issue["saw"], issue["recommends"]),
-        soft("To add it, put its scan into the folder of the book, with a "
-             "name that comes right after ", html.Code(issue["page"]), "."),
+        soft("To add it, save its scan in the folder ", html.Code(new_scans.where(project["input_dir"])),
+             ", with a name that comes right after ",
+             html.Code(issue["page"]), "."),
         keys(_answer(FINE, "Enter", "Go on without it", main=True),
              _answer(FIXED, "A", "I have added it"),
-             key("O", "Open the folder", {"type": "open-file", "book": number,
-                                          "kind": "folder"})),
+             _open_rescans(number)),
         *_come_back(project, number, question),
     ], _pictures(project, number, around))
 
@@ -314,20 +315,32 @@ def _come_back(project, number: int, question: Question) -> list:
     if question.kind == GAP:
         return [keys(back)]
     names = list(dict.fromkeys(i["page"] for i in question.issues))
-    from components.book import is_processed
-    if is_processed(number):
-        return [soft("The book is being processed with the new scan. Its text "
-                     "may still change."), keys(back)]
+    return [*_new_scans(project, number, names), keys(back)]
+
+
+def _new_scans(project, number: int, names: list[str]) -> list:
+    """What to do with new scans of these pages, or how far they are."""
+    from components.book import run_ended, running
+    folder = project["input_dir"]
+    if says := running(folder):
+        return [typed([says]), soft("The pages change here when it is done.")]
+    where = html.Code(new_scans.where(folder))
     return [
-        soft("Scanned it again? Save the scan in the folder of the book in "
-             "place of ", html.Code(names[0]), ", under the same name. Then "
-             "process it.") if len(names) == 1 else
-        soft("Scanned them again? Save each scan in the folder of the book in "
-             "place of the old one, under the same name. Then process them."),
-        keys(key("O", "Open the folder", {"type": "open-file", "book": number,
-                                          "kind": "folder"}),
+        *(html.P(html.Mark(said)) for said in run_ended(folder)),
+        soft("Scanned it again? Save the scan in the folder ", where, " as ",
+             html.Code(names[0]), ", the name of the old one.")
+        if len(names) == 1 else
+        soft("Scanned pages again? Save the scans in the folder ", where, ", each under "
+             "the name of the old one. All that are new are processed "
+             "together."),
+        keys(_open_rescans(number),
              _answer(NEW_SCAN, "S", "Process the new scan" if len(names) == 1
-                     else "Process the new scans"), back)]
+                     else "Process the new scans"))]
+
+
+def _open_rescans(number: int):
+    return key("O", "Open the rescans folder", {
+        "type": "open-file", "book": number, "kind": "rescans"})
 
 
 def _whole(number: int, place: int):
@@ -445,11 +458,11 @@ def _grid(project, number, question, places):
 def _last(asked: dict):
     if not asked["last"]:
         return None
-    return html.P([f"{asked['last']['says']} ",
-                   quiet("Undo this answer" if "settled" in asked["last"]
-                         else "Remove the flag", {"type": "answer", "choice": BACK},
-                         **{"data-key": "Z"})],
-                  className="soft last")
+    undo = "Undo this answer" if "settled" in asked["last"] else \
+        "Remove the flag" if "flagged" in asked["last"] else None
+    return html.P([f"{asked['last']['says']} ", quiet(
+        undo, {"type": "answer", "choice": BACK}, **{"data-key": "Z"})
+        if undo else None], className="soft last")
 
 
 def _follow_ups(project, number: int, asked: dict, flagged: list[Question],
@@ -475,15 +488,15 @@ def _follow_ups(project, number: int, asked: dict, flagged: list[Question],
             table([("Question", "24%"), ("What was found", "34%"),
                    ("Your note", "22%"), ("", "20%")], [html.Tr([
                        html.Th(_named(q, places), scope="row"),
-                       html.Td(_found(q)), html.Td(q.follow_up or ""),
+                       html.Td(_found(project, q)), html.Td(q.follow_up or ""),
                        html.Td(quiet("Answer", href=f"{here}/{quote(q.key, '')}",
                                      **{"aria-label": f"Answer: "
                                         f"{_named(q, places)}"}))])
                        for q in flagged]) if flagged else None,
+            *(_new_scans(project, number, _pages_of(flagged))
+              if flagged else []),
             keys(key("Enter", "Answer the other questions", main=True,
                      href=f"/book/{number}/questions") if new else None,
-                 key("O", "Open the folder", {
-                     "type": "open-file", "book": number, "kind": "folder"}),
                  key("B" if new else "Enter", "Back to the books", href="/",
                      main=not new)),
             _last(asked)], "Follow-ups", wide=True)], className="screen")
@@ -499,11 +512,20 @@ def _named(question: Question, places: dict[str, int]) -> str:
            f"page{'s' * (len(at) > 1)} {listed}"
 
 
-def _found(question: Question) -> str:
+def _pages_of(questions: list[Question]) -> list[str]:
+    return list(dict.fromkeys(i["page"] for q in questions for i in q.issues))
+
+
+def _found(project, question: Question) -> list:
     issue = question.issues[0]
     says = _doubts(issue) if "reasons" in issue else \
         f"Read as: {issue['read']}" if issue["read"] else issue["saw"]
-    return shorten(says, 160, placeholder=" …")
+    new = sum(new_scans.in_use(project["input_dir"], name)
+              for name in _pages_of([question]))
+    return [shorten(says, 160, placeholder=" …"), html.Div(
+        "It has a new scan now." if len(question.issues) == 1 else
+        f"{count(new, 'page')} with a new scan now.", className="new-scan")
+        if new else None]
 
 
 def _none_left(project, number: int, asked: dict):

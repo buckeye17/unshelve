@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Callable
 
 from agent.book_run import DONE_FILE_NAME
-from config import CACHE_DIR_NAME, PROJECT_FILE_NAME, images_dir
-from store.book import BookError, find_scans
+from config import (CACHE_DIR_NAME, PROJECT_FILE_NAME, RESCANS_SUBDIR,
+                    images_dir, images_in)
+from store.book import CLOCKS_DIFFER, BookError
 from store.files import replace_file
 from store.journal import JOURNAL_FILE_NAME
 from store.lock import LOCK_FILE_NAME
@@ -20,9 +21,6 @@ from store.lock import LOCK_FILE_NAME
 _SOURCE_FILE = "source.unshelve.json"
 
 _FIXED_DRIVE = 3
-
-# Seconds: some drives keep the time of a file only roughly
-CLOCKS_DIFFER = 2
 
 
 def copies_folder() -> Path:
@@ -58,7 +56,8 @@ def bring_over(source: str, progress: Callable[[str], None],
     if not marker.exists():
         replace_file(marker, lambda temp: temp.write_text(
             json.dumps({"source": str(origin)}), encoding="utf-8"))
-    files = find_scans(origin)
+    scans = images_dir(origin)
+    files = images_in(scans) + images_in(scans / RESCANS_SUBDIR)
     if not (folder / PROJECT_FILE_NAME).exists():
         # What is known about it already. The project file comes last: with it
         # the copy counts as complete
@@ -68,7 +67,6 @@ def bring_over(source: str, progress: Callable[[str], None],
         files += [f for name in (JOURNAL_FILE_NAME, DONE_FILE_NAME,
                                  PROJECT_FILE_NAME)
                   if (f := origin / name).exists()]
-    scans = images_dir(origin)
     for number, file in enumerate(files, 1):
         if stopped():
             return None

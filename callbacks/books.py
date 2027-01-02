@@ -8,7 +8,7 @@ from dash import ALL, Input, Output, State, callback, ctx, no_update
 from dash.exceptions import PreventUpdate
 
 from agent import book_queue as queue
-from agent import preferences, shelf
+from agent import new_scans, preferences, shelf
 from callbacks.acting import EXPECTED, notice, pressed, redraw
 from components import books as screen
 
@@ -70,6 +70,7 @@ def cb_open_file(n_clicks):
     try:
         folder = shelf.folder(wanted["book"])
         path = Path(folder) if wanted["kind"] == "folder" else \
+            new_scans.folder_of(folder) if wanted["kind"] == "rescans" else \
             shelf.files(folder)[wanted["kind"]]
         show(path)
     except (KeyError, *EXPECTED):

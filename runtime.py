@@ -162,9 +162,11 @@ def cancel_pipeline() -> None:
         _cancel_event.set()
 
 
-def submit_pipeline(input_dir, only_new: bool = False) -> dict:
+def submit_pipeline(input_dir, only_new: bool = False, also=()) -> dict:
     """Process the book in the background, with its settings on disk: every
-    page, or with *only_new* those without a result; the passes over the
+    page, or with *only_new* those without a result and the pages *also*,
+    whose scans were replaced; what was set by hand for an earlier scan is
+    dropped. The passes over the
     whole book cover all pages either way. Returns the status for a client to
     follow the run with. Raises BookBusy while this or another process is at
     work on the book, or this one on any other.
@@ -177,23 +179,32 @@ def submit_pipeline(input_dir, only_new: bool = False) -> dict:
     # Held until the run has ended, by the thread that runs it
     lock = acquire(input_dir, "processing the book")
     try:
-        _start_run(input_dir, only_new, lock)
+        _start_run(input_dir, only_new, set(also), lock)
     except BaseException:
         lock.release()
         raise
     return run_status()
 
 
-def _start_run(input_dir, only_new: bool, lock) -> None:
+def _start_run(input_dir, only_new: bool, also: set, lock) -> None:
     global _cancel_event, _pipeline_thread
-    from store.book import kept_pages, open_book, unprocessed_pages
+    from store.book import (drop_choices, kept_pages, open_book, read_book,
+                            scanned_again, unprocessed_pages)
     from store.project import store_transforms
 
     project = open_book(input_dir)
+    new = [p["filename"] for p in project["pages"] if p["filename"] in also]
+    new += [p["filename"] for p in scanned_again(project)
+            if p["filename"] not in also]
+    todo = {p["filename"] for p in unprocessed_pages(project)} | also
+    if new:
+        drop_choices(input_dir, new)
+        project = read_book(input_dir)
     stage_configs, book = project["stage_configs"], project["pages"]
     kept = kept_pages(project)
     project = {**project,
-               "pages": unprocessed_pages(project) if only_new else kept}
+               "pages": [p for p in kept if p["filename"] in todo]
+               if only_new else kept}
     scope = "full_pipeline_all_pages"
 
     q = get_pipeline_queue()

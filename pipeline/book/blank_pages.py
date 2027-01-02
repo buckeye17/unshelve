@@ -193,10 +193,9 @@ def blank_canvas(pages: list[dict]) -> np.ndarray:
 
 # ── Book pass over the raw scans ───────────────────────────────────────────────
 
-def _cached_or_detect(cache, img_dir: Path, filename: str) -> dict | None:
+def _cached_or_detect(cache, raw_path: Path, filename: str) -> dict | None:
     """Blank verdict for one page, reusing the per-page JSON unless the raw
     scan is newer than it. None when the raw image cannot be read."""
-    raw_path = img_dir / filename
     if not raw_path.exists():
         return None
     mtime = raw_path.stat().st_mtime
@@ -222,14 +221,15 @@ def blank_entries(input_dir: str | Path, pages: list[dict],
     *progress* is called with the count of pages done so far.
     """
     from store.cache import ImageCache
-    from config import images_dir
+    from config import scan_path
 
     input_dir = Path(input_dir)
-    img_dir = images_dir(input_dir)
     cache = ImageCache(input_dir / ".unshelve")
     entries: list[dict] = []
     for k, page in enumerate(pages):
-        data = _cached_or_detect(cache, img_dir, page["filename"]) or {}
+        data = _cached_or_detect(
+            cache, scan_path(input_dir, page["filename"]),
+            page["filename"]) or {}
         entries.append({
             "index": page["index"],
             "detected_blank": data.get("detected_blank"),
