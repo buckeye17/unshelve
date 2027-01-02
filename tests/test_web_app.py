@@ -710,6 +710,40 @@ def test_pictures_have_addresses_of_their_own(book, number):  # noqa: F811
                                "finished") != before
 
 
+def test_the_line_in_question_is_highlighted(monkeypatch):
+    """Along a line that slants, and not by a large first letter."""
+    from agent import pictures
+    from pipeline.book.corrections import page_text
+    words = [{"text": "T", "line": 1, "bbox": [60, 60, 95, 170]}]
+    for line in range(3):       # 40 apart, and falling by 60 to the right
+        words += [{"text": f"w{line}{k}", "line": line, "bbox": [
+            x, 60 + 40 * line + x // 10, x + 60, 84 + 40 * line + x // 10]}
+            for k, x in enumerate(range(100, 700, 80))]
+    page = np.full((400, 800, 3), 255, np.uint8)
+    for word in words[1:]:
+        left, top, right, bottom = word["bbox"]
+        page[top + 8:bottom - 8, left:right] = 0
+    text = page_text({"words": words, "blocks": [], "full_text": ""}, None)
+    monkeypatch.setattr("store.issues.text_of", lambda *_: text)
+    monkeypatch.setattr("store.book.find_page", lambda *_: {})
+    monkeypatch.setattr(pictures, "page_image",
+                        lambda *_: (Image.fromarray(page), ""))
+    issue = {"page": "a", "read": text.raw[
+        next(i for i, line in enumerate(text.lines) if "w10" in line)],
+        "text": None, "line": None}
+    monkeypatch.setattr(pictures, "as_far_as_print",
+                        lambda image, box: (0, 0, 800, 400))
+    shown = np.array(page_images.line_picture({}, issue)).astype(int)
+    assert shown.shape[:2] == page.shape[:2]
+    yellow = (shown[..., 0] > 240) & (shown[..., 2] < 140)
+    for word in words[1:]:
+        left, top, right, bottom = word["bbox"]
+        # The paper around the word; its ink stays black
+        assert yellow[top + 4, left:right].all() == (word["line"] == 1)
+        assert yellow[bottom - 4, left:right].any() == (word["line"] == 1)
+        assert (shown[top + 9:bottom - 9, left:right] == 0).all()
+
+
 # ── Settings ──────────────────────────────────────────────────────────────────
 
 def test_settings_are_kept_as_they_are_changed(monkeypatch):

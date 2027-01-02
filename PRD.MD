@@ -178,6 +178,8 @@ An old typewriter, in black, white and gray: sheets that are typed on, and keys 
 
 - **Dark, light, or as Windows is.** Dark is the default. The browser remembers the choice.
 - **One color: ribbon red,** only for what needs the user: open questions, letters that differ, errors.
+  On the picture of a print, the line that a question is about is marked as with a yellow highlighter, along
+  the line where it slants.
 - **Type:** Courier Prime for text, Special Elite for titles. Fields are lines to type on.
 - **Buttons** look like keys and say on them what they do, as in "Mark as blank". The one that is suggested
   is filled, and Enter presses it. Small ones are beside a text or in a table.

@@ -76,10 +76,22 @@ def _frame(part: Image.Image, box: list, left: int, top: int,
 
 def line_picture(project: dict, page: dict, box) -> bytes:
     """One printed line of the finished page as a JPEG, with a little of what
-    is around it. *box* is where the text recognition found the line. It can
-    end too early where that could not read a word, so the picture goes on as
-    far as the print does."""
+    is around it. *box* is where the text recognition found the line."""
     image = page_image(project, page, FINISHED)[0].convert("L")
+    left, top, right, bottom = as_far_as_print(image, box)
+    high = max(1, bottom - top)
+    part = image.crop((
+        max(0, left - high // 2), max(0, top - high // 3),
+        min(image.width, right + high // 2),
+        min(image.height, bottom + high // 3)))
+    part.thumbnail((_LINE_WIDTH, _LINE_WIDTH), Image.LANCZOS)
+    return _jpeg(part)
+
+
+def as_far_as_print(image: Image.Image, box) -> tuple[int, int, int, int]:
+    """The box of a line on a gray *image*. It can end too early where the
+    text recognition could not read a word, so it goes on as far as the print
+    does."""
     left, top, right, bottom = (round(v) for v in box)
     high = max(1, bottom - top)
     ink = np.flatnonzero((np.array(image)[max(0, top):bottom] < 128).any(axis=0))
@@ -91,12 +103,7 @@ def line_picture(project: dict, page: dict, box) -> bytes:
         if left - x > _WORD_GAP * high:
             break
         left = int(x)
-    part = image.crop((
-        max(0, left - high // 2), max(0, top - high // 3),
-        min(image.width, right + high // 2),
-        min(image.height, bottom + high // 3)))
-    part.thumbnail((_LINE_WIDTH, _LINE_WIDTH), Image.LANCZOS)
-    return _jpeg(part)
+    return left, top, right, bottom
 
 
 def sheet(project: dict, pages: list[tuple[int, dict, str]],

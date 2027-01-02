@@ -41,7 +41,7 @@ def page_text(ocr: dict, corrections: list[dict] | None) -> PageText | None:
     corrected there."""
     if ocr.get("words") is None:
         return None
-    printed = _printed_lines(ocr["words"])
+    printed = printed_lines(ocr["words"])
     sep = _separator(ocr, printed)
     raw = [sep.join(w["text"] for w in line) for line in printed]
     boxes = [_box(line) for line in printed]
@@ -199,7 +199,7 @@ def _merge(read: list[str], text: list[str], now: list[str]) -> str | None:
 
 # ── The corrected page ────────────────────────────────────────────────────────
 
-def _printed_lines(words: list[dict]) -> list[list[dict]]:
+def printed_lines(words: list[dict]) -> list[list[dict]]:
     lines: dict[int, list[dict]] = {}
     for word in words:
         lines.setdefault(word["line"], []).append(word)

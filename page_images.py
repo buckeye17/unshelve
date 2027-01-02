@@ -9,7 +9,7 @@ import io
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from config import CACHE_DIR_NAME, scan_path
 from store.cache import ImageCache
@@ -19,6 +19,7 @@ FINISHED, SCAN, CROPPING, SMALL = "finished", "scan", "cropping", "small"
 _LONGEST = {SMALL: 460}     # pixels of the longer side; the others:
 _LARGE = 1900
 _KEEP = 24 * 3600           # seconds in the browser
+_HIGHLIGHTER = (255, 236, 90)   # what white paper turns into; ink stays black
 
 
 def address(number: int, project: dict, page: dict, position: int,
@@ -29,7 +30,8 @@ def address(number: int, project: dict, page: dict, position: int,
 
 def line_address(number: int, issue: dict, project: dict, page: dict) -> str:
     return f"/picture/{number}/line/{issue['id']}" \
-           f"?s={_stamp(project, page, FINISHED)}"
+           f"?s={_stamp(project, page, FINISHED)}" \
+           f"-{bytes(_HIGHLIGHTER).hex()}"
 
 
 def _stamp(project: dict, page: dict, view: str) -> str:
@@ -60,9 +62,10 @@ def page_picture(project: dict, page: dict, view: str) -> Image.Image:
 
 
 def line_picture(project: dict, issue: dict) -> Image.Image | None:
-    """The printed line that an issue is about between its neighbours, with a
-    rule above and below it. None when it is not on the page any more."""
+    """The printed line that an issue is about between its neighbours, marked
+    as with a yellow highlighter. None when it is not on the page any more."""
     from agent import pictures
+    from pipeline.book.corrections import printed_lines
     from store.book import find_page
     from store.issues import line_of, text_of
     text = text_of(project, issue["page"])
@@ -72,18 +75,38 @@ def line_picture(project: dict, issue: dict) -> Image.Image | None:
     image = pictures.page_image(project, find_page(project, issue["page"]),
                                 pictures.FINISHED)[0].convert("RGB")
     boxes = np.array(text.boxes, dtype=float)
-    _, top, _, bottom = boxes[at]
+    left, top, right, bottom = pictures.as_far_as_print(
+        image.convert("L"), boxes[at])
     high = bottom - top
+    words = [w["bbox"] for w in printed_lines(text.ocr["words"])[at]]
+    ink = Image.new("RGB", image.size, "white")
+    ImageDraw.Draw(ink).polygon(_along(words, left, right), _HIGHLIGHTER)
+    image = ImageChops.multiply(image, ink)
     # As wide as the text, so that lines are always shown at the same size
-    part = image.crop((
+    return image.crop((
         max(0, int(boxes[:, 0].min() - high)), max(0, int(top - 2.2 * high)),
         min(image.width, int(boxes[:, 2].max() + high)),
         min(image.height, int(bottom + 2.2 * high))))
-    draw, start = ImageDraw.Draw(part), max(0, int(top - 2.2 * high))
-    thick = max(2, round(high / 14))
-    for y in (top - start - high * .22, bottom - start + high * .22):
-        draw.rectangle((0, round(y), part.width, round(y) + thick), fill=0)
-    return part
+
+
+def _along(words: list, left: int, right: int) -> list[tuple[float, float]]:
+    """The corners of a stroke over the *words* of a line, from *left* to
+    *right*. A line can slant or bend with the paper, where an upright box
+    would take in its neighbours."""
+    boxes = np.array(words, dtype=float)
+    high = boxes[:, 3] - boxes[:, 1]
+    usual = np.median(high)
+    # Not by a large first letter, which reaches into the next line
+    boxes = boxes[high <= 1.5 * usual]
+    middle, wide = (boxes[:, 0] + boxes[:, 2]) / 2, boxes[:, 2] - boxes[:, 0]
+    bend = np.polynomial.Polynomial.fit(
+        middle, (boxes[:, 1] + boxes[:, 3]) / 2,
+        min(2 if len(boxes) > 5 else 1, len(boxes) - 1),
+        w=np.sqrt(np.maximum(wide, 1)))
+    across = np.linspace(left - usual * .25, right + usual * .25, 30)
+    # Not beyond the words, where a bend would run away
+    at, half = bend(across.clip(middle.min(), middle.max())), usual * .58
+    return [*zip(across, at - half), *zip(across[::-1], at[::-1] + half)]
 
 
 def register(server) -> None:
